@@ -23,9 +23,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/tmc/apple/x/apfs"
 	"github.com/tmc/cove/internal/mutationguard"
 	"github.com/tmc/cove/internal/vmconfig"
-	"golang.org/x/sys/unix"
 )
 
 // ErrTemplateSourceNotFound is returned by SaveTemplateWithOptions when
@@ -185,7 +185,7 @@ func SaveTemplateWithOptions(opts SaveTemplateOptions) error {
 
 // cloneFileWithFallback tries APFS clonefile first, falls back to regular copy.
 func cloneFileWithFallback(src, dst string) error {
-	err := unix.Clonefile(src, dst, 0)
+	err := apfs.CloneFile(src, dst)
 	if err == nil {
 		return nil
 	}

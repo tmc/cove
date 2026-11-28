@@ -16,8 +16,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/tmc/apple/x/apfs"
 	"github.com/tmc/cove/internal/mutationguard"
 	"github.com/tmc/cove/internal/vmconfig"
 )
@@ -45,7 +44,7 @@ func ForkVMDisk(parent, child string) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("fork: stat child: %w", err)
 	}
-	if err := unix.Clonefile(parent, child, 0); err != nil {
+	if err := apfs.CloneFile(parent, child); err != nil {
 		return fmt.Errorf("fork: clonefile %s -> %s: %w", parent, child, err)
 	}
 	return nil

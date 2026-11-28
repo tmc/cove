@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 
 	vz "github.com/tmc/apple/virtualization"
+	"github.com/tmc/apple/x/apfs"
 	identityx "github.com/tmc/apple/x/vzkit/identity"
 	networkx "github.com/tmc/apple/x/vzkit/network"
 	platformx "github.com/tmc/apple/x/vzkit/platform"
 	"github.com/tmc/cove/internal/checkpoint"
 	"github.com/tmc/cove/internal/mutationguard"
 	"github.com/tmc/cove/internal/vmconfig"
-	"golang.org/x/sys/unix"
 )
 
 // ErrCloneSourceNotFound is returned by CloneVM when the source VM
@@ -202,7 +202,7 @@ func cloneOptionalFiles(sourceOS string) []string {
 
 // cloneFile uses APFS clonefile for copy-on-write cloning.
 func cloneFile(src, dst string) error {
-	return unix.Clonefile(src, dst, 0)
+	return apfs.CloneFile(src, dst)
 }
 
 // SupportsClonefile checks whether the directory at path supports APFS
@@ -218,7 +218,7 @@ func SupportsClonefile(dir string) bool {
 	f.Close()
 	defer os.Remove(src)
 
-	err = unix.Clonefile(src, probe, 0)
+	err = apfs.CloneFile(src, probe)
 	os.Remove(probe)
 	return err == nil
 }
