@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -13,17 +14,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/tmc/apple/x/fswatch"
 	"github.com/tmc/cove/internal/control/operations"
 	"github.com/tmc/cove/internal/vmconfig"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
 // Gateway is a multi-VM HTTP gateway that proxies requests to individual VM
-// control sockets. It discovers VMs via fsnotify on ~/.vz/vms/ and
-// hot-adds/removes routes as VMs start and stop. A 30s liveness ticker
-// re-checks reachability (fsnotify detects file create/remove but not whether
-// a socket stopped accepting connections).
+// control sockets. It discovers VMs via macOS FSEvents (x/fswatch) on ~/.vz/vms/
+// and hot-adds/removes routes as VMs start and stop.
 type Gateway struct {
 	vmDir       string
 	masterToken string
@@ -31,15 +30,12 @@ type Gateway struct {
 	allowlist   map[string]bool // empty = allow all
 	ops         *operations.OperationRegistry
 
-	mu      sync.RWMutex
-	routes  map[string]*vmRoute // name -> route
-	watcher *fsnotify.Watcher
-	stop    chan struct{}
-
-	// livenessInterval controls how often the watcher reconciles VM sockets
-	// to catch changes that fsnotify misses (e.g. symlinks and Unix sockets on darwin).
-	// Tests may override before Start; production defaults to 30s.
-	livenessInterval time.Duration
+	mu             sync.RWMutex
+	routes         map[string]*vmRoute // name -> route
+	symlinkTargets map[string]string   // resolved target dir -> vm name
+	watcher        *fswatch.Watcher
+	watchCancel    context.CancelFunc
+	stop           chan struct{}
 }
 
 // vmRoute holds per-VM routing state.
@@ -50,106 +46,127 @@ type vmRoute struct {
 }
 
 // NewGateway builds a gateway for the VMs rooted at vmDir. It performs an
-// initial route enumeration immediately. The fsnotify watcher and liveness
-// ticker start on Start.
+// initial route enumeration immediately. The FSEvents watcher starts on Start.
 func NewGateway(vmDir, masterToken string, perVMAuth bool, allowlist []string, ops *operations.OperationRegistry) (*Gateway, error) {
 	al := make(map[string]bool, len(allowlist))
 	for _, name := range allowlist {
 		al[name] = true
 	}
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return nil, fmt.Errorf("create fsnotify watcher: %w", err)
-	}
-	// Best-effort: watch the vmDir. If it doesn't exist yet, Start will retry.
-	_ = watcher.Add(vmDir)
 
 	g := &Gateway{
-		vmDir:       vmDir,
-		masterToken: masterToken,
-		perVMAuth:   perVMAuth,
-		allowlist:   al,
-		ops:         ops,
-		routes:      make(map[string]*vmRoute),
-		watcher:     watcher,
-		stop:        make(chan struct{}),
+		vmDir:          vmDir,
+		masterToken:    masterToken,
+		perVMAuth:      perVMAuth,
+		allowlist:      al,
+		ops:            ops,
+		routes:         make(map[string]*vmRoute),
+		symlinkTargets: make(map[string]string),
+		stop:           make(chan struct{}),
 	}
-	// Watch vmDir itself (for new VM subdirs being created) plus all existing subdirs.
-	_ = watcher.Add(vmDir)
 	g.initialScan()
 	return g, nil
 }
 
-// Start binds the HTTP listener and starts the fsnotify watch loop. The caller
+// Start binds the HTTP listener and starts the FSEvents watch loop. The caller
 // should call http.Serve(ln, g) to begin serving requests.
 func (g *Gateway) Start(addr string) (net.Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("bind %s: %w", addr, err)
 	}
-	// Ensure vmDir is watched (it may have been created after NewGateway).
-	_ = g.watcher.Add(g.vmDir)
+	if err := g.startWatcher(); err != nil {
+		ln.Close()
+		return nil, err
+	}
 	go g.watch()
 	return ln, nil
 }
 
-// Stop shuts down the fsnotify watcher and watch goroutine.
+func (g *Gateway) startWatcher() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.watcher != nil {
+		return nil
+	}
+	paths := []string{g.vmDir}
+	for target := range g.symlinkTargets {
+		paths = append(paths, target)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	watcher, err := fswatch.Watch(ctx, paths, fswatch.Options{
+		FileEvents: true,
+		Latency:    50 * time.Millisecond,
+	})
+	if err != nil {
+		cancel()
+		return fmt.Errorf("create fswatch watcher: %w", err)
+	}
+	g.watcher = watcher
+	g.watchCancel = cancel
+	return nil
+}
+
+// Stop shuts down the FSEvents watcher and watch goroutine.
 func (g *Gateway) Stop() {
 	select {
 	case <-g.stop:
 	default:
 		close(g.stop)
 	}
-	g.watcher.Close()
+	g.mu.Lock()
+	cancel := g.watchCancel
+	watcher := g.watcher
+	g.watchCancel = nil
+	g.watcher = nil
+	g.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if watcher != nil {
+		_ = watcher.Close()
+	}
 }
 
-// watch drives route hot-add/remove via fsnotify events, supplemented by a
-// 30s liveness ticker that re-checks socket reachability (fsnotify detects
-// file creation/removal but not whether a listening socket stopped accepting).
+// watch drives route hot-add/remove via macOS FSEvents batches.
 func (g *Gateway) watch() {
-	interval := g.livenessInterval
-	if interval <= 0 {
-		interval = 30 * time.Second
+	if g.watcher == nil {
+		if err := g.startWatcher(); err != nil {
+			return
+		}
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	g.mu.RLock()
+	events := g.watcher.Events()
+	g.mu.RUnlock()
 	for {
 		select {
-		case event, ok := <-g.watcher.Events:
+		case batch, ok := <-events:
 			if !ok {
 				return
 			}
-			g.handleFSEvent(event)
-		case _, ok := <-g.watcher.Errors:
-			if !ok {
-				return
+			for _, ev := range batch {
+				g.handleFSEvent(ev)
 			}
-			// Watcher errors are non-fatal; liveness ticker keeps us consistent.
-		case <-ticker.C:
-			g.checkLiveness()
 		case <-g.stop:
 			return
 		}
 	}
 }
 
-// handleFSEvent reacts to a single fsnotify event.
-func (g *Gateway) handleFSEvent(event fsnotify.Event) {
-	base := filepath.Base(event.Name)
+// handleFSEvent reacts to a single FSEvents event.
+func (g *Gateway) handleFSEvent(event fswatch.Event) {
+	base := filepath.Base(event.Path)
+	parentDir := filepath.Dir(event.Path)
 
-	// A new directory appearing directly under vmDir is a new VM dir.
-	// Add a watch so we receive control.sock events inside it.
-	if event.Has(fsnotify.Create) && filepath.Dir(event.Name) == g.vmDir {
-		info, err := os.Stat(event.Name)
+	// An event on a directory directly under vmDir (new VM dir or coalesced dir event).
+	if sameCleanPath(parentDir, g.vmDir) {
+		info, err := os.Stat(event.Path)
 		if err == nil && info.IsDir() {
-			_ = g.watcher.Add(event.Name)
-			// Check if control.sock already exists inside (race: created before watch).
-			sockPath := filepath.Join(event.Name, "control.sock")
+			vmName := base
+			if len(g.allowlist) > 0 && !g.allowlist[vmName] {
+				return
+			}
+			sockPath := filepath.Join(g.vmDir, vmName, "control.sock")
 			if socketIsReachable(sockPath) {
-				vmName := base
-				if len(g.allowlist) > 0 && !g.allowlist[vmName] {
-					return
-				}
 				tokenPath := filepath.Join(g.vmDir, vmName, controlTokenFileName)
 				token, _ := LoadControlTokenFromPath(tokenPath)
 				g.mu.Lock()
@@ -164,35 +181,81 @@ func (g *Gateway) handleFSEvent(event fsnotify.Event) {
 	if base != "control.sock" {
 		return
 	}
-	vmName := filepath.Base(filepath.Dir(event.Name))
+	vmName := g.vmNameForEventDir(parentDir)
+	if vmName == "" {
+		return
+	}
 	if len(g.allowlist) > 0 && !g.allowlist[vmName] {
 		return
 	}
+	sockPath := filepath.Join(g.vmDir, vmName, "control.sock")
 
-	switch {
-	case event.Has(fsnotify.Create) || event.Has(fsnotify.Write):
-		// Socket created or replaced — dial to confirm it's listening.
-		if socketIsReachable(event.Name) {
+	if event.Flags.Has(fswatch.Removed) || event.Flags.Has(fswatch.Renamed) {
+		// On FSEvents, create+remove or replace can coalesce flags; if the
+		// socket is still reachable, keep/update the route, otherwise drop it.
+		if (event.Flags.Has(fswatch.Created) || event.Flags.Has(fswatch.Modified)) && socketIsReachable(sockPath) {
 			tokenPath := filepath.Join(g.vmDir, vmName, controlTokenFileName)
 			token, _ := LoadControlTokenFromPath(tokenPath)
 			g.mu.Lock()
 			g.routes[vmName] = &vmRoute{
 				name:       vmName,
-				socketPath: event.Name,
+				socketPath: sockPath,
 				perVMToken: token,
 			}
 			g.mu.Unlock()
+			return
 		}
-	case event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename):
 		g.mu.Lock()
 		delete(g.routes, vmName)
+		g.mu.Unlock()
+		return
+	}
+
+	// Socket created, modified, or metadata-updated (Unix socket bind on macOS
+	// may emit inode/dir events without Created/Modified) — dial to confirm.
+	if socketIsReachable(sockPath) {
+		tokenPath := filepath.Join(g.vmDir, vmName, controlTokenFileName)
+		token, _ := LoadControlTokenFromPath(tokenPath)
+		g.mu.Lock()
+		g.routes[vmName] = &vmRoute{
+			name:       vmName,
+			socketPath: sockPath,
+			perVMToken: token,
+		}
 		g.mu.Unlock()
 	}
 }
 
+func sameCleanPath(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
+}
+
+func (g *Gateway) vmNameForEventDir(dir string) string {
+	cleanDir := filepath.Clean(dir)
+	g.mu.RLock()
+	if name, ok := g.symlinkTargets[cleanDir]; ok {
+		g.mu.RUnlock()
+		return name
+	}
+	g.mu.RUnlock()
+	if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil {
+		g.mu.RLock()
+		if name, ok := g.symlinkTargets[resolved]; ok {
+			g.mu.RUnlock()
+			return name
+		}
+		g.mu.RUnlock()
+	}
+	return filepath.Base(cleanDir)
+}
+
 // initialScan scans vmDir for control sockets, dials each (200ms timeout), and
-// populates the route table. It is used at construction and by the liveness
-// reconciler.
+// populates the route table.
 func (g *Gateway) initialScan() {
 	entries, err := os.ReadDir(g.vmDir)
 	if err != nil {
@@ -200,6 +263,7 @@ func (g *Gateway) initialScan() {
 	}
 
 	reachable := make(map[string]*vmRoute)
+	symlinks := make(map[string]string)
 	for _, entry := range entries {
 		// os.Stat (not entry.IsDir) so symlinks pointing at legacy
 		// ~/.vz/<name>/ dirs are followed. Without this, legacy-symlinked
@@ -213,10 +277,11 @@ func (g *Gateway) initialScan() {
 		if len(g.allowlist) > 0 && !g.allowlist[name] {
 			continue
 		}
-		// Watch every VM subdirectory for control.sock create/remove events,
-		// even if the socket isn't present yet — otherwise a VM that starts
-		// later will be invisible until the next liveness tick.
-		_ = g.watcher.Add(entryPath)
+		if entry.Type()&os.ModeSymlink != 0 {
+			if target, err := filepath.EvalSymlinks(entryPath); err == nil {
+				symlinks[target] = name
+			}
+		}
 		sockPath := filepath.Join(g.vmDir, name, "control.sock")
 		if !socketIsReachable(sockPath) {
 			continue
@@ -232,12 +297,11 @@ func (g *Gateway) initialScan() {
 
 	g.mu.Lock()
 	g.routes = reachable
+	g.symlinkTargets = symlinks
 	g.mu.Unlock()
 }
 
-// checkLiveness reconciles reachable VM sockets with the route table. This is
-// the 30s belt-and-suspenders check for VMs that start or stop in ways fsnotify
-// misses, including symlinked legacy VM dirs on darwin.
+// checkLiveness reconciles reachable VM sockets with the route table.
 func (g *Gateway) checkLiveness() {
 	g.initialScan()
 }

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/tmc/apple/x/fswatch"
 )
 
 func TestGatewayHandleFSEventCreateAddsVMDirWatch(t *testing.T) {
@@ -19,9 +19,9 @@ func TestGatewayHandleFSEventCreateAddsVMDirWatch(t *testing.T) {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 
-	gw.handleFSEvent(fsnotify.Event{
-		Name: vmSubdir,
-		Op:   fsnotify.Create,
+	gw.handleFSEvent(fswatch.Event{
+		Path:  vmSubdir,
+		Flags: fswatch.Created | fswatch.IsDir,
 	})
 
 	gw.mu.RLock()
@@ -40,9 +40,9 @@ func TestGatewayHandleFSEventIgnoresNonControlSock(t *testing.T) {
 	}
 	gw.routes["foo"] = &vmRoute{name: "foo", socketPath: filepath.Join(dir, "foo", "control.sock")}
 
-	gw.handleFSEvent(fsnotify.Event{
-		Name: filepath.Join(dir, "foo", "metadata.json"),
-		Op:   fsnotify.Write,
+	gw.handleFSEvent(fswatch.Event{
+		Path:  filepath.Join(dir, "foo", "metadata.json"),
+		Flags: fswatch.Modified,
 	})
 
 	gw.mu.RLock()
@@ -61,16 +61,16 @@ func TestGatewayHandleFSEventRemovesRouteOnSockRemove(t *testing.T) {
 	}
 	gw.routes["bar"] = &vmRoute{name: "bar", socketPath: filepath.Join(dir, "bar", "control.sock")}
 
-	gw.handleFSEvent(fsnotify.Event{
-		Name: filepath.Join(dir, "bar", "control.sock"),
-		Op:   fsnotify.Remove,
+	gw.handleFSEvent(fswatch.Event{
+		Path:  filepath.Join(dir, "bar", "control.sock"),
+		Flags: fswatch.Removed,
 	})
 
 	gw.mu.RLock()
 	_, ok := gw.routes["bar"]
 	gw.mu.RUnlock()
 	if ok {
-		t.Error("Remove event on control.sock should delete route")
+		t.Error("Removed event on control.sock should delete route")
 	}
 }
 
@@ -82,16 +82,16 @@ func TestGatewayHandleFSEventRenameRemovesRoute(t *testing.T) {
 	}
 	gw.routes["baz"] = &vmRoute{name: "baz", socketPath: filepath.Join(dir, "baz", "control.sock")}
 
-	gw.handleFSEvent(fsnotify.Event{
-		Name: filepath.Join(dir, "baz", "control.sock"),
-		Op:   fsnotify.Rename,
+	gw.handleFSEvent(fswatch.Event{
+		Path:  filepath.Join(dir, "baz", "control.sock"),
+		Flags: fswatch.Renamed,
 	})
 
 	gw.mu.RLock()
 	_, ok := gw.routes["baz"]
 	gw.mu.RUnlock()
 	if ok {
-		t.Error("Rename event on control.sock should delete route")
+		t.Error("Renamed event on control.sock should delete route")
 	}
 }
 
@@ -103,16 +103,16 @@ func TestGatewayHandleFSEventAllowlistFiltersRemove(t *testing.T) {
 	}
 	gw.routes["blocked"] = &vmRoute{name: "blocked", socketPath: filepath.Join(dir, "blocked", "control.sock")}
 
-	// A Remove on a VM not in the allowlist must be ignored — the route stays.
-	gw.handleFSEvent(fsnotify.Event{
-		Name: filepath.Join(dir, "blocked", "control.sock"),
-		Op:   fsnotify.Remove,
+	// A Removed event on a VM not in the allowlist must be ignored — the route stays.
+	gw.handleFSEvent(fswatch.Event{
+		Path:  filepath.Join(dir, "blocked", "control.sock"),
+		Flags: fswatch.Removed,
 	})
 
 	gw.mu.RLock()
 	_, ok := gw.routes["blocked"]
 	gw.mu.RUnlock()
 	if !ok {
-		t.Error("Remove for VM outside allowlist should not delete the route")
+		t.Error("Removed for VM outside allowlist should not delete the route")
 	}
 }

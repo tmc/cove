@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/tmc/apple/x/fswatch"
 )
 
 // vmDirWatcher watches a VM directory and its parent for any
@@ -15,48 +17,43 @@ import (
 // produced it. Used to diagnose blockers-next.md #1: vmDir disappears
 // between MkdirAll and stopVMAndInject on a fresh install.
 //
-// The watcher attaches to two paths:
-//   - vmDir itself: catches child events (disk.img unlink, aux.img rename)
-//   - parent dir:   catches events on vmDir itself (its own rmdir/rename)
-//
-// Self-removal of a watched directory does not always produce events
-// inside the watched directory, so the parent watch is required.
+// The watcher attaches to the parent directory via macOS FSEvents
+// (recursive, file-level events), which covers both vmDir itself
+// (rmdir/rename) and children inside vmDir (disk.img unlink, aux.img rename).
 type vmDirWatcher struct {
-	w       *fsnotify.Watcher
-	vmDir   string
-	parent  string
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
-	once    sync.Once
+	w      *fswatch.Watcher
+	cancel context.CancelFunc
+	vmDir  string
+	parent string
+	stopCh chan struct{}
+	wg     sync.WaitGroup
+	once   sync.Once
 }
 
 // startVMDirWatcher begins watching vmDir and its parent. It returns a
-// non-nil watcher even if attaching to one path fails (so the caller
-// can always defer Stop), and never blocks. Events fire as vzlog lines
-// in the same stream as the existing install instrumentation.
+// non-nil watcher even if attaching fails (so the caller can always defer
+// Stop), and never blocks. Events fire as vzlog lines in the same stream as
+// the existing install instrumentation.
 func startVMDirWatcher(vmDir string) *vmDirWatcher {
 	parent := filepath.Dir(vmDir)
+	ctx, cancel := context.WithCancel(context.Background())
 	v := &vmDirWatcher{
+		cancel: cancel,
 		vmDir:  vmDir,
 		parent: parent,
 		stopCh: make(chan struct{}),
 	}
-	w, err := fsnotify.NewWatcher()
+	w, err := fswatch.Watch(ctx, []string{parent}, fswatch.Options{
+		FileEvents: true,
+		Latency:    50 * time.Millisecond,
+	})
 	if err != nil {
-		vzlog("vmDirWatcher: fsnotify.NewWatcher failed: %v", err)
+		cancel()
+		vzlog("vmDirWatcher: fswatch.Watch failed: %v", err)
 		return v
 	}
 	v.w = w
-	if err := w.Add(parent); err != nil {
-		vzlog("vmDirWatcher: add parent %q failed: %v", parent, err)
-	} else {
-		vzlog("vmDirWatcher: watching parent %q", parent)
-	}
-	if err := w.Add(vmDir); err != nil {
-		vzlog("vmDirWatcher: add vmDir %q failed: %v", vmDir, err)
-	} else {
-		vzlog("vmDirWatcher: watching vmDir %q", vmDir)
-	}
+	vzlog("vmDirWatcher: watching %q (for %q)", parent, vmDir)
 
 	v.wg.Add(1)
 	go v.run()
@@ -72,66 +69,58 @@ func (v *vmDirWatcher) run() {
 		select {
 		case <-v.stopCh:
 			return
-		case ev, ok := <-v.w.Events:
+		case batch, ok := <-v.w.Events():
 			if !ok {
 				return
 			}
-			v.logEvent(ev)
-		case err, ok := <-v.w.Errors:
-			if !ok {
-				return
+			for _, ev := range batch {
+				v.logEvent(ev)
 			}
-			vzlog("vmDirWatcher: error: %v", err)
 		}
 	}
 }
 
 // logEvent records a single event with the operation, path, and a
-// truncated Go stack trace from the watcher goroutine. The stack
-// trace is from the watcher itself, not the caller that performed
-// the FS op — fsnotify cannot capture the originating goroutine.
-// We include it anyway in case the watcher is invoked from a known
-// thread (e.g., some main-queue handler) that narrows the suspect set.
-func (v *vmDirWatcher) logEvent(ev fsnotify.Event) {
-	rel := ev.Name
-	if r, err := filepath.Rel(v.parent, ev.Name); err == nil {
+// truncated Go stack trace from the watcher goroutine.
+func (v *vmDirWatcher) logEvent(ev fswatch.Event) {
+	rel := ev.Path
+	if r, err := filepath.Rel(v.parent, ev.Path); err == nil {
 		rel = r
 	}
-	op := ev.Op.String()
-	// Highlight the bug-relevant ops: REMOVE / RENAME of the vmDir or
+	op := ev.Flags.String()
+	// Highlight the bug-relevant ops: Removed / Renamed of the vmDir or
 	// its disk.img. Other events still log but with less alarm.
-	target := ev.Name
+	target := ev.Path
 	flag := ""
-	if target == v.vmDir || strings.HasSuffix(target, string(filepath.Separator)+"disk.img") {
+	if sameCleanPath(target, v.vmDir) || strings.HasSuffix(target, string(filepath.Separator)+"disk.img") {
 		flag = " [CRITICAL]"
 	}
-	vzlog("vmDirWatcher: event op=%s path=%q rel=%q%s", op, ev.Name, rel, flag)
-	if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
-		// Stack-trace dump on remove/rename — most likely to identify
-		// the caller if our process is responsible. Truncated to keep
-		// the log readable.
+	vzlog("vmDirWatcher: event op=%s path=%q rel=%q%s", op, ev.Path, rel, flag)
+	if ev.Flags.Has(fswatch.Removed) || ev.Flags.Has(fswatch.Renamed) {
 		buf := make([]byte, 4096)
 		n := runtime.Stack(buf, false)
 		stack := string(buf[:n])
-		// Print only frames inside our module (drop runtime + fsnotify).
 		lines := strings.Split(stack, "\n")
 		var keep []string
 		for _, ln := range lines {
-			if strings.Contains(ln, "vz-macos") {
+			if strings.Contains(ln, "vz-macos") || strings.Contains(ln, "tmc/cove") {
 				keep = append(keep, ln)
 			}
 		}
 		if len(keep) > 0 {
-			vzlog("vmDirWatcher: watcher-goroutine stack (vz-macos frames):\n%s", strings.Join(keep, "\n"))
+			vzlog("vmDirWatcher: watcher-goroutine stack:\n%s", strings.Join(keep, "\n"))
 		}
 	}
 }
 
 // Stop terminates the watcher goroutine and closes the underlying
-// fsnotify watcher. Safe to call multiple times.
+// fswatch watcher. Safe to call multiple times.
 func (v *vmDirWatcher) Stop() {
 	v.once.Do(func() {
 		close(v.stopCh)
+		if v.cancel != nil {
+			v.cancel()
+		}
 		if v.w != nil {
 			_ = v.w.Close()
 		}

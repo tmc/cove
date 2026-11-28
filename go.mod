@@ -6,8 +6,7 @@ require (
 	connectrpc.com/connect v1.19.1
 	github.com/anthropics/anthropic-sdk-go v1.37.0
 	github.com/creack/pty v1.1.24
-	github.com/ebitengine/purego v0.11.0-alpha.6
-	github.com/fsnotify/fsnotify v1.9.0
+	github.com/ebitengine/purego v0.11.1
 	github.com/gorilla/websocket v1.5.3
 	github.com/knusbaum/go9p v1.18.0
 	github.com/opencontainers/go-digest v1.0.0
@@ -38,3 +37,5 @@ require (
 	golang.org/x/sync v0.20.0 // indirect
 	golang.org/x/text v0.35.0 // indirect
 )
+
+replace github.com/tmc/apple => ../apple

@@ -755,8 +755,9 @@ func TestGatewayFSNotifyAddsRoute(t *testing.T) {
 		t.Fatalf("NewGateway: %v", err)
 	}
 	// Start the watcher loop (no TCP listener needed for this test).
-	gw.livenessInterval = 50 * time.Millisecond
-	_ = gw.watcher.Add(vmDir)
+	if err := gw.startWatcher(); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
 	go gw.watch()
 	defer gw.Stop()
 
@@ -823,7 +824,9 @@ func TestGatewayLivenessAddsSymlinkRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	gw.livenessInterval = 100 * time.Millisecond
+	if err := gw.startWatcher(); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
 	go gw.watch()
 	defer gw.Stop()
 
@@ -897,11 +900,9 @@ func TestGatewayFSNotifyRemovesRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	// Speed up the liveness ticker — on darwin, fsnotify does not deliver
-	// REMOVE events for Unix sockets, so the liveness rescan is the only
-	// mechanism that drops dead routes.
-	gw.livenessInterval = 100 * time.Millisecond
-	_ = gw.watcher.Add(vmDir)
+	if err := gw.startWatcher(); err != nil {
+		t.Fatalf("startWatcher: %v", err)
+	}
 	go gw.watch()
 	defer gw.Stop()
 
