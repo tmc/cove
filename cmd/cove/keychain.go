@@ -1,60 +1,23 @@
-// keychain.go — Native macOS keychain access via purego Security.framework bindings.
+// keychain.go — Native macOS keychain access via github.com/tmc/apple/security
+// and github.com/tmc/apple/corefoundation.
 //
-// Mirrors the pattern in authorization.go. Used by gateway_token.go to store the
-// cove serve master token as a generic password without shelling out to /usr/bin/security.
+// Used by gateway_token.go to store the cove serve master token as a generic
+// password without shelling out to /usr/bin/security.
 
 package main
 
 import (
 	"errors"
 	"fmt"
-	"syscall"
+	"sync"
 	"unsafe"
 
-	"github.com/ebitengine/purego"
-)
-
-var (
-	keychainSecLib      uintptr
-	keychainCFLib       uintptr
-	keychainLibC        uintptr
-	keychainInitialized bool
-
-	// Security.framework
-	secItemAdd          func(attributes uintptr, result *uintptr) int32
-	secItemCopyMatching func(query uintptr, result *uintptr) int32
-	secItemDelete       func(query uintptr) int32
-	secItemUpdate       func(query uintptr, attributesToUpdate uintptr) int32
-
-	// CoreFoundation.framework
-	cfStringCreateWithCString func(allocator uintptr, cStr *byte, encoding uint32) uintptr
-	cfDataCreate              func(allocator uintptr, bytes *byte, length int) uintptr
-	cfDictionaryCreate        func(allocator uintptr, keys, values *uintptr, numValues int, keyCallbacks, valueCallbacks uintptr) uintptr
-	cfRelease                 func(cf uintptr)
-	cfDataGetBytePtr          func(d uintptr) *byte
-	cfDataGetLength           func(d uintptr) int
-
-	libcMemcpy func(dst *uintptr, src uintptr, n uintptr) uintptr
-
-	// kSec* key globals loaded via Dlsym (CFStringRef constants exported by Security.framework)
-	secKeyClass       uintptr // kSecClass
-	secKeyService     uintptr // kSecAttrService
-	secKeyAccount     uintptr // kSecAttrAccount
-	secKeyLabel       uintptr // kSecAttrLabel
-	secKeyDescription uintptr // kSecAttrDescription
-	secKeyValueData   uintptr // kSecValueData
-	secKeyReturnData  uintptr // kSecReturnData
-	secClassGenPass   uintptr // kSecClassGenericPassword
-
-	// CoreFoundation globals
-	kCFTypeDictKeyCallBacks uintptr
-	kCFTypeDictValCallBacks uintptr
-	kCFBooleanTrue          uintptr
+	"github.com/tmc/apple/corefoundation"
+	"github.com/tmc/apple/security"
 )
 
 const (
-	kCFStringEncodingUTF8 uint32  = 0x08000100
-	kCFAllocatorDefault   uintptr = 0
+	kCFStringEncodingUTF8 uint32 = uint32(corefoundation.KCFStringEncodingUTF8)
 
 	errSecSuccess       int32 = 0
 	errSecItemNotFound  int32 = -25300
@@ -70,141 +33,106 @@ var errKeychainNotFound = errors.New("keychain item not found")
 // errKeychainUnavailable signals the keychain subsystem isn't usable in this process.
 var errKeychainUnavailable = errors.New("keychain unavailable")
 
-func initKeychain() {
-	if keychainInitialized {
-		return
-	}
-	keychainInitialized = true
+var (
+	keychainKeysOnce sync.Once
+	secKeyClass      corefoundation.CFStringRef
+	secKeyService    corefoundation.CFStringRef
+	secKeyAccount    corefoundation.CFStringRef
+	secKeyLabel      corefoundation.CFStringRef
+	secKeyDesc       corefoundation.CFStringRef
+	secKeyValueData  corefoundation.CFStringRef
+	secKeyReturnData corefoundation.CFStringRef
+	secClassGenPass  corefoundation.CFStringRef
+)
 
-	sec, err := purego.Dlopen("/System/Library/Frameworks/Security.framework/Security", purego.RTLD_LAZY)
-	if err != nil {
-		return
-	}
-	keychainSecLib = sec
-
-	cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY)
-	if err != nil {
-		return
-	}
-	keychainCFLib = cf
-
-	libc, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY)
-	if err != nil {
-		return
-	}
-	keychainLibC = libc
-
-	purego.RegisterLibFunc(&secItemAdd, keychainSecLib, "SecItemAdd")
-	purego.RegisterLibFunc(&secItemCopyMatching, keychainSecLib, "SecItemCopyMatching")
-	purego.RegisterLibFunc(&secItemDelete, keychainSecLib, "SecItemDelete")
-	purego.RegisterLibFunc(&secItemUpdate, keychainSecLib, "SecItemUpdate")
-
-	purego.RegisterLibFunc(&cfStringCreateWithCString, keychainCFLib, "CFStringCreateWithCString")
-	purego.RegisterLibFunc(&cfDataCreate, keychainCFLib, "CFDataCreate")
-	purego.RegisterLibFunc(&cfDictionaryCreate, keychainCFLib, "CFDictionaryCreate")
-	purego.RegisterLibFunc(&cfRelease, keychainCFLib, "CFRelease")
-	purego.RegisterLibFunc(&cfDataGetBytePtr, keychainCFLib, "CFDataGetBytePtr")
-	purego.RegisterLibFunc(&cfDataGetLength, keychainCFLib, "CFDataGetLength")
-	purego.RegisterLibFunc(&libcMemcpy, keychainLibC, "memcpy")
-
-	// Load CFStringRef globals by Dlsym then copy the pointer-sized value.
-	secKeyClass = loadCFStringGlobal(keychainSecLib, "kSecClass")
-	secKeyService = loadCFStringGlobal(keychainSecLib, "kSecAttrService")
-	secKeyAccount = loadCFStringGlobal(keychainSecLib, "kSecAttrAccount")
-	secKeyLabel = loadCFStringGlobal(keychainSecLib, "kSecAttrLabel")
-	secKeyDescription = loadCFStringGlobal(keychainSecLib, "kSecAttrDescription")
-	secKeyValueData = loadCFStringGlobal(keychainSecLib, "kSecValueData")
-	secKeyReturnData = loadCFStringGlobal(keychainSecLib, "kSecReturnData")
-	secClassGenPass = loadCFStringGlobal(keychainSecLib, "kSecClassGenericPassword")
-
-	kCFTypeDictKeyCallBacks = loadAddrGlobal(keychainCFLib, "kCFTypeDictionaryKeyCallBacks")
-	kCFTypeDictValCallBacks = loadAddrGlobal(keychainCFLib, "kCFTypeDictionaryValueCallBacks")
-	kCFBooleanTrue = loadPtrGlobal(keychainCFLib, "kCFBooleanTrue")
-}
-
-// loadCFStringGlobal loads a const CFStringRef exported symbol.
-func loadCFStringGlobal(lib uintptr, name string) uintptr {
-	return loadPtrGlobal(lib, name)
-}
-
-// loadAddrGlobal returns the address of a symbol (for struct-valued globals like callbacks).
-func loadAddrGlobal(lib uintptr, name string) uintptr {
-	addr, err := purego.Dlsym(lib, name)
-	if err != nil {
-		return 0
-	}
-	return addr
-}
-
-// loadPtrGlobal copies a pointer-sized global, such as kCFBooleanTrue.
-func loadPtrGlobal(lib uintptr, name string) uintptr {
-	addr, err := purego.Dlsym(lib, name)
-	if err != nil || addr == 0 || libcMemcpy == nil {
-		return 0
-	}
-	var v uintptr
-	libcMemcpy(&v, addr, unsafe.Sizeof(v))
-	return v
+func initKeychainKeys() {
+	keychainKeysOnce.Do(func() {
+		makeKey := func(s string) corefoundation.CFStringRef {
+			if s == "" {
+				return 0
+			}
+			return corefoundation.CFStringCreateWithCString(0, s, corefoundation.CFStringEncoding(corefoundation.KCFStringEncodingUTF8))
+		}
+		secKeyClass = makeKey(security.KSecClass)
+		secKeyService = makeKey(security.KSecAttrService)
+		secKeyAccount = makeKey(security.KSecAttrAccount)
+		secKeyLabel = makeKey(security.KSecAttrLabel)
+		secKeyDesc = makeKey(security.KSecAttrDescription)
+		secKeyValueData = makeKey(security.KSecValueData)
+		secKeyReturnData = makeKey(security.KSecReturnData)
+		secClassGenPass = makeKey(security.KSecClassGenericPassword)
+	})
 }
 
 func keychainAvailableNative() bool {
-	initKeychain()
-	return secItemAdd != nil && secItemCopyMatching != nil &&
-		cfDictionaryCreate != nil && secKeyClass != 0
+	initKeychainKeys()
+	return secKeyClass != 0 && secKeyService != 0 && secKeyAccount != 0 &&
+		secKeyValueData != 0 && secKeyReturnData != 0 && secClassGenPass != 0 &&
+		corefoundation.KCFBooleanTrue != 0
 }
 
-// newCFString creates a CFStringRef from a Go string. Caller must cfRelease it.
-func newCFString(s string) (uintptr, error) {
-	cstr, err := syscall.BytePtrFromString(s)
-	if err != nil {
-		return 0, fmt.Errorf("newCFString: %w", err)
+// cfTypeRef converts an opaque CoreFoundation uintptr handle to CFTypeRef
+// without triggering go vet's unsafeptr check.
+func cfTypeRef(u uintptr) corefoundation.CFTypeRef {
+	return *(*corefoundation.CFTypeRef)(unsafe.Pointer(&u))
+}
+
+func cfReleaseHandle(u uintptr) {
+	if u != 0 {
+		corefoundation.CFRelease(cfTypeRef(u))
 	}
-	ref := cfStringCreateWithCString(kCFAllocatorDefault, cstr, kCFStringEncodingUTF8)
+}
+
+// newCFString creates a CFStringRef from a Go string. Caller must cfReleaseHandle it.
+func newCFString(s string) (corefoundation.CFStringRef, error) {
+	ref := corefoundation.CFStringCreateWithCString(0, s, corefoundation.CFStringEncoding(corefoundation.KCFStringEncodingUTF8))
 	if ref == 0 {
 		return 0, fmt.Errorf("CFStringCreateWithCString returned nil for %q", s)
 	}
 	return ref, nil
 }
 
-// newCFData creates a CFDataRef from a byte slice. Caller must cfRelease it.
-func newCFData(b []byte) uintptr {
+// newCFData creates a CFDataRef from a byte slice. Caller must CFRelease it.
+func newCFData(b []byte) corefoundation.CFDataRef {
 	if len(b) == 0 {
-		return cfDataCreate(kCFAllocatorDefault, nil, 0)
+		return corefoundation.CFDataCreate(0, nil, 0)
 	}
-	return cfDataCreate(kCFAllocatorDefault, &b[0], len(b))
+	return corefoundation.CFDataCreate(0, b, len(b))
 }
 
 // newCFDict builds a CFDictionaryRef from parallel key/value uintptr slices.
-// Caller must cfRelease the returned ref.
-func newCFDict(keys, values []uintptr) uintptr {
+// Caller must CFRelease the returned ref.
+func newCFDict(keys, values []uintptr) corefoundation.CFDictionaryRef {
 	if len(keys) != len(values) || len(keys) == 0 {
 		return 0
 	}
-	return cfDictionaryCreate(
-		kCFAllocatorDefault,
-		&keys[0],
-		&values[0],
+	keyCB := corefoundation.KCFTypeDictionaryKeyCallBacks
+	valCB := corefoundation.KCFTypeDictionaryValueCallBacks
+	return corefoundation.CFDictionaryCreate(
+		0,
+		unsafe.Pointer(&keys[0]),
+		unsafe.Pointer(&values[0]),
 		len(keys),
-		kCFTypeDictKeyCallBacks,
-		kCFTypeDictValCallBacks,
+		&keyCB,
+		&valCB,
 	)
 }
 
 // cfDataBytes extracts a copy of bytes from a CFDataRef.
-func cfDataBytes(dataRef uintptr) []byte {
+func cfDataBytes(dataRef corefoundation.CFDataRef) []byte {
 	if dataRef == 0 {
 		return nil
 	}
-	length := cfDataGetLength(dataRef)
+	length := corefoundation.CFDataGetLength(dataRef)
 	if length <= 0 {
 		return []byte{}
 	}
-	ptr := cfDataGetBytePtr(dataRef)
+	ptr := corefoundation.CFDataGetBytePtr(dataRef)
 	if ptr == nil {
 		return nil
 	}
 	out := make([]byte, length)
-	copy(out, unsafe.Slice(ptr, length)) //nolint:unsafeptr
+	copy(out, unsafe.Slice(ptr, length))
 	return out
 }
 
@@ -212,7 +140,6 @@ func cfDataBytes(dataRef uintptr) []byte {
 // service+account already exists it is updated. Label and description are visible
 // in Keychain Access and in macOS access prompts.
 func KeychainSetGenericPassword(service, account, label, description string, data []byte) error {
-	initKeychain()
 	if !keychainAvailableNative() {
 		return errKeychainUnavailable
 	}
@@ -221,41 +148,41 @@ func KeychainSetGenericPassword(service, account, label, description string, dat
 	if err != nil {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(svcRef)
+	defer cfReleaseHandle(uintptr(svcRef))
 
 	accRef, err := newCFString(account)
 	if err != nil {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(accRef)
+	defer cfReleaseHandle(uintptr(accRef))
 
 	lblRef, err := newCFString(label)
 	if err != nil {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(lblRef)
+	defer cfReleaseHandle(uintptr(lblRef))
 
 	descRef, err := newCFString(description)
 	if err != nil {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(descRef)
+	defer cfReleaseHandle(uintptr(descRef))
 
 	dataRef := newCFData(data)
 	if dataRef == 0 {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(dataRef)
+	defer cfReleaseHandle(uintptr(dataRef))
 
-	keys := []uintptr{secKeyClass, secKeyService, secKeyAccount, secKeyLabel, secKeyDescription, secKeyValueData}
-	vals := []uintptr{secClassGenPass, svcRef, accRef, lblRef, descRef, dataRef}
+	keys := []uintptr{uintptr(secKeyClass), uintptr(secKeyService), uintptr(secKeyAccount), uintptr(secKeyLabel), uintptr(secKeyDesc), uintptr(secKeyValueData)}
+	vals := []uintptr{uintptr(secClassGenPass), uintptr(svcRef), uintptr(accRef), uintptr(lblRef), uintptr(descRef), uintptr(dataRef)}
 	dict := newCFDict(keys, vals)
 	if dict == 0 {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(dict)
+	defer cfReleaseHandle(uintptr(dict))
 
-	status := secItemAdd(dict, nil)
+	status := security.SecItemAdd(dict, nil)
 	if status == errSecDuplicateItem {
 		return keychainUpdate(svcRef, accRef, dataRef)
 	}
@@ -266,24 +193,24 @@ func KeychainSetGenericPassword(service, account, label, description string, dat
 }
 
 // keychainUpdate calls SecItemUpdate to replace the data of an existing item.
-func keychainUpdate(svcRef, accRef, dataRef uintptr) error {
-	queryKeys := []uintptr{secKeyClass, secKeyService, secKeyAccount}
-	queryVals := []uintptr{secClassGenPass, svcRef, accRef}
+func keychainUpdate(svcRef, accRef corefoundation.CFStringRef, dataRef corefoundation.CFDataRef) error {
+	queryKeys := []uintptr{uintptr(secKeyClass), uintptr(secKeyService), uintptr(secKeyAccount)}
+	queryVals := []uintptr{uintptr(secClassGenPass), uintptr(svcRef), uintptr(accRef)}
 	query := newCFDict(queryKeys, queryVals)
 	if query == 0 {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(query)
+	defer cfReleaseHandle(uintptr(query))
 
-	updateKeys := []uintptr{secKeyValueData}
-	updateVals := []uintptr{dataRef}
+	updateKeys := []uintptr{uintptr(secKeyValueData)}
+	updateVals := []uintptr{uintptr(dataRef)}
 	update := newCFDict(updateKeys, updateVals)
 	if update == 0 {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(update)
+	defer cfReleaseHandle(uintptr(update))
 
-	status := secItemUpdate(query, update)
+	status := security.SecItemUpdate(query, update)
 	if status != errSecSuccess {
 		return keychainStatusError("SecItemUpdate", status)
 	}
@@ -293,7 +220,6 @@ func keychainUpdate(svcRef, accRef, dataRef uintptr) error {
 // KeychainGetGenericPassword retrieves stored data. Returns errKeychainNotFound if
 // absent, or errKeychainUnavailable for any other error.
 func KeychainGetGenericPassword(service, account string) ([]byte, error) {
-	initKeychain()
 	if !keychainAvailableNative() {
 		return nil, errKeychainUnavailable
 	}
@@ -302,41 +228,40 @@ func KeychainGetGenericPassword(service, account string) ([]byte, error) {
 	if err != nil {
 		return nil, errKeychainUnavailable
 	}
-	defer cfRelease(svcRef)
+	defer cfReleaseHandle(uintptr(svcRef))
 
 	accRef, err := newCFString(account)
 	if err != nil {
 		return nil, errKeychainUnavailable
 	}
-	defer cfRelease(accRef)
+	defer cfReleaseHandle(uintptr(accRef))
 
-	keys := []uintptr{secKeyClass, secKeyService, secKeyAccount, secKeyReturnData}
-	vals := []uintptr{secClassGenPass, svcRef, accRef, kCFBooleanTrue}
+	keys := []uintptr{uintptr(secKeyClass), uintptr(secKeyService), uintptr(secKeyAccount), uintptr(secKeyReturnData)}
+	vals := []uintptr{uintptr(secClassGenPass), uintptr(svcRef), uintptr(accRef), uintptr(corefoundation.KCFBooleanTrue)}
 	query := newCFDict(keys, vals)
 	if query == 0 {
 		return nil, errKeychainUnavailable
 	}
-	defer cfRelease(query)
+	defer cfReleaseHandle(uintptr(query))
 
-	var result uintptr
-	status := secItemCopyMatching(query, &result)
+	var result corefoundation.CFTypeRef
+	status := security.SecItemCopyMatching(query, &result)
 	if status == errSecItemNotFound {
 		return nil, errKeychainNotFound
 	}
 	if status != errSecSuccess {
 		return nil, keychainStatusError("SecItemCopyMatching", status)
 	}
-	if result == 0 {
+	if result == nil {
 		return nil, errKeychainUnavailable
 	}
-	defer cfRelease(result)
+	defer corefoundation.CFRelease(result)
 
-	return cfDataBytes(result), nil
+	return cfDataBytes(corefoundation.CFDataRef(result)), nil
 }
 
 // KeychainDeleteGenericPassword removes the item. Idempotent — returns nil if absent.
 func KeychainDeleteGenericPassword(service, account string) error {
-	initKeychain()
 	if !keychainAvailableNative() {
 		return errKeychainUnavailable
 	}
@@ -345,23 +270,23 @@ func KeychainDeleteGenericPassword(service, account string) error {
 	if err != nil {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(svcRef)
+	defer cfReleaseHandle(uintptr(svcRef))
 
 	accRef, err := newCFString(account)
 	if err != nil {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(accRef)
+	defer cfReleaseHandle(uintptr(accRef))
 
-	keys := []uintptr{secKeyClass, secKeyService, secKeyAccount}
-	vals := []uintptr{secClassGenPass, svcRef, accRef}
+	keys := []uintptr{uintptr(secKeyClass), uintptr(secKeyService), uintptr(secKeyAccount)}
+	vals := []uintptr{uintptr(secClassGenPass), uintptr(svcRef), uintptr(accRef)}
 	query := newCFDict(keys, vals)
 	if query == 0 {
 		return errKeychainUnavailable
 	}
-	defer cfRelease(query)
+	defer cfReleaseHandle(uintptr(query))
 
-	status := secItemDelete(query)
+	status := security.SecItemDelete(query)
 	if status == errSecItemNotFound {
 		return nil
 	}

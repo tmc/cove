@@ -16,11 +16,11 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/tmc/apple/security"
 	"golang.org/x/term"
 )
 
 var (
-	securityLib     uintptr
 	authCreate      func(rights uintptr, environment uintptr, flags uint32, authRef *uintptr) int32
 	authExecute     func(authRef uintptr, pathToTool uintptr, options uint32, arguments uintptr, communicationsPipe *uintptr) int32
 	authFree        func(authRef uintptr, flags uint32) int32
@@ -44,45 +44,50 @@ func initAuthorizationServices() {
 	}
 	authInitialized = true
 
-	lib, err := purego.Dlopen("/System/Library/Frameworks/Security.framework/Security", purego.RTLD_LAZY)
-	if err != nil {
-		return
+	authCreate = func(rights uintptr, environment uintptr, flags uint32, authRef *uintptr) int32 {
+		var ref security.AuthorizationRef
+		rightsPtr := (*security.AuthorizationRights)(*(*unsafe.Pointer)(unsafe.Pointer(&rights)))
+		envPtr := (*security.AuthorizationEnvironment)(*(*unsafe.Pointer)(unsafe.Pointer(&environment)))
+		status := security.AuthorizationCreate(
+			rightsPtr,
+			envPtr,
+			security.AuthorizationFlags(flags),
+			&ref,
+		)
+		if authRef != nil {
+			*authRef = uintptr(ref)
+		}
+		return status
 	}
-	securityLib = lib
+	authFree = func(authRef uintptr, flags uint32) int32 {
+		return security.AuthorizationFree(security.AuthorizationRef(authRef), security.AuthorizationFlags(flags))
+	}
 
-	purego.RegisterLibFunc(&authCreate, securityLib, "AuthorizationCreate")
-	purego.RegisterLibFunc(&authExecute, securityLib, "AuthorizationExecuteWithPrivileges")
-	purego.RegisterLibFunc(&authFree, securityLib, "AuthorizationFree")
-
-	libc, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY)
-	if err == nil {
-		purego.RegisterLibFunc(&libcFread, libc, "fread")
-		purego.RegisterLibFunc(&libcFclose, libc, "fclose")
+	// AuthorizationExecuteWithPrivileges is deprecated in the macOS SDK and
+	// omitted from generated security bindings; resolve it from the already-
+	// loaded Security.framework symbol table via RTLD_DEFAULT.
+	if sym, err := purego.Dlsym(purego.RTLD_DEFAULT, "AuthorizationExecuteWithPrivileges"); err == nil && sym != 0 {
+		purego.RegisterFunc(&authExecute, sym)
+	}
+	if sym, err := purego.Dlsym(purego.RTLD_DEFAULT, "fread"); err == nil && sym != 0 {
+		purego.RegisterFunc(&libcFread, sym)
+	}
+	if sym, err := purego.Dlsym(purego.RTLD_DEFAULT, "fclose"); err == nil && sym != 0 {
+		purego.RegisterFunc(&libcFclose, sym)
 	}
 }
 
 const (
-	kAuthorizationFlagDefaults           uint32  = 0
-	kAuthorizationFlagInteractionAllowed uint32  = 1 << 0
-	kAuthorizationFlagExtendRights       uint32  = 1 << 1
-	kAuthorizationFlagPreAuthorize       uint32  = 1 << 4
-	kAuthorizationFlagDestroyRights      uint32  = 1 << 3
+	kAuthorizationFlagDefaults           uint32  = uint32(security.KAuthorizationFlagDefaults)
+	kAuthorizationFlagInteractionAllowed uint32  = uint32(security.KAuthorizationFlagInteractionAllowed)
+	kAuthorizationFlagExtendRights       uint32  = uint32(security.KAuthorizationFlagExtendRights)
+	kAuthorizationFlagPreAuthorize       uint32  = uint32(security.KAuthorizationFlagPreAuthorize)
+	kAuthorizationFlagDestroyRights      uint32  = uint32(security.KAuthorizationFlagDestroyRights)
 	kAuthorizationEmptyEnvironment       uintptr = 0
 	errAuthorizationCanceled             int32   = -60006
 	kAuthorizationRightExecute                   = "system.privilege.admin"
 	kAuthorizationEnvironmentPrompt              = "prompt"
 )
-
-type authorizationItem struct {
-	name        *byte
-	valueLength uint32
-	value       unsafe.Pointer
-}
-
-type authorizationItemSet struct {
-	count uint32
-	items *authorizationItem
-}
 
 // PreWarm obtains the admin authorization right early so later provisioning
 // work can reuse the OS credential cache.
@@ -250,12 +255,12 @@ func createAuthorization(prompt string) (uintptr, error) {
 	}
 
 	// Build rights for the privileged tool itself.
-	rightItem := authorizationItem{
-		name:        rightName,
-		valueLength: uint32(len(exePath)),
-		value:       unsafe.Pointer(toolPath),
+	rightItem := security.AuthorizationItem{
+		Name:        security.AuthorizationString(unsafe.Pointer(rightName)),
+		ValueLength: uintptr(len(exePath)),
+		Value:       unsafe.Pointer(toolPath),
 	}
-	rights := authorizationItemSet{count: 1, items: &rightItem}
+	rights := security.AuthorizationRights{Count: 1, Items: &rightItem}
 
 	// Build environment with prompt text. The prompt value is a UTF-8 string
 	// whose length excludes any terminator, per Security.framework docs.
@@ -266,12 +271,12 @@ func createAuthorization(prompt string) (uintptr, error) {
 	if err != nil {
 		return 0, fmt.Errorf("authorization prompt: %w", err)
 	}
-	promptItem := authorizationItem{
-		name:        envKey,
-		valueLength: uint32(len(prompt)),
-		value:       unsafe.Pointer(promptPtr),
+	promptItem := security.AuthorizationItem{
+		Name:        security.AuthorizationString(unsafe.Pointer(envKey)),
+		ValueLength: uintptr(len(prompt)),
+		Value:       unsafe.Pointer(promptPtr),
 	}
-	env := authorizationItemSet{count: 1, items: &promptItem}
+	env := security.AuthorizationEnvironment{Count: 1, Items: &promptItem}
 
 	// AuthorizationCreate can wedge inside its XPC call to authd in some
 	// states (observed: setItemSet → xpc_dictionary_set_data hanging
