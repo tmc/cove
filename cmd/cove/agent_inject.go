@@ -33,6 +33,7 @@ import (
 	"time"
 
 	vz "github.com/tmc/apple/virtualization"
+	"github.com/tmc/apple/x/codesign"
 
 	agentstate "github.com/tmc/cove/internal/agent"
 	agentpb "github.com/tmc/cove/proto/agentpb"
@@ -117,12 +118,11 @@ func signAgentBinary(path string) error {
 	if identity == "" {
 		return codesignAdHoc(path)
 	}
-	cmd := agentSigningCommand(path, identity)
-	if verbose {
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-	}
-	if err := cmd.Run(); err != nil {
+	if err := codesign.SignBinary(path, codesign.SignOptions{
+		Identity:   identity,
+		Identifier: agentLaunchDaemonLabel,
+		Force:      true,
+	}); err != nil {
 		return fmt.Errorf("sign agent with identity %q: %w", identity, err)
 	}
 	if verbose {
@@ -131,20 +131,13 @@ func signAgentBinary(path string) error {
 	return nil
 }
 
-func agentSigningCommand(path, identity string) *exec.Cmd {
-	return exec.Command("codesign", "-s", identity, "-f", "--identifier", agentLaunchDaemonLabel, path)
-}
-
 // codesignAdHoc applies an ad-hoc signature to a Mach-O binary. macOS
 // Sequoia and later kill unsigned binaries at exec time via amfid, so
 // the guest agent must be signed before being copied into the VM disk.
 func codesignAdHoc(path string) error {
-	cmd := exec.Command("codesign", "-s", "-", "-f", path)
-	if verbose {
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-	}
-	if err := cmd.Run(); err != nil {
+	if err := codesign.SignBinary(path, codesign.SignOptions{
+		Force: true,
+	}); err != nil {
 		return err
 	}
 	if verbose {

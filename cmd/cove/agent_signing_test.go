@@ -3,18 +3,9 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
-
-func TestAgentSigningArguments(t *testing.T) {
-	cmd := agentSigningCommand("/agent path/vz-agent", "Agent Signing Identity")
-	want := []string{"codesign", "-s", "Agent Signing Identity", "-f", "--identifier", "com.tmc.cove.vz-agent", "/agent path/vz-agent"}
-	if !reflect.DeepEqual(cmd.Args, want) {
-		t.Fatalf("args = %q, want %q", cmd.Args, want)
-	}
-}
 
 func TestAgentSigningSelection(t *testing.T) {
 	for _, tt := range []struct {
@@ -22,9 +13,9 @@ func TestAgentSigningSelection(t *testing.T) {
 		fail           bool
 		want           string
 	}{
-		{"default", "", false, "-s\n-\n-f\n/agent path/vz-agent\n"},
-		{"selected", "Agent Identity", false, "-s\nAgent Identity\n-f\n--identifier\ncom.tmc.cove.vz-agent\n/agent path/vz-agent\n"},
-		{"selected failure", "Missing Identity", true, "-s\nMissing Identity\n-f\n--identifier\ncom.tmc.cove.vz-agent\n/agent path/vz-agent\n"},
+		{"default", "", false, "-s\n-\n-f\n--\n/agent path/vz-agent\n"},
+		{"selected", "Agent Identity", false, "-s\nAgent Identity\n-f\n--identifier\ncom.tmc.cove.vz-agent\n--\n/agent path/vz-agent\n"},
+		{"selected failure", "Missing Identity", true, "-s\nMissing Identity\n-f\n--identifier\ncom.tmc.cove.vz-agent\n--\n/agent path/vz-agent\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
