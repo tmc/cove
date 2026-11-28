@@ -1,12 +1,14 @@
 package diskimages2
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
+	"time"
 
 	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
 	di2 "github.com/tmc/apple/private/diskimages2"
+	"github.com/tmc/apple/x/diskimages"
 )
 
 // Attach attaches a disk image at the given path using DIAttachParams.
@@ -54,10 +56,12 @@ func Attach(path string, opts AttachOptions) (*DeviceHandle, error) {
 	}, nil
 }
 
-// Detach detaches a previously attached disk image by BSD name.
-// DiskImages2 does not expose a detach API; this calls hdiutil detach.
+// Detach detaches a previously attached disk image by BSD name using
+// DiskArbitration via github.com/tmc/apple/x/diskimages.
 func Detach(bsdName string) error {
-	return exec.Command("hdiutil", "detach", "/dev/"+bsdName, "-force").Run()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return diskimages.Detach(ctx, bsdName, diskimages.DetachOptions{Force: true})
 }
 
 // DetachHandle detaches using an existing DeviceHandle, then releases it.

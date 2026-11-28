@@ -2,11 +2,11 @@ package diskimages2
 
 import (
 	"fmt"
-	"unsafe"
 
 	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
 	di2 "github.com/tmc/apple/private/diskimages2"
+	"github.com/tmc/apple/x/diskimages"
 )
 
 // RetrieveInfo returns metadata about a disk image file using DIImageInfoParams.
@@ -50,51 +50,23 @@ func RetrieveInfo(path string) (*ImageInfo, error) {
 	return info, nil
 }
 
-// ListAttached returns info about all currently attached disk images.
+// ListAttached returns info about all currently attached disk images via
+// github.com/tmc/apple/x/diskimages.
 func ListAttached() ([]AttachedDeviceInfo, error) {
 	if err := ensureLoaded(); err != nil {
 		return nil, err
 	}
-
-	cls := objc.ID(objc.GetClass("DIAttachedDeviceInfo"))
-	if cls == 0 {
-		return nil, fmt.Errorf("diskimages2: DIAttachedDeviceInfo class not available")
+	devices, err := diskimages.ListAttached()
+	if err != nil {
+		return nil, fmt.Errorf("diskimages2: list attached: %w", err)
 	}
-
-	var errPtr objc.ID
-	arrayID := objc.Send[objc.ID](
-		cls,
-		objc.Sel("newDevicesArrayWithError:"),
-		unsafe.Pointer(&errPtr),
-	)
-	if arrayID == 0 {
-		if errPtr != 0 {
-			nsErr := foundation.NSErrorFromID(errPtr)
-			return nil, fmt.Errorf("diskimages2: list attached: %s", nsErr.LocalizedDescription())
-		}
-		return nil, nil
-	}
-
-	count := objc.Send[uint](arrayID, objc.Sel("count"))
-	result := make([]AttachedDeviceInfo, 0, count)
-	for i := uint(0); i < count; i++ {
-		item := objc.Send[objc.ID](arrayID, objc.Sel("objectAtIndex:"), i)
-		if item == 0 {
-			continue
-		}
-		info := AttachedDeviceInfo{
-			BSDName: foundation.NSStringFromID(
-				objc.Send[objc.ID](item, objc.Sel("BSDName")),
-			).String(),
-		}
-		urlID := objc.Send[objc.ID](item, objc.Sel("imageURL"))
-		if urlID != 0 {
-			info.ImageURL = foundation.NSStringFromID(
-				objc.Send[objc.ID](urlID, objc.Sel("path")),
-			).String()
-		}
-		info.MediaSize = objc.Send[int64](item, objc.Sel("mediaSize"))
-		result = append(result, info)
+	result := make([]AttachedDeviceInfo, 0, len(devices))
+	for _, d := range devices {
+		result = append(result, AttachedDeviceInfo{
+			BSDName:   d.BSDName,
+			ImageURL:  d.ImagePath,
+			MediaSize: d.MediaSize,
+		})
 	}
 	return result, nil
 }
