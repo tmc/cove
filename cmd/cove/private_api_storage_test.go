@@ -16,10 +16,10 @@ import (
 )
 
 // TestVZStorageDeviceClass verifies that the VZStorageDevice class is
-// accessible through the private bindings.
+// accessible through the virtualization bindings.
 func TestVZStorageDeviceClass(t *testing.T) {
-	cls := pvz.GetVZStorageDeviceClass()
-	if cls == (pvz.VZStorageDeviceClass{}) {
+	cls := vz.GetVZStorageDeviceClass()
+	if cls == (vz.VZStorageDeviceClass{}) {
 		t.Fatal("VZStorageDevice class is nil")
 	}
 	t.Log("VZStorageDevice class loaded successfully")
@@ -28,8 +28,8 @@ func TestVZStorageDeviceClass(t *testing.T) {
 // TestVZXHCIControllerClass verifies that the VZXHCIController class
 // is accessible.
 func TestVZXHCIControllerClass(t *testing.T) {
-	cls := pvz.GetVZXHCIControllerClass()
-	if cls == (pvz.VZXHCIControllerClass{}) {
+	cls := vz.GetVZXHCIControllerClass()
+	if cls == (vz.VZXHCIControllerClass{}) {
 		t.Fatal("VZXHCIController class is nil")
 	}
 	t.Log("VZXHCIController class loaded successfully")
@@ -37,8 +37,8 @@ func TestVZXHCIControllerClass(t *testing.T) {
 
 // TestVZXHCIControllerConfigurationClass verifies the XHCI config class.
 func TestVZXHCIControllerConfigurationClass(t *testing.T) {
-	cls := pvz.GetVZXHCIControllerConfigurationClass()
-	if cls == (pvz.VZXHCIControllerConfigurationClass{}) {
+	cls := vz.GetVZXHCIControllerConfigurationClass()
+	if cls == (vz.VZXHCIControllerConfigurationClass{}) {
 		t.Fatal("VZXHCIControllerConfiguration class is nil")
 	}
 	cfg := cls.Alloc().Init()
@@ -51,8 +51,8 @@ func TestVZXHCIControllerConfigurationClass(t *testing.T) {
 // TestVZUSBControllerClass verifies the base USB controller class and
 // its methods for passthrough device management.
 func TestVZUSBControllerClass(t *testing.T) {
-	cls := pvz.GetVZUSBControllerClass()
-	if cls == (pvz.VZUSBControllerClass{}) {
+	cls := vz.GetVZUSBControllerClass()
+	if cls == (vz.VZUSBControllerClass{}) {
 		t.Fatal("VZUSBController class is nil")
 	}
 	t.Log("VZUSBController class loaded successfully")
@@ -60,8 +60,8 @@ func TestVZUSBControllerClass(t *testing.T) {
 
 // TestVZUSBMassStorageDeviceClass verifies the USB mass storage device class.
 func TestVZUSBMassStorageDeviceClass(t *testing.T) {
-	cls := pvz.GetVZUSBMassStorageDeviceClass()
-	if cls == (pvz.VZUSBMassStorageDeviceClass{}) {
+	cls := vz.GetVZUSBMassStorageDeviceClass()
+	if cls == (vz.VZUSBMassStorageDeviceClass{}) {
 		t.Fatal("VZUSBMassStorageDevice class is nil")
 	}
 	t.Log("VZUSBMassStorageDevice class loaded successfully")
@@ -69,8 +69,8 @@ func TestVZUSBMassStorageDeviceClass(t *testing.T) {
 
 // TestVZUSBMassStorageDeviceConfigurationClass verifies the config class.
 func TestVZUSBMassStorageDeviceConfigurationClass(t *testing.T) {
-	cls := pvz.GetVZUSBMassStorageDeviceConfigurationClass()
-	if cls == (pvz.VZUSBMassStorageDeviceConfigurationClass{}) {
+	cls := vz.GetVZUSBMassStorageDeviceConfigurationClass()
+	if cls == (vz.VZUSBMassStorageDeviceConfigurationClass{}) {
 		t.Fatal("VZUSBMassStorageDeviceConfiguration class is nil")
 	}
 	t.Log("VZUSBMassStorageDeviceConfiguration class loaded successfully")
@@ -78,8 +78,8 @@ func TestVZUSBMassStorageDeviceConfigurationClass(t *testing.T) {
 
 // TestVZStorageDeviceAttachmentClass verifies the storage attachment class.
 func TestVZStorageDeviceAttachmentClass(t *testing.T) {
-	cls := pvz.GetVZStorageDeviceAttachmentClass()
-	if cls == (pvz.VZStorageDeviceAttachmentClass{}) {
+	cls := vz.GetVZStorageDeviceAttachmentClass()
+	if cls == (vz.VZStorageDeviceAttachmentClass{}) {
 		t.Fatal("VZStorageDeviceAttachment class is nil")
 	}
 	t.Log("VZStorageDeviceAttachment class loaded successfully")
@@ -107,7 +107,7 @@ func TestDiskImageAttachmentCreation(t *testing.T) {
 	t.Logf("created disk image attachment: ID=%v readOnly=%v", attachment.ID, attachment.IsReadOnly())
 
 	// Wrap as private type to verify interop
-	pvzAttachment := pvz.VZDiskImageStorageDeviceAttachmentFromID(attachment.ID)
+	pvzAttachment := pvz.VZDiskImageStorageDeviceAttachment{VZDiskImageStorageDeviceAttachment: attachment}
 	if pvzAttachment.ID == 0 {
 		t.Fatal("private type wrapping failed")
 	}
@@ -126,7 +126,7 @@ func TestDiskImageAttachmentUpdateDiskSize(t *testing.T) {
 	}
 	attachment.Retain()
 
-	pvzAttachment := pvz.VZDiskImageStorageDeviceAttachmentFromID(attachment.ID)
+	pvzAttachment := pvz.VZDiskImageStorageDeviceAttachment{VZDiskImageStorageDeviceAttachment: attachment}
 
 	// UpdateDiskSize is a private API that resizes the backing disk
 	// Without an actual VM this may not have visible effects but should not crash
@@ -154,7 +154,7 @@ func TestUSBMassStorageDeviceCreation(t *testing.T) {
 	usbConfig.Retain()
 
 	// Wrap as private type
-	pvzUSBConfig := pvz.VZUSBMassStorageDeviceConfigurationFromID(usbConfig.ID)
+	pvzUSBConfig := pvz.VZUSBMassStorageDeviceConfiguration{VZUSBMassStorageDeviceConfiguration: usbConfig}
 	if pvzUSBConfig.ID == 0 {
 		t.Fatal("private USB config wrapping failed")
 	}
@@ -174,9 +174,9 @@ func TestStorageDeviceInitWithAttachment(t *testing.T) {
 	}
 	attachment.Retain()
 
-	pvzAttachment := pvz.VZStorageDeviceAttachmentFromID(attachment.ID)
+	pvzAttachment := pvz.VZStorageDeviceAttachment{VZStorageDeviceAttachment: attachment.VZStorageDeviceAttachment}
 
-	storageDevice := pvz.GetVZStorageDeviceClass().Alloc()
+	storageDevice := pvz.VZStorageDevice{VZStorageDevice: vz.GetVZStorageDeviceClass().Alloc()}
 	result, err := storageDevice.InitWithAttachment(pvzAttachment)
 	if err != nil {
 		t.Skipf("InitWithAttachment unavailable: %v", err)
@@ -200,9 +200,9 @@ func TestStorageDeviceAttachmentProperty(t *testing.T) {
 	}
 	attachment.Retain()
 
-	pvzAttachment := pvz.VZStorageDeviceAttachmentFromID(attachment.ID)
+	pvzAttachment := pvz.VZStorageDeviceAttachment{VZStorageDeviceAttachment: attachment.VZStorageDeviceAttachment}
 
-	storageDevice := pvz.GetVZStorageDeviceClass().Alloc()
+	storageDevice := pvz.VZStorageDevice{VZStorageDevice: vz.GetVZStorageDeviceClass().Alloc()}
 	result, err := storageDevice.InitWithAttachment(pvzAttachment)
 	if err != nil {
 		t.Skipf("InitWithAttachment unavailable: %v", err)
@@ -211,7 +211,7 @@ func TestStorageDeviceAttachmentProperty(t *testing.T) {
 		t.Skip("InitWithAttachment returned nil; skipping Attachment() test")
 	}
 
-	device := pvz.VZStorageDeviceFromID(result.GetID())
+	device := pvz.VZStorageDevice{VZStorageDevice: vz.VZStorageDeviceFromID(result.GetID())}
 	got, err := device.Attachment()
 	if err != nil {
 		t.Skipf("Attachment unavailable: %v", err)
@@ -239,9 +239,9 @@ func TestStorageDeviceSetAttachmentAsync(t *testing.T) {
 	}
 	attachment.Retain()
 
-	pvzAttachment := pvz.VZStorageDeviceAttachmentFromID(attachment.ID)
+	pvzAttachment := pvz.VZStorageDeviceAttachment{VZStorageDeviceAttachment: attachment.VZStorageDeviceAttachment}
 
-	device := pvz.GetVZStorageDeviceClass().Alloc()
+	device := pvz.VZStorageDevice{VZStorageDevice: vz.GetVZStorageDeviceClass().Alloc()}
 	result, err := device.InitWithAttachment(pvzAttachment)
 	if err != nil {
 		t.Skipf("InitWithAttachment unavailable: %v", err)
@@ -250,7 +250,7 @@ func TestStorageDeviceSetAttachmentAsync(t *testing.T) {
 		t.Skip("cannot create storage device without VM context")
 	}
 
-	storageDevice := pvz.VZStorageDeviceFromID(result.GetID())
+	storageDevice := pvz.VZStorageDevice{VZStorageDevice: vz.VZStorageDeviceFromID(result.GetID())}
 
 	// Create a second attachment for the hot-swap target
 	imgPath2 := createTempDiskImage(t, 2*1024*1024)
@@ -263,7 +263,7 @@ func TestStorageDeviceSetAttachmentAsync(t *testing.T) {
 	}
 	attachment2.Retain()
 
-	pvzAttachment2 := pvz.VZStorageDeviceAttachmentFromID(attachment2.ID)
+	pvzAttachment2 := pvz.VZStorageDeviceAttachment{VZStorageDeviceAttachment: attachment2.VZStorageDeviceAttachment}
 
 	type hotswapResult struct {
 		ok  bool
@@ -303,9 +303,9 @@ func TestStorageDeviceSetVirtualMachine(t *testing.T) {
 	}
 	attachment.Retain()
 
-	pvzAttachment := pvz.VZStorageDeviceAttachmentFromID(attachment.ID)
+	pvzAttachment := pvz.VZStorageDeviceAttachment{VZStorageDeviceAttachment: attachment.VZStorageDeviceAttachment}
 
-	device := pvz.GetVZStorageDeviceClass().Alloc()
+	device := pvz.VZStorageDevice{VZStorageDevice: vz.GetVZStorageDeviceClass().Alloc()}
 	result, err := device.InitWithAttachment(pvzAttachment)
 	if err != nil {
 		t.Skipf("InitWithAttachment unavailable: %v", err)
@@ -314,7 +314,7 @@ func TestStorageDeviceSetVirtualMachine(t *testing.T) {
 		t.Skip("cannot create storage device without VM context")
 	}
 
-	storageDevice := pvz.VZStorageDeviceFromID(result.GetID())
+	storageDevice := pvz.VZStorageDevice{VZStorageDevice: vz.VZStorageDeviceFromID(result.GetID())}
 
 	// Setting VM to nil (zero object) should be safe
 	storageDevice.SetVirtualMachine(objectivec.Object{ID: 0})
@@ -341,10 +341,10 @@ func TestXHCIControllerAttachDetachWithoutVM(t *testing.T) {
 	}
 	usbConfig.Retain()
 
-	pvzUSBConfig := pvz.VZUSBMassStorageDeviceConfigurationFromID(usbConfig.ID)
+	pvzUSBConfig := pvz.VZUSBMassStorageDeviceConfiguration{VZUSBMassStorageDeviceConfiguration: usbConfig}
 
 	// Create an XHCI controller (without VM context it may not fully work)
-	controller := pvz.GetVZXHCIControllerClass().Alloc().Init()
+	controller := vz.GetVZXHCIControllerClass().Alloc().Init()
 	if controller.ID == 0 {
 		t.Skip("cannot create XHCI controller without VM")
 	}
@@ -359,14 +359,15 @@ func TestXHCIControllerAttachDetachWithoutVM(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	err = controller.AttachDevice(ctx, usbDevice)
+	usbDevObj := vz.VZUSBDeviceObjectFromID(usbDevice.GetID())
+	err = controller.AttachDevice(ctx, usbDevObj)
 	if err != nil {
 		t.Logf("AttachDevice error (expected without VM): %v", err)
 	} else {
 		t.Log("AttachDevice: success")
 
 		// Only try detach if attach succeeded
-		err2 := controller.DetachDevice(ctx, usbDevice)
+		err2 := controller.DetachDevice(ctx, usbDevObj)
 		if err2 != nil {
 			t.Logf("DetachDevice error: %v", err2)
 		} else {
@@ -391,11 +392,10 @@ func TestUSBMassStorageDeviceProperties(t *testing.T) {
 	usbConfig := vz.NewUSBMassStorageDeviceConfigurationWithAttachment(&attachment.VZStorageDeviceAttachment)
 	usbConfig.Retain()
 
-	pvzUSBConfig := pvz.VZUSBMassStorageDeviceConfigurationFromID(usbConfig.ID)
+	pvzUSBConfig := pvz.VZUSBMassStorageDeviceConfiguration{VZUSBMassStorageDeviceConfiguration: usbConfig}
 
 	t.Logf("USB mass storage config Description: %s", pvzUSBConfig.Description())
 	t.Logf("USB mass storage config DebugDescription: %s", pvzUSBConfig.DebugDescription())
-	t.Logf("USB mass storage config Hash: %d", pvzUSBConfig.Hash())
 
 	if !objc.RespondsToSelector(pvzUSBConfig.ID, objc.Sel("isDuplicateConfiguration:")) {
 		t.Log("isDuplicateConfiguration: unavailable on this macOS")
@@ -422,7 +422,7 @@ func TestStorageDeviceConfigSetAttachment(t *testing.T) {
 	usbConfig := vz.NewUSBMassStorageDeviceConfigurationWithAttachment(&attachment1.VZStorageDeviceAttachment)
 	usbConfig.Retain()
 
-	pvzConfig := pvz.VZStorageDeviceConfigurationFromID(usbConfig.ID)
+	pvzConfig := pvz.VZStorageDeviceConfiguration{VZStorageDeviceConfiguration: usbConfig.VZStorageDeviceConfiguration}
 	t.Logf("initial config: %s", pvzConfig.Description())
 
 	// Create second attachment and swap it in via private API
@@ -436,7 +436,7 @@ func TestStorageDeviceConfigSetAttachment(t *testing.T) {
 	}
 	attachment2.Retain()
 
-	pvzAttachment2 := pvz.VZStorageDeviceAttachmentFromID(attachment2.ID)
+	pvzAttachment2 := pvz.VZStorageDeviceAttachment{VZStorageDeviceAttachment: attachment2.VZStorageDeviceAttachment}
 
 	// Use the private _setAttachment to swap the backing store at config level
 	pvzConfig.SetAttachment(pvzAttachment2)
@@ -447,8 +447,8 @@ func TestStorageDeviceConfigSetAttachment(t *testing.T) {
 // TestVZDiskImageStorageDeviceAttachmentDiskImageClass exercises the private
 // class method _diskImageStorageDeviceAttachmentWithDiskImage.
 func TestVZDiskImageStorageDeviceAttachmentDiskImageClass(t *testing.T) {
-	cls := pvz.GetVZDiskImageStorageDeviceAttachmentClass()
-	if cls == (pvz.VZDiskImageStorageDeviceAttachmentClass{}) {
+	cls := vz.GetVZDiskImageStorageDeviceAttachmentClass()
+	if cls == (vz.VZDiskImageStorageDeviceAttachmentClass{}) {
 		t.Fatal("VZDiskImageStorageDeviceAttachment class is nil")
 	}
 
@@ -571,7 +571,7 @@ func TestStorageDeviceConfigMakeDevice(t *testing.T) {
 	usbConfig := vz.NewUSBMassStorageDeviceConfigurationWithAttachment(&attachment.VZStorageDeviceAttachment)
 	usbConfig.Retain()
 
-	pvzConfig := pvz.VZStorageDeviceConfigurationFromID(usbConfig.ID)
+	pvzConfig := pvz.VZStorageDeviceConfiguration{VZStorageDeviceConfiguration: usbConfig.VZStorageDeviceConfiguration}
 
 	// Without a real VM, pass nil
 	result := pvzConfig.MakeStorageDeviceForVirtualMachineStorageDeviceIndex(

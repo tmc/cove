@@ -15,12 +15,11 @@ import (
 	"github.com/tmc/apple/objc"
 	"github.com/tmc/apple/objectivec"
 	vz "github.com/tmc/apple/virtualization"
+	"github.com/tmc/apple/x/apfs"
 	"github.com/tmc/apple/x/vzkit/configcodec"
-	"github.com/tmc/apple/x/vzkit/storagehotplug"
 	vmruntime "github.com/tmc/apple/x/vzkit/vm"
 	"github.com/tmc/cove/internal/bytefmt"
 	"github.com/tmc/cove/internal/vmconfig"
-	"golang.org/x/sys/unix"
 
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
@@ -409,7 +408,7 @@ func encodePITConfigurationSnapshot(basePath string, configuration objectivec.IO
 }
 
 func cloneFileWithCopyFallback(src, dst string) error {
-	if err := unix.Clonefile(src, dst, 0); err == nil {
+	if err := apfs.CloneFile(src, dst); err == nil {
 		return nil
 	}
 	return copyFile(src, dst)
@@ -596,7 +595,7 @@ func (s *ControlServer) handlePITSwap(name string, ram bool) *controlpb.ControlR
 
 	ctx, cancel := s.timeoutContext(30 * time.Second)
 	defer cancel()
-	if err := storagehotplug.SetAttachment(ctx, vmruntime.WrapQueue(s.vmQueue), entry.Device, attachment); err != nil {
+	if err := entry.Device.SwapAttachment(ctx, vmruntime.WrapQueue(s.vmQueue), &attachment); err != nil {
 		return &controlpb.ControlResponse{Error: fmt.Sprintf("swap pit disk attachment: %v", err)}
 	}
 

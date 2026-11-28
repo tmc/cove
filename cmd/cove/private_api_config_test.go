@@ -9,6 +9,7 @@ import (
 	"github.com/tmc/apple/objc"
 	"github.com/tmc/apple/objectivec"
 	pvz "github.com/tmc/apple/private/virtualization"
+	vz "github.com/tmc/apple/virtualization"
 )
 
 // safeCall runs fn and recovers from panics, reporting them as test errors.
@@ -26,7 +27,7 @@ func safeCall(t *testing.T, name string, fn func()) (panicked bool) {
 
 func newConfig(t *testing.T) pvz.VZVirtualMachineConfiguration {
 	t.Helper()
-	config := pvz.NewVZVirtualMachineConfiguration()
+	config := pvz.VZVirtualMachineConfiguration{VZVirtualMachineConfiguration: vz.NewVZVirtualMachineConfiguration()}
 	if config.GetID() == 0 {
 		t.Fatal("failed to create VZVirtualMachineConfiguration")
 	}

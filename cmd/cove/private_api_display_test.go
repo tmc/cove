@@ -167,7 +167,7 @@ func createMacVMWithGraphics(t *testing.T) (vz.VZVirtualMachine, privvz.VZVirtua
 	objc.Send[objc.ID](vmInstance, objc.Sel("retain"))
 
 	pubVM := vz.VZVirtualMachine{Object: objectivec.Object{ID: vmInstance}}
-	privVM := privvz.VZVirtualMachineFromID(vmInstance)
+	privVM := privvz.VZVirtualMachine{VZVirtualMachine: pubVM}
 
 	return pubVM, privVM, queue
 }
@@ -241,7 +241,7 @@ func TestPrivateAPI_DisplayUUID(t *testing.T) {
 	for i, dev := range devices {
 		displays := dev.Displays()
 		for j, disp := range displays {
-			privDisp := privvz.VZGraphicsDisplayFromID(disp.ID)
+			privDisp := privvz.VZGraphicsDisplay{VZGraphicsDisplay: disp}
 			uuidObj, err := privDisp.Uuid()
 			if err != nil {
 				t.Logf("device[%d] display[%d] _uuid unavailable: %v", i, j, err)
@@ -270,7 +270,7 @@ func TestPrivateAPI_DisplayGraphicsOrientation(t *testing.T) {
 	for i, dev := range devices {
 		displays := dev.Displays()
 		for j, disp := range displays {
-			privDisp := privvz.VZGraphicsDisplayFromID(disp.ID)
+			privDisp := privvz.VZGraphicsDisplay{VZGraphicsDisplay: disp}
 			orientation, err := privDisp.GraphicsOrientation()
 			if err != nil {
 				t.Logf("device[%d] display[%d] _graphicsOrientation unavailable: %v", i, j, err)
@@ -293,7 +293,7 @@ func TestPrivateAPI_DisplayConfiguration(t *testing.T) {
 	for i, dev := range devices {
 		displays := dev.Displays()
 		for j, disp := range displays {
-			privDisp := privvz.VZGraphicsDisplayFromID(disp.ID)
+			privDisp := privvz.VZGraphicsDisplay{VZGraphicsDisplay: disp}
 			configObj, err := privDisp.Configuration()
 			if err != nil {
 				t.Logf("device[%d] display[%d] _configuration unavailable: %v", i, j, err)
@@ -324,7 +324,7 @@ func TestPrivateAPI_DisplayGraphicsDevice(t *testing.T) {
 	for i, dev := range devices {
 		displays := dev.Displays()
 		for j, disp := range displays {
-			privDisp := privvz.VZGraphicsDisplayFromID(disp.ID)
+			privDisp := privvz.VZGraphicsDisplay{VZGraphicsDisplay: disp}
 			parentDev, err := privDisp.GraphicsDevice()
 			if err != nil {
 				t.Logf("device[%d] display[%d] _graphicsDevice unavailable: %v", i, j, err)
@@ -383,7 +383,7 @@ func TestPrivateAPI_MacGraphicsDeviceMetadata(t *testing.T) {
 	}
 
 	for i, dev := range devices {
-		macDev := privvz.VZMacGraphicsDeviceFromID(dev.ID)
+		macDev := privvz.VZMacGraphicsDevice{VZMacGraphicsDevice: vz.VZMacGraphicsDeviceFromID(dev.ID)}
 		featureLevel, err := macDev.DeviceFeatureLevel()
 		if err != nil {
 			t.Logf("device[%d] _deviceFeatureLevel unavailable: %v", i, err)
@@ -456,12 +456,12 @@ func TestPrivateAPI_ValidateDisplayForHotPlug(t *testing.T) {
 
 	// Create a VZMacGraphicsDisplay from the config
 	macDisp, err := newMacGraphicsDisplay(
-		privvz.VZMacGraphicsDisplayConfigurationFromID(newDisplayConfig),
+		vz.VZMacGraphicsDisplayConfigurationFromID(newDisplayConfig),
 	)
 	t.Logf("newMacGraphicsDisplay: ID=%#x err=%v", macDisp.ID, err)
 
 	for i, dev := range devices {
-		privDev := privvz.VZGraphicsDeviceFromID(dev.ID)
+		privDev := privvz.VZGraphicsDevice{VZGraphicsDevice: dev}
 
 		// Try validating the new display for hot-plug
 		if macDisp.ID != 0 {
@@ -529,7 +529,7 @@ func TestPrivateAPI_DisplaySummary(t *testing.T) {
 	for i, dev := range devices {
 		t.Logf("--- Device %d (ID=%#x) ---", i, dev.ID)
 
-		macDev := privvz.VZMacGraphicsDeviceFromID(dev.ID)
+		macDev := privvz.VZMacGraphicsDevice{VZMacGraphicsDevice: vz.VZMacGraphicsDeviceFromID(dev.ID)}
 		if featureLevel, err := macDev.DeviceFeatureLevel(); err != nil {
 			t.Logf("  _deviceFeatureLevel unavailable: %v", err)
 		} else {
@@ -560,7 +560,7 @@ func TestPrivateAPI_DisplaySummary(t *testing.T) {
 			t.Logf("    description: %s", desc)
 
 			// Private API via VZGraphicsDisplay
-			privDisp := privvz.VZGraphicsDisplayFromID(disp.ID)
+			privDisp := privvz.VZGraphicsDisplay{VZGraphicsDisplay: disp}
 			if orientation, err := privDisp.GraphicsOrientation(); err != nil {
 				t.Logf("    _graphicsOrientation unavailable: %v", err)
 			} else {

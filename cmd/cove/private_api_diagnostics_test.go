@@ -145,7 +145,7 @@ func createMinimalMacVM(t *testing.T) (vz.VZVirtualMachine, privvz.VZVirtualMach
 	objc.Send[objc.ID](vmInstance, objc.Sel("retain"))
 
 	pubVM := vz.VZVirtualMachine{Object: objectivec.Object{ID: vmInstance}}
-	privVM := privvz.VZVirtualMachineFromID(vmInstance)
+	privVM := privvz.VZVirtualMachine{VZVirtualMachine: pubVM}
 
 	return pubVM, privVM, queue
 }

@@ -279,7 +279,7 @@ func startLiveVM(vmName string) (vz.VZVirtualMachine, privvz.VZVirtualMachine, d
 	objc.Send[objc.ID](vmInstance, objc.Sel("retain"))
 
 	pubVM := vz.VZVirtualMachine{Object: objectivec.Object{ID: vmInstance}}
-	privVM := privvz.VZVirtualMachineFromID(vmInstance)
+	privVM := privvz.VZVirtualMachine{VZVirtualMachine: pubVM}
 
 	// Start
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
@@ -598,7 +598,7 @@ func TestLiveAPI_TakeScreenshot(t *testing.T) {
 			return
 		}
 
-		privDisplay := privvz.VZGraphicsDisplayFromID(displays[0].ID)
+		privDisplay := privvz.VZGraphicsDisplay{VZGraphicsDisplay: displays[0]}
 		privDisplay.TakeScreenshotWithCompletionHandler(func(err error) {
 			done <- err
 		})
@@ -900,7 +900,7 @@ func TestLiveAPI_DisplayProperties(t *testing.T) {
 		}
 
 		display := displays[0]
-		privDisplay := privvz.VZGraphicsDisplayFromID(display.ID)
+		privDisplay := privvz.VZGraphicsDisplay{VZGraphicsDisplay: display}
 		t.Logf("display ID: %v", display.ID)
 
 		// These crashed on stopped VMs — test on running VM

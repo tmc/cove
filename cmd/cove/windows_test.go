@@ -165,7 +165,7 @@ func TestPrivateWindowsCPUEmulatorValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	privateConfig := privvz.VZVirtualMachineConfigurationFromID(config.ID)
+	privateConfig := privvz.VZVirtualMachineConfiguration{VZVirtualMachineConfiguration: config}
 	if !privateConfig.CanSetCPUEmulator() {
 		t.Skip("_setCPUEmulator: unavailable")
 	}

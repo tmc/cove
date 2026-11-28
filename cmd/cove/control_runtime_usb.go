@@ -11,7 +11,6 @@ import (
 	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
 	"github.com/tmc/apple/objectivec"
-	pvz "github.com/tmc/apple/private/virtualization"
 	vz "github.com/tmc/apple/virtualization"
 	"github.com/tmc/apple/x/vzkit/storagehotplug"
 	"github.com/tmc/apple/x/vzkit/usbpassthrough"
@@ -293,12 +292,11 @@ func (s *ControlServer) runtimeUSBAttachMassStorage(req runtimeUSBRequest) (runt
 		return runtimeUSBDeviceInfo{}, fmt.Errorf("create usb mass storage configuration")
 	}
 	cfg.Retain()
-	pcfg := pvz.VZUSBMassStorageDeviceConfigurationFromID(cfg.GetID())
 
 	return s.runtimeUSBCreateAndAttachDevice(req.ControllerIndex, controller, func() (objectivec.IObject, error) {
-		dev := pcfg.MakeUSBDeviceWithVirtualMachine(s.vm)
-		if dev == nil || dev.GetID() == 0 {
-			return nil, fmt.Errorf("create usb mass storage device")
+		dev, err := usbpassthrough.MakeUSBMassStorageDevice(cfg, s.vm)
+		if err != nil {
+			return nil, err
 		}
 		retainObjectiveCObject(dev)
 		return dev, nil
@@ -312,22 +310,17 @@ func (s *ControlServer) runtimeUSBAttachPassthrough(req runtimeUSBRequest) (runt
 	}
 
 	return s.runtimeUSBCreateAndAttachDevice(req.ControllerIndex, controller, func() (objectivec.IObject, error) {
-		var cfg pvz.VZIOUSBHostPassthroughDeviceConfiguration
+		var dev vz.VZUSBDeviceObject
 		switch {
 		case req.LocationID != 0:
-			cfg, err = usbpassthrough.NewHostPassthroughConfigurationFromLocationID(req.LocationID)
+			dev, err = usbpassthrough.MakeHostPassthroughDeviceFromLocationID(req.LocationID, s.vm)
 		case req.ServiceID != 0:
-			cfg, err = usbpassthrough.NewHostPassthroughConfigurationFromService(req.ServiceID)
+			dev, err = usbpassthrough.MakeHostPassthroughDeviceFromService(req.ServiceID, s.vm)
 		default:
 			err = fmt.Errorf("service_id or location_id required for attach-passthrough")
 		}
 		if err != nil {
 			return nil, err
-		}
-		cfg.Retain()
-		dev := cfg.MakeUSBDeviceWithVirtualMachine(s.vm)
-		if dev == nil || dev.GetID() == 0 {
-			return nil, fmt.Errorf("create usb passthrough device")
 		}
 		retainObjectiveCObject(dev)
 		return dev, nil
@@ -432,54 +425,20 @@ func (s *ControlServer) runtimeUSBControllerAtIndex(index int) (vz.VZUSBControll
 }
 
 func runtimeUSBDescribeDevice(controllerIndex, deviceIndex int, device objectivec.IObject) runtimeUSBDeviceInfo {
+	inspected := usbpassthrough.InspectDevice(device)
 	info := runtimeUSBDeviceInfo{
 		ControllerIndex: controllerIndex,
-		Kind:            runtimeUSBClassName(device),
-		Description:     runtimeUSBDescription(device),
+		Kind:            inspected.Kind,
+		UUID:            inspected.UUID,
+		Description:     inspected.Description,
+		Path:            inspected.Path,
+		ReadOnly:        inspected.ReadOnly,
 	}
 	if deviceIndex >= 0 {
 		idx := deviceIndex
 		info.Index = &idx
 	}
-	if device == nil || device.GetID() == 0 {
-		return info
-	}
-	if uuid := runtimeUSBUUIDString(device); uuid != "" {
-		info.UUID = uuid
-	}
-	switch runtimeUSBClassName(device) {
-	case "VZUSBMassStorageDevice", "_VZUSBMassStorageDevice":
-		info.Path, info.ReadOnly = runtimeUSBMassStorageDetails(device)
-	case "VZIOUSBHostPassthroughDevice", "_VZIOUSBHostPassthroughDevice":
-		// no stable field beyond the class name and description
-	}
 	return info
-}
-
-func runtimeUSBMassStorageDetails(id objectivec.IObject) (string, bool) {
-	if id == nil || id.GetID() == 0 {
-		return "", false
-	}
-	dev := pvz.VZUSBMassStorageDeviceFromID(objc.ID(id.GetID()))
-	conf := dev.Configuration()
-	if conf == nil || conf.GetID() == 0 {
-		return "", false
-	}
-	cfg := vz.VZStorageDeviceConfigurationFromID(objc.ID(conf.GetID()))
-	attachment := cfg.Attachment()
-	if attachment == nil || attachment.GetID() == 0 {
-		return "", false
-	}
-	className := runtimeUSBClassName(attachment)
-	if className != "VZDiskImageStorageDeviceAttachment" && className != "_VZDiskImageStorageDeviceAttachment" {
-		return "", false
-	}
-	disk := vz.VZDiskImageStorageDeviceAttachmentFromID(attachment.GetID())
-	path := ""
-	if url := disk.URL(); url.GetID() != 0 {
-		path = url.Path()
-	}
-	return path, disk.IsReadOnly()
 }
 
 func runtimeUSBClassName(obj objectivec.IObject) string {

@@ -379,7 +379,7 @@ func createEFIBootLoader() (vz.VZEFIBootLoader, error) {
 			return bootloader, fmt.Errorf("create windows EFI ROM url")
 		}
 		romURL.Retain()
-		privvz.VZEFIBootLoaderFromID(bootloader.ID).SetROMImageURL(romURL)
+		(privvz.VZEFIBootLoader{VZEFIBootLoader: bootloader}).SetROMImageURL(romURL)
 		fmt.Printf("  Windows EFI ROM: %s\n", romPath)
 	}
 

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/tmc/apple/foundation"
-	pvz "github.com/tmc/apple/private/virtualization"
 	vz "github.com/tmc/apple/virtualization"
 	storagex "github.com/tmc/apple/x/vzkit/storage"
 	"github.com/tmc/cove/internal/vmconfig"
@@ -90,20 +89,20 @@ func effectiveSystemDiskPath(path string) string {
 	return path
 }
 
-func createRuntimeStorageDeviceAttachment(path string, readOnly bool, mode systemDiskAttachmentMode) (pvz.VZStorageDeviceAttachment, error) {
+func createRuntimeStorageDeviceAttachment(path string, readOnly bool, mode systemDiskAttachmentMode) (vz.VZStorageDeviceAttachment, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return pvz.VZStorageDeviceAttachment{}, fmt.Errorf("disk path is required")
+		return vz.VZStorageDeviceAttachment{}, fmt.Errorf("disk path is required")
 	}
 
 	url := foundation.NewURLFileURLWithPath(path)
 	if url.ID == 0 {
-		return pvz.VZStorageDeviceAttachment{}, fmt.Errorf("create file url")
+		return vz.VZStorageDeviceAttachment{}, fmt.Errorf("create file url")
 	}
 	url.Retain()
 
 	if mode == systemDiskAttachmentTemporaryRAM {
-		return pvz.VZStorageDeviceAttachment{}, fmt.Errorf("temporary ram storage attachment is disabled: Virtualization.framework traps during VM start")
+		return vz.VZStorageDeviceAttachment{}, fmt.Errorf("temporary ram storage attachment is disabled: Virtualization.framework traps during VM start")
 	}
 
 	policy := storagex.CacheDurable
@@ -112,20 +111,14 @@ func createRuntimeStorageDeviceAttachment(path string, readOnly bool, mode syste
 	}
 	attachment, err := newDiskAttachment(url, readOnly, policy)
 	if err != nil {
-		return pvz.VZStorageDeviceAttachment{}, fmt.Errorf("create disk image attachment: %w", err)
+		return vz.VZStorageDeviceAttachment{}, fmt.Errorf("create disk image attachment: %w", err)
 	}
 	attachment.Retain()
-	return pvz.VZStorageDeviceAttachmentFromID(attachment.ID), nil
+	return vz.VZStorageDeviceAttachmentFromID(attachment.ID), nil
 }
 
 func createSystemDiskAttachment(path string, readOnly bool) (vz.VZStorageDeviceAttachment, error) {
-	attachment, err := createRuntimeStorageDeviceAttachment(effectiveSystemDiskPath(path), readOnly, runtimeSystemDiskAttachment)
-	if err != nil {
-		return vz.VZStorageDeviceAttachment{}, err
-	}
-	base := vz.VZStorageDeviceAttachmentFromID(attachment.ID)
-	base.Retain()
-	return base, nil
+	return createRuntimeStorageDeviceAttachment(effectiveSystemDiskPath(path), readOnly, runtimeSystemDiskAttachment)
 }
 
 func runDisposableCloneFromDiskPath(source, diskPath string, attachmentMode systemDiskAttachmentMode) error {

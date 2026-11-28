@@ -10,9 +10,6 @@ import (
 	"time"
 
 	"github.com/tmc/apple/foundation"
-	"github.com/tmc/apple/objc"
-	"github.com/tmc/apple/objectivec"
-	pvz "github.com/tmc/apple/private/virtualization"
 	vz "github.com/tmc/apple/virtualization"
 	storagex "github.com/tmc/apple/x/vzkit/storage"
 	"github.com/tmc/apple/x/vzkit/storagehotplug"
@@ -94,7 +91,7 @@ type RuntimeDiskGuestResize struct {
 
 type runtimeDiskEntry struct {
 	Index  int
-	Device pvz.VZStorageDevice
+	Device storagehotplug.Device
 	Info   RuntimeDiskInfo
 }
 
@@ -279,7 +276,7 @@ func (s *ControlServer) handleDiskSwap(req RuntimeDiskActionRequest) *controlpb.
 	ctx, cancel := s.timeoutContext(30 * time.Second)
 	defer cancel()
 
-	if err := storagehotplug.SetAttachment(ctx, vmruntime.WrapQueue(s.vmQueue), entry.Device, attachment.VZStorageDeviceAttachment); err != nil {
+	if err := entry.Device.SwapAttachment(ctx, vmruntime.WrapQueue(s.vmQueue), attachment); err != nil {
 		return &controlpb.ControlResponse{Error: fmt.Sprintf("swap disk attachment: %v", err)}
 	}
 
@@ -300,17 +297,17 @@ func (s *ControlServer) handleDiskSwap(req RuntimeDiskActionRequest) *controlpb.
 	})
 }
 
-func newRuntimeDiskImageAttachment(path string, readOnly bool) (pvz.VZDiskImageStorageDeviceAttachment, error) {
+func newRuntimeDiskImageAttachment(path string, readOnly bool) (vz.VZDiskImageStorageDeviceAttachment, error) {
 	url := foundation.NewURLFileURLWithPath(path)
 	if url.ID == 0 {
-		return pvz.VZDiskImageStorageDeviceAttachment{}, fmt.Errorf("create file url")
+		return vz.VZDiskImageStorageDeviceAttachment{}, fmt.Errorf("create file url")
 	}
 	attachment, err := newDiskAttachment(url, readOnly, storagex.CacheDurable)
 	if err != nil {
-		return pvz.VZDiskImageStorageDeviceAttachment{}, fmt.Errorf("create disk image attachment: %w", err)
+		return vz.VZDiskImageStorageDeviceAttachment{}, fmt.Errorf("create disk image attachment: %w", err)
 	}
 	attachment.Retain()
-	return pvz.VZDiskImageStorageDeviceAttachmentFromID(attachment.ID), nil
+	return attachment, nil
 }
 
 func (s *ControlServer) handleDiskResize(req RuntimeDiskActionRequest) *controlpb.ControlResponse {
@@ -342,7 +339,7 @@ func (s *ControlServer) handleDiskResize(req RuntimeDiskActionRequest) *controlp
 		return &controlpb.ControlResponse{Error: fmt.Sprintf("disk %d is read-only", entry.Index)}
 	}
 
-	attachment, ok := runtimeDiskDiskImageAttachment(entry.Device)
+	attachment, ok := entry.Device.DiskImageAttachment()
 	diskPath := entry.Info.Path
 	if diskPath == "" {
 		diskPath = runtimeDiskConfiguredPath(s.effectiveVMDir(), entry)
@@ -384,7 +381,7 @@ func (s *ControlServer) handleDiskResize(req RuntimeDiskActionRequest) *controlp
 
 	if !alreadySized {
 		if ok {
-			if err := storagehotplug.UpdateDiskSize(attachment, sizeBytes); err != nil {
+			if err := storagehotplug.UpdateDiskImageSize(attachment, sizeBytes); err != nil {
 				return &controlpb.ControlResponse{Error: fmt.Sprintf("resize disk attachment: %v", err)}
 			}
 		} else {
@@ -394,10 +391,10 @@ func (s *ControlServer) handleDiskResize(req RuntimeDiskActionRequest) *controlp
 			}
 			ctx, cancel := s.timeoutContext(30 * time.Second)
 			defer cancel()
-			if err := storagehotplug.SetAttachment(ctx, vmruntime.WrapQueue(s.vmQueue), entry.Device, newAttachment.VZStorageDeviceAttachment); err != nil {
+			if err := entry.Device.SwapAttachment(ctx, vmruntime.WrapQueue(s.vmQueue), newAttachment); err != nil {
 				return &controlpb.ControlResponse{Error: fmt.Sprintf("attach disk image %s before resize: %v", diskPath, err)}
 			}
-			if err := storagehotplug.UpdateDiskSize(newAttachment, sizeBytes); err != nil {
+			if err := storagehotplug.UpdateDiskImageSize(newAttachment, sizeBytes); err != nil {
 				return &controlpb.ControlResponse{Error: fmt.Sprintf("resize disk attachment: %v", err)}
 			}
 		}
@@ -572,34 +569,27 @@ func (s *ControlServer) runtimeDiskEntries() ([]runtimeDiskEntry, error) {
 		return nil, fmt.Errorf("vm not configured")
 	}
 
-	var entries []runtimeDiskEntry
-
-	DispatchSync(uintptr(s.vmQueue.Handle()), func() {
-		machine := pvz.VZVirtualMachineFromID(s.vm.ID)
-		if !objc.RespondsToSelector(machine.ID, objc.Sel("_storageDevices")) {
-			entries = nil
-			return
+	hotplugEntries, err := storagehotplug.ListDevices(vmruntime.WrapQueue(s.vmQueue), s.vm)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]runtimeDiskEntry, 0, len(hotplugEntries))
+	for _, he := range hotplugEntries {
+		info := RuntimeDiskInfo{
+			Index:       he.Info.Index,
+			Kind:        he.Info.Kind,
+			ReadOnly:    he.Info.ReadOnly,
+			Description: he.Info.Description,
 		}
-		devices := objc.Send[[]objc.ID](machine.ID, objc.Sel("_storageDevices"))
-		if devices == nil {
-			entries = nil
-			return
+		if he.Info.Path != "" {
+			runtimeDiskSetPathInfo(&info, he.Info.Path)
 		}
-
-		count := len(devices)
-		entries = make([]runtimeDiskEntry, 0, count)
-		for i, id := range devices {
-			if id == 0 {
-				continue
-			}
-			device := pvz.VZStorageDeviceFromID(id)
-			entries = append(entries, runtimeDiskEntry{
-				Index:  i,
-				Device: device,
-				Info:   runtimeDiskInfoForDevice(i, device),
-			})
-		}
-	})
+		entries = append(entries, runtimeDiskEntry{
+			Index:  he.Index,
+			Device: he.Device,
+			Info:   info,
+		})
+	}
 
 	for i := range entries {
 		augmentRuntimeDiskEntryInfo(s.effectiveVMDir(), &entries[i])
@@ -632,64 +622,10 @@ func (s *ControlServer) runtimeDiskEntryByIndex(index int) (runtimeDiskEntry, er
 	return runtimeDiskEntry{}, fmt.Errorf("disk %d not found", index)
 }
 
-func runtimeDiskInfoForDevice(index int, device pvz.VZStorageDevice) RuntimeDiskInfo {
-	info := RuntimeDiskInfo{
-		Index:       index,
-		Kind:        "storage-device",
-		Description: strings.TrimSpace(device.Description()),
-	}
-
-	attachment, err := device.Attachment()
-	if err != nil {
-		return info
-	}
-	if attachment == nil || attachment.GetID() == 0 {
-		return info
-	}
-
-	if diskAttachment, ok := runtimeDiskDiskImageAttachmentFromObject(attachment); ok {
-		info.Kind = "disk-image"
-		publicAttachment := vz.VZDiskImageStorageDeviceAttachmentFromID(diskAttachment.ID)
-		info.ReadOnly = publicAttachment.IsReadOnly()
-		if url := publicAttachment.URL(); url.GetID() != 0 {
-			if path := strings.TrimSpace(url.Path()); path != "" {
-				runtimeDiskSetPathInfo(&info, path)
-			}
-		}
-		return info
-	}
-
-	info.Description = strings.TrimSpace(device.Description())
-	return info
-}
-
-func runtimeDiskDiskImageAttachmentFromObject(obj objectivec.IObject) (pvz.VZDiskImageStorageDeviceAttachment, bool) {
-	if obj == nil || obj.GetID() == 0 {
-		return pvz.VZDiskImageStorageDeviceAttachment{}, false
-	}
-	switch runtimeUSBClassName(obj) {
-	case "VZDiskImageStorageDeviceAttachment", "_VZDiskImageStorageDeviceAttachment":
-	default:
-		return pvz.VZDiskImageStorageDeviceAttachment{}, false
-	}
-	if !objc.RespondsToSelector(obj.GetID(), objc.Sel("URL")) {
-		return pvz.VZDiskImageStorageDeviceAttachment{}, false
-	}
-	return pvz.VZDiskImageStorageDeviceAttachmentFromID(obj.GetID()), true
-}
-
 func runtimeDiskSetPathInfo(info *RuntimeDiskInfo, path string) {
 	info.Path = path
 	if stat, err := os.Stat(path); err == nil {
 		info.FileSizeBytes = uint64(stat.Size())
 		info.ModTime = stat.ModTime().UTC().Format(time.RFC3339)
 	}
-}
-
-func runtimeDiskDiskImageAttachment(device pvz.VZStorageDevice) (pvz.VZDiskImageStorageDeviceAttachment, bool) {
-	attachment, err := device.Attachment()
-	if err != nil {
-		return pvz.VZDiskImageStorageDeviceAttachment{}, false
-	}
-	return runtimeDiskDiskImageAttachmentFromObject(attachment)
 }

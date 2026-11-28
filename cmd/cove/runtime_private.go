@@ -360,7 +360,7 @@ func applyPrivateVMConfigurationWithRunConfig(config vz.VZVirtualMachineConfigur
 		if err != nil {
 			return err
 		}
-		privConfig := pvz.VZVirtualMachineConfigurationFromID(config.ID)
+		privConfig := pvz.VZVirtualMachineConfiguration{VZVirtualMachineConfiguration: config}
 		if err := debugstubx.AttachGDB(privConfig, port, rc.GDBListenAll); err != nil {
 			return fmt.Errorf("attach gdb debug stub: %w", err)
 		}
@@ -369,7 +369,7 @@ func applyPrivateVMConfigurationWithRunConfig(config vz.VZVirtualMachineConfigur
 }
 
 func attachPrivateCPUEmulator(config vz.VZVirtualMachineConfiguration, path string) error {
-	privConfig := pvz.VZVirtualMachineConfigurationFromID(config.ID)
+	privConfig := pvz.VZVirtualMachineConfiguration{VZVirtualMachineConfiguration: config}
 	if !privConfig.CanSetCPUEmulator() {
 		return fmt.Errorf("private cpu emulator selector unavailable")
 	}
@@ -398,7 +398,7 @@ func startVMWithRunConfig(machine vz.VZVirtualMachine, rc vmrun.RunConfig, compl
 		opts := vz.NewVZMacOSVirtualMachineStartOptions()
 		opts.SetStartUpFromMacOSRecovery(rc.RecoveryMode)
 		if privateMacStartOptionsEnabledForRun(rc) {
-			privateOpts := pvz.VZMacOSVirtualMachineStartOptionsFromID(opts.ID)
+			privateOpts := pvz.VZMacOSVirtualMachineStartOptions{VZMacOSVirtualMachineStartOptions: opts}
 			privateOpts.SetForceDFU(rc.ForceDFU)
 			privateOpts.SetStopInIBootStage1(rc.StopIBoot1)
 			privateOpts.SetStopInIBootStage2(rc.StopIBoot2)
@@ -418,7 +418,7 @@ func saveMachineStateWithRunConfig(machine vz.VZVirtualMachine, url foundation.N
 	options := pvz.NewVZVirtualMachineSaveOptions()
 	options.SetCompress(rc.SaveCompress)
 	options.SetEncrypt(rc.SaveEncrypt)
-	if err := pvz.VZVirtualMachineFromID(machine.ID).SaveMachineStateToURLOptionsCompletionHandler(url, options, completion); err != nil {
+	if err := (pvz.VZVirtualMachine{VZVirtualMachine: machine}).SaveMachineStateToURLOptionsCompletionHandler(url, options, completion); err != nil {
 		// Private selector unavailable on this host; the completion handler
 		// was never invoked, so fall back to the public uncompressed save.
 		machine.SaveMachineStateToURLCompletionHandler(url, completion)

@@ -7,6 +7,7 @@ import (
 	"github.com/tmc/apple/objc"
 	"github.com/tmc/apple/objectivec"
 	pvz "github.com/tmc/apple/private/virtualization"
+	vz "github.com/tmc/apple/virtualization"
 )
 
 // These probe private selectors whose generated wrappers were dropped from
@@ -51,5 +52,5 @@ func newMacGraphicsDisplay(configuration objectivec.IObject) (pvz.VZMacGraphicsD
 	if display == 0 {
 		return pvz.VZMacGraphicsDisplay{}, objc.ErrInitFailed
 	}
-	return pvz.VZMacGraphicsDisplayFromID(display), nil
+	return pvz.VZMacGraphicsDisplay{VZMacGraphicsDisplay: vz.VZMacGraphicsDisplayFromID(display)}, nil
 }

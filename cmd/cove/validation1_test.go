@@ -55,7 +55,7 @@ func TestValidation1_MultiAttachRO(t *testing.T) {
 			return pvz.VZStorageDeviceAttachment{}, err
 		}
 		attachment.Retain()
-		return attachment.VZStorageDeviceAttachment, nil
+		return pvz.VZStorageDeviceAttachment{VZStorageDeviceAttachment: attachment.VZStorageDeviceAttachment}, nil
 	}
 
 	a, err := make("A")

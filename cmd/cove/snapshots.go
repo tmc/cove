@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -25,12 +26,11 @@ import (
 	"time"
 
 	"github.com/tmc/apple/foundation"
-	pvz "github.com/tmc/apple/private/virtualization"
 	vz "github.com/tmc/apple/virtualization"
+	"github.com/tmc/apple/x/apfs"
 	snapshotx "github.com/tmc/apple/x/vzkit/snapshot"
 	vmruntime "github.com/tmc/apple/x/vzkit/vm"
 	"github.com/tmc/cove/internal/bytefmt"
-	"golang.org/x/sys/unix"
 
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
@@ -343,8 +343,7 @@ func (m *DiskSnapshotManager) Delete(name string) error {
 }
 
 func (m *DiskSnapshotManager) cloneFileWithFallback(src, dst string) error {
-	err := unix.Clonefile(src, dst, 0)
-	if err == nil {
+	if err := apfs.CloneFile(src, dst); err == nil {
 		return nil
 	}
 	return copyFile(src, dst)
@@ -919,30 +918,16 @@ func saveVMStateSnapshot(mgr *snapshotx.Manager, machine vz.VZVirtualMachine, qu
 // private save-options selector with compression enabled. It returns an
 // error (never hangs) when the private class or selector is missing.
 func saveMachineStateCompressed(machine vz.VZVirtualMachine, queue *vmruntime.Queue, url foundation.NSURL) error {
-	options := pvz.NewVZVirtualMachineSaveOptions()
-	if options.ID == 0 {
-		return errors.New("private save options class unavailable")
-	}
-	options.SetCompress(true)
-	// SetEncrypt intentionally not called: no key-management story yet.
-
-	errCh := make(chan error, 1)
-	var callErr error
-	queue.Sync(func() {
-		callErr = pvz.VZVirtualMachineFromID(machine.ID).SaveMachineStateToURLOptionsCompletionHandler(url, options, func(err error) { errCh <- err })
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	// Encrypt intentionally false: no key-management story yet.
+	err := snapshotx.SaveMachineStateWithOptions(ctx, machine, queue, url, snapshotx.SaveOptions{
+		Compress: true,
 	})
-	if callErr != nil {
-		return fmt.Errorf("private save selector: %w", callErr)
-	}
-	select {
-	case err := <-errCh:
-		if err != nil {
-			return fmt.Errorf("compressed save: %w", err)
-		}
-		return nil
-	case <-time.After(60 * time.Second):
+	if errors.Is(err, context.DeadlineExceeded) {
 		return errCompressedSaveTimeout
 	}
+	return err
 }
 
 // errCompressedSaveTimeout means the private compressed save did not

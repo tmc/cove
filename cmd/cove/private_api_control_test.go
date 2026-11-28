@@ -12,6 +12,7 @@ import (
 	"github.com/tmc/apple/objc"
 	"github.com/tmc/apple/objectivec"
 	privvz "github.com/tmc/apple/private/virtualization"
+	vz "github.com/tmc/apple/virtualization"
 )
 
 // controlTestRequireRunningVM skips the test unless VZ_TEST_VM_NAME is set.
@@ -48,8 +49,8 @@ func controlTestConnectVM(t *testing.T, name string) privvz.VZVirtualMachine {
 // =============================================================================
 
 func TestPrivateControlAPIClassExists(t *testing.T) {
-	cls := privvz.GetVZVirtualMachineClass()
-	if cls == (privvz.VZVirtualMachineClass{}) {
+	cls := vz.GetVZVirtualMachineClass()
+	if cls == (vz.VZVirtualMachineClass{}) {
 		t.Fatal("VZVirtualMachineClass not found")
 	}
 	t.Logf("VZVirtualMachine class resolved")
@@ -252,7 +253,7 @@ func TestPrivateControlAPICurrentConfiguration(t *testing.T) {
 		t.Log("current configuration: nil")
 	} else {
 		t.Logf("current configuration: objc.ID=%v", configID)
-		config := privvz.VZVirtualMachineConfigurationFromID(configID)
+		config := privvz.VZVirtualMachineConfiguration{VZVirtualMachineConfiguration: vz.VZVirtualMachineConfigurationFromID(configID)}
 		t.Logf("wrapped as: %T", config)
 	}
 }
