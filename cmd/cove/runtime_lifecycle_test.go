@@ -62,11 +62,14 @@ func TestRunCurrentVMWithDisposableClone(t *testing.T) {
 		}
 		return clone, nil
 	}
-	hooks.RunMacOSVM = runHook(func() error {
+	hooks.RunMacOSVM = func(_ vmrun.RunConfig, hc vmrun.HostConfig, _ *RunBundle, _ runMetricRecorder) error {
 		gotRunVMName = vmName
 		gotRunVMDir = vmDir
+		if hc.VMDir != vmDir || hc.VMName != vmName {
+			t.Errorf("host config targets %q (%s), want clone %q (%s)", hc.VMName, hc.VMDir, vmName, vmDir)
+		}
 		return nil
-	})
+	}
 	hooks.RunLinuxVM = runHook(func() error {
 		t.Fatal("runLinuxVMHook should not be called")
 		return nil
@@ -304,11 +307,14 @@ func TestRunCurrentVMWithRollbackSnapshotClone(t *testing.T) {
 	var gotRunVMName string
 	var gotRunVMDir string
 
-	hooks.RunMacOSVM = runHook(func() error {
+	hooks.RunMacOSVM = func(_ vmrun.RunConfig, hc vmrun.HostConfig, _ *RunBundle, _ runMetricRecorder) error {
 		gotRunVMName = vmName
 		gotRunVMDir = vmDir
+		if hc.VMDir != vmDir || hc.VMName != vmName {
+			t.Errorf("host config targets %q (%s), want clone %q (%s)", hc.VMName, hc.VMDir, vmName, vmDir)
+		}
 		return nil
-	})
+	}
 	hooks.RunLinuxVM = runHook(func() error {
 		t.Fatal("runLinuxVMHook should not be called")
 		return nil
@@ -401,13 +407,16 @@ func TestRunCurrentVMWithTemporaryRAMSystemDiskAttachment(t *testing.T) {
 		}
 		return clone, nil
 	}
-	hooks.RunMacOSVM = runHook(func() error {
+	hooks.RunMacOSVM = func(_ vmrun.RunConfig, hc vmrun.HostConfig, _ *RunBundle, _ runMetricRecorder) error {
 		gotRunVMName = vmName
 		gotRunVMDir = vmDir
+		if hc.VMDir != vmDir || hc.VMName != vmName {
+			t.Errorf("host config targets %q (%s), want clone %q (%s)", hc.VMName, hc.VMDir, vmName, vmDir)
+		}
 		gotDiskPathOverride = runtimeSystemDiskPathOverride
 		gotAttachmentMode = runtimeSystemDiskAttachment
 		return nil
-	})
+	}
 	hooks.CleanupDisposableClone = func(string) error { return nil }
 
 	cfg := currentRunConfig()

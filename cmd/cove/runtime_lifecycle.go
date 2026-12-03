@@ -282,6 +282,9 @@ func runVMWithConfig(cfg RunConfig) error {
 		clone = created
 		vmName = clone.Name
 		vmDir = clone.Path
+		// rc and hc were built for the source; boot the clone.
+		hc.VMName = clone.Name
+		hc.VMDir = clone.Path
 		if cfg.SystemDiskAttachment == systemDiskAttachmentTemporaryRAM && strings.TrimSpace(cfg.SystemDiskPathOverride) == "" {
 			runtimeSystemDiskPathOverride = vmPrimaryDiskPath(clone.Path)
 			defer func() {
