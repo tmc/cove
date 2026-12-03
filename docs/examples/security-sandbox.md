@@ -50,6 +50,29 @@ cove gc -dry-run              # preview what would be deleted
 cove gc -older-than 24h       # only delete clones older than 24 hours
 ```
 
+### Hardened runs
+
+For untrusted code that must not reach the network or the host, add `-hardened`. It runs a disposable clone like `-disposable`, and also:
+
+- attaches no network device, and rejects `-network` other than `none`;
+- mounts no host shares: it rejects `-vol` and `-share-dir`, and strips saved volumes and `shared_folders.json` from the clone;
+- removes `autologin.json` from the clone and never loads saved login credentials; it warns if the base VM holds one;
+- cold boots: it ignores the base VM's suspend state and leaves it untouched;
+- rejects `-http`, `-vnc`, `-gdb`, `--pf`, `-proxy`, `-usb`, `-block`, `-clipboard`, `-provision-user` and `-fork-from`;
+- refuses to start while the base VM is running.
+
+The vsock device stays, so `cove exec` and `cove ctl` still reach the guest agent in the clone.
+
+To start every run from the same state, save a disk snapshot once with the base VM stopped, then name it on each run:
+
+```bash
+cove ctl -vm sandbox stop
+cove -vm sandbox disk-snapshot save clean
+cove -vm sandbox run -hardened -from-disk-snapshot clean -headless
+```
+
+The run prints the clone's name (`Rollback clone: ...`); target it with `cove exec <clone> -- <cmd>`. The clone gets a fresh machine identifier, and its disk is an APFS copy-on-write clone, so the base disk is never written.
+
 ## 3. Snapshot Before Executing Samples
 
 For analysis that requires inspecting guest state after execution, use disk snapshots instead of disposable mode:
