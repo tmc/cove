@@ -503,7 +503,7 @@ func runMacOSVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBu
 	}
 
 	bootLoginScreenCredentials = loginScreenCredentials{}
-	if !rc.Headless && diskExists {
+	if !rc.Headless && diskExists && !hardenedRun {
 		creds, err := loadBootLoginScreenCredentials(target.Directory, resolvedDiskPath)
 		if err != nil {
 			if hc.Verbose {

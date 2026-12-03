@@ -261,6 +261,9 @@ func applySandboxDefaults() error {
 	if err := applyAppleAppSandboxGuards(); err != nil {
 		return err
 	}
+	if err := applyHardenedRun(); err != nil {
+		return err
+	}
 	policy, err := currentSandboxPolicy()
 	if err != nil {
 		return err

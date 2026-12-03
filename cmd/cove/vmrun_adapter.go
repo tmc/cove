@@ -92,6 +92,7 @@ type runtimeOptions struct {
 	PreferPasswordDialog bool
 
 	Disposable               bool
+	Hardened                 bool
 	RollbackSnapshot         string
 	DisposableSourceDiskPath string
 	SystemDiskAttachment     systemDiskAttachmentMode
@@ -193,6 +194,7 @@ func currentRuntimeOptions() runtimeOptions {
 		PreferPasswordDialog: preferPasswordDialog,
 
 		Disposable:               disposableMode,
+		Hardened:                 hardenedRun,
 		RollbackSnapshot:         rollbackSnapshotName,
 		DisposableSourceDiskPath: disposableSourceDiskPath,
 		SystemDiskAttachment:     runtimeSystemDiskAttachment,

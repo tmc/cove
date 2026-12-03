@@ -985,10 +985,21 @@ Ephemeral fork:
   -ephemeral              with -fork-from <image-ref>, destroy the
                           materialized child on stop
 
+Hardened run (untrusted workloads):
+  -hardened               boot a linked clone of the stopped VM and delete
+                          it on exit; no network device, shares, clipboard,
+                          autologin credentials, suspend resume, or host
+                          listeners; vsock stays for cove exec
+  -from-disk-snapshot <name>
+                          clone from a named disk snapshot instead of the
+                          current disk (bootstrap once: stop the VM, then
+                          cove -vm <vm> disk-snapshot save <name>)
+
 Examples:
   cove run -gui
   cove run -linux -gui -vol ~/code:code
   cove run -fork-from macos-runner:latest -ephemeral -headless
+  cove run -vm base -hardened -from-disk-snapshot clean -headless
   cove fork base-vm scratch-1 && cove run -vm scratch-1 -gui`)
 }
 

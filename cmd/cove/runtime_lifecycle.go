@@ -29,6 +29,7 @@ type RunConfig struct {
 	Linux                      bool
 	Windows                    bool
 	Disposable                 bool
+	Hardened                   bool
 	RollbackSnapshot           string
 	SetupRollbackSnapshotClone func(RollbackSnapshotCloneOptions) (disposable.Clone, error)
 	Hooks                      RunHooks
@@ -147,6 +148,7 @@ func (opts runtimeOptions) runConfig() RunConfig {
 		Linux:                      opts.Linux,
 		Windows:                    opts.Windows,
 		Disposable:                 opts.Disposable,
+		Hardened:                   opts.Hardened,
 		RollbackSnapshot:           opts.RollbackSnapshot,
 		SetupRollbackSnapshotClone: SetupRollbackSnapshotClone,
 		Hooks:                      defaultRunHooks(),
@@ -204,6 +206,9 @@ func runVMWithConfig(cfg RunConfig) error {
 	if cfg.EphemeralForkParent != "" && (cfg.Disposable || cfg.RollbackSnapshot != "") {
 		return fmt.Errorf("-fork-from is not compatible with -disposable or rollback snapshot runs")
 	}
+	if cfg.Hardened && !cfg.Disposable && cfg.RollbackSnapshot == "" {
+		return fmt.Errorf("-hardened requires a disposable or rollback snapshot clone")
+	}
 
 	if cfg.EphemeralForkParent != "" {
 		if err := validateImageForkFromBeforeBundle(cfg.EphemeralForkParent); err != nil {
@@ -259,6 +264,11 @@ func runVMWithConfig(cfg RunConfig) error {
 			created disposable.Clone
 			err     error
 		)
+		if cfg.Hardened {
+			if err := hardenedSourceStopped(originalVMDir, hooks); err != nil {
+				return err
+			}
+		}
 		if cfg.RollbackSnapshot != "" {
 			setupRollbackSnapshotClone := cfg.SetupRollbackSnapshotClone
 			if setupRollbackSnapshotClone == nil {
@@ -278,6 +288,14 @@ func runVMWithConfig(cfg RunConfig) error {
 		}
 		if err != nil {
 			return err
+		}
+		if cfg.Hardened {
+			if err := prepareHardenedClone(cfg.Stdout, originalVMDir, created.Path); err != nil {
+				if cleanupErr := hooks.CleanupDisposableClone(created.Path); cleanupErr != nil {
+					fmt.Fprintf(cfg.Stderr, "warning: cleanup hardened clone: %v\n", cleanupErr)
+				}
+				return err
+			}
 		}
 		clone = created
 		vmName = clone.Name

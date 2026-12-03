@@ -258,6 +258,8 @@ func init() {
 	// Clone options
 	flag.BoolVar(&cloneLinked, "linked", false, "create linked clone using APFS copy-on-write")
 	flag.BoolVar(&disposableMode, "disposable", false, "run from a disposable linked clone and delete it after shutdown")
+	flag.BoolVar(&hardenedRun, "hardened", false, "run a throwaway clone with no network, shares, autologin, or host listeners")
+	flag.StringVar(&fromDiskSnapshot, "from-disk-snapshot", "", "run a disposable clone of the named disk snapshot")
 	// Ephemeral fork (design 013 Phase 3)
 	flag.StringVar(&ephemeralForkParent, "fork-from", "", "boot a short-lived fork from a local image ref or stopped VM")
 	flag.StringVar(&ephemeralForkName, "fork-name", "", "explicit name for the forked VM")

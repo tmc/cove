@@ -1,0 +1,389 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/tmc/cove/internal/disposable"
+	"github.com/tmc/cove/internal/vmconfig"
+	"github.com/tmc/cove/internal/vmrun"
+)
+
+// isolateHardenedTestHome points every cove state path at a temp dir.
+// It must run before anything calls vmconfig.BaseDir or coveRoot.
+func isolateHardenedTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(vmconfig.StateDirEnv, filepath.Join(home, ".vz"))
+	return home
+}
+
+func TestPlanHardenedRun(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      hardenedInput
+		want    hardenedPlan
+		wantErr string
+	}{
+		{
+			name: "defaults",
+			in:   hardenedInput{Network: "nat"},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true},
+		},
+		{
+			name: "disk snapshot",
+			in:   hardenedInput{FromDiskSnapshot: "clean"},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", RollbackSnapshot: "clean", SkipResume: true},
+		},
+		{
+			name: "explicit none",
+			in:   hardenedInput{Network: "none", NetworkExplicit: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true},
+		},
+		{
+			name: "keeps stricter level",
+			in:   hardenedInput{SandboxLevel: "strict"},
+			want: hardenedPlan{SandboxLevel: SandboxLevelStrict, Network: "none", Disposable: true, SkipResume: true},
+		},
+		{
+			name: "idempotent",
+			in:   hardenedInput{SandboxLevel: "minimal", Network: "none", NetworkExplicit: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true},
+		},
+		{
+			name:    "explicit nat",
+			in:      hardenedInput{Network: "nat", NetworkExplicit: true},
+			wantErr: "-hardened does not allow -network nat",
+		},
+		{
+			name:    "shares",
+			in:      hardenedInput{Volumes: 1, ShareDir: "/src"},
+			wantErr: "-hardened does not allow -vol, -share-dir",
+		},
+		{
+			name: "host listeners",
+			in: hardenedInput{
+				HTTP: ":7777", VNC: true, GDB: true, PortForwards: 1, Proxy: "http://p",
+			},
+			wantErr: "-hardened does not allow -port-forward, -proxy, -http, -vnc, -gdb",
+		},
+		{
+			name:    "host devices",
+			in:      hardenedInput{USBDevices: 1, BlockDevices: 1},
+			wantErr: "-hardened does not allow -usb, -block",
+		},
+		{
+			name:    "clipboard",
+			in:      hardenedInput{Clipboard: true},
+			wantErr: "-hardened does not allow -clipboard",
+		},
+		{
+			name:    "provisioning writes autologin",
+			in:      hardenedInput{ProvisionUser: "me"},
+			wantErr: "-hardened does not allow -provision-user",
+		},
+		{
+			name:    "fork-from",
+			in:      hardenedInput{ForkFrom: "base"},
+			wantErr: "-hardened does not allow -fork-from",
+		},
+		{
+			name:    "bad snapshot name",
+			in:      hardenedInput{FromDiskSnapshot: "../x"},
+			wantErr: "snapshot name",
+		},
+		{
+			name:    "bad sandbox level",
+			in:      hardenedInput{SandboxLevel: "loose"},
+			wantErr: "unknown sandbox level",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := planHardenedRun(tt.in)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("planHardenedRun() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("planHardenedRun() error = %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("planHardenedRun() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestApplyHardenedRun(t *testing.T) {
+	saved := []any{hardenedRun, fromDiskSnapshot, sandboxLevel, networkMode, disposableMode, rollbackSnapshotName, skipResume, enableClipboard, hostContainment}
+	t.Cleanup(func() {
+		hardenedRun = saved[0].(bool)
+		fromDiskSnapshot = saved[1].(string)
+		sandboxLevel = saved[2].(string)
+		networkMode = saved[3].(string)
+		disposableMode = saved[4].(bool)
+		rollbackSnapshotName = saved[5].(string)
+		skipResume = saved[6].(bool)
+		enableClipboard = saved[7].(bool)
+		hostContainment = saved[8].(bool)
+	})
+
+	tests := []struct {
+		name            string
+		hardened        bool
+		snapshot        string
+		disposable      bool
+		hostContainment bool
+		wantLevel       string
+		wantNetwork     string
+		wantDisposable  bool
+		wantRollback    string
+		wantErr         string
+	}{
+		{name: "hardened disposable", hardened: true, wantLevel: "minimal", wantNetwork: "none", wantDisposable: true},
+		{name: "hardened snapshot", hardened: true, snapshot: "clean", wantLevel: "minimal", wantNetwork: "none", wantRollback: "clean"},
+		{name: "hardened host containment", hardened: true, hostContainment: true, wantLevel: "host-containment", wantNetwork: "none", wantDisposable: true},
+		{name: "snapshot only", snapshot: "clean", wantNetwork: "nat", wantRollback: "clean"},
+		{name: "snapshot with disposable", snapshot: "clean", disposable: true, wantErr: "drop -disposable"},
+		{name: "off", wantNetwork: "nat"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hardenedRun = tt.hardened
+			fromDiskSnapshot = tt.snapshot
+			sandboxLevel = ""
+			networkMode = "nat"
+			disposableMode = tt.disposable
+			rollbackSnapshotName = ""
+			skipResume = false
+			enableClipboard = true
+			hostContainment = tt.hostContainment
+
+			// Run twice: applySandboxDefaults is called from two places.
+			for i := 0; i < 2; i++ {
+				err := applyHardenedRun()
+				if tt.wantErr != "" {
+					if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+						t.Fatalf("applyHardenedRun() error = %v, want %q", err, tt.wantErr)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("applyHardenedRun() pass %d error = %v", i, err)
+				}
+			}
+			if sandboxLevel != tt.wantLevel || networkMode != tt.wantNetwork || disposableMode != tt.wantDisposable || rollbackSnapshotName != tt.wantRollback {
+				t.Fatalf("got level=%q network=%q disposable=%v rollback=%q; want %q %q %v %q",
+					sandboxLevel, networkMode, disposableMode, rollbackSnapshotName,
+					tt.wantLevel, tt.wantNetwork, tt.wantDisposable, tt.wantRollback)
+			}
+			if tt.hardened && (!skipResume || enableClipboard) {
+				t.Fatalf("hardened: skipResume=%v enableClipboard=%v, want true false", skipResume, enableClipboard)
+			}
+		})
+	}
+}
+
+// snapshotTree returns every regular file under dir with its contents.
+func snapshotTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		files[rel] = string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// writeHardenedFixture writes a VM directory shaped like a reused
+// runner VM: plaintext autologin, shares, saved volumes, suspend state.
+func writeHardenedFixture(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"disk.img":            "disk",
+		"aux.img":             "aux",
+		"hw.model":            "hw",
+		"autologin.json":      `{"Username":"u","Password":"p"}`,
+		"shared_folders.json": `[{"path":"/Users/x/src","readOnly":true}]`,
+		// An empty suspend file is what hasSuspendStateForVM deletes.
+		"suspend.vmstate": "",
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &vmconfig.Config{Volumes: []vmconfig.VolumeMount{{HostPath: "/Users/x/src", Tag: "src"}}}
+	if err := vmconfig.Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrepareHardenedClone(t *testing.T) {
+	home := isolateHardenedTestHome(t)
+	source := filepath.Join(home, "source")
+	clone := filepath.Join(home, "clone")
+	writeHardenedFixture(t, source)
+	writeHardenedFixture(t, clone)
+	before := snapshotTree(t, source)
+
+	var out bytes.Buffer
+	if err := prepareHardenedClone(&out, source, clone); err != nil {
+		t.Fatalf("prepareHardenedClone() error = %v", err)
+	}
+
+	if after := snapshotTree(t, source); !reflect.DeepEqual(before, after) {
+		t.Fatalf("source changed:\nbefore %v\nafter  %v", before, after)
+	}
+	for _, name := range []string{"autologin.json", "shared_folders.json"} {
+		if _, err := os.Stat(filepath.Join(clone, name)); !os.IsNotExist(err) {
+			t.Errorf("clone still has %s (stat err %v)", name, err)
+		}
+	}
+	cfg, err := vmconfig.Load(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Volumes) != 0 {
+		t.Errorf("clone config volumes = %v, want none", cfg.Volumes)
+	}
+	for _, want := range []string{
+		"plaintext login credentials",
+		"ignoring saved suspend state",
+		"dropping 1 saved volume mount",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output %q does not contain %q", out.String(), want)
+		}
+	}
+}
+
+func TestRunVMWithConfigHardened(t *testing.T) {
+	home := isolateHardenedTestHome(t)
+	source := filepath.Join(home, "source")
+	clonePath := filepath.Join(home, "clone")
+	writeHardenedFixture(t, source)
+	before := snapshotTree(t, source)
+
+	oldVMName, oldVMDir := vmName, vmDir
+	t.Cleanup(func() { vmName, vmDir = oldVMName, oldVMDir })
+	vmName, vmDir = "source", source
+
+	tests := []struct {
+		name       string
+		sourceHeld bool
+		wantErr    error
+	}{
+		{name: "stopped source"},
+		{name: "running source", sourceHeld: true, wantErr: ErrRunLockHeld},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hooks, _ := stubAcquireRunLockHook(t)
+			hooks.AcquireRunLock = func(dir string) (*RunLock, error) {
+				if tt.sourceHeld && dir == source {
+					return nil, ErrRunLockHeld
+				}
+				return &RunLock{}, nil
+			}
+			var ran, cleaned bool
+			hooks.RunMacOSVM = func(_ vmrun.RunConfig, hc vmrun.HostConfig, _ *RunBundle, _ runMetricRecorder) error {
+				ran = true
+				if vmDir != clonePath || hc.VMDir != clonePath {
+					t.Errorf("ran vmDir %q hc.VMDir %q, want %q", vmDir, hc.VMDir, clonePath)
+				}
+				if _, err := os.Stat(filepath.Join(clonePath, "autologin.json")); !os.IsNotExist(err) {
+					t.Errorf("clone has autologin.json at boot (stat err %v)", err)
+				}
+				return nil
+			}
+			hooks.CleanupDisposableClone = func(path string) error {
+				cleaned = path == clonePath
+				return os.RemoveAll(path)
+			}
+
+			cfg := currentRunConfig()
+			cfg.VM = vmSelection{Name: "source", Directory: source}
+			cfg.Stdout, cfg.Stderr = &bytes.Buffer{}, &bytes.Buffer{}
+			cfg.Hooks = hooks
+			cfg.Hardened = true
+			cfg.Disposable = false
+			cfg.RollbackSnapshot = "clean"
+			cfg.SetupRollbackSnapshotClone = func(opts RollbackSnapshotCloneOptions) (disposable.Clone, error) {
+				if opts.Snapshot != "clean" {
+					t.Fatalf("snapshot = %q, want clean", opts.Snapshot)
+				}
+				writeHardenedFixture(t, clonePath)
+				return disposable.Clone{Name: "clone", Path: clonePath, Source: "source"}, nil
+			}
+
+			err := runVMWithConfig(cfg)
+			if tt.wantErr != nil {
+				if err == nil || !strings.Contains(err.Error(), "is running") {
+					t.Fatalf("runVMWithConfig() error = %v, want running-source error", err)
+				}
+				if ran {
+					t.Fatal("VM ran with a running source")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("runVMWithConfig() error = %v", err)
+			}
+			if !ran || !cleaned {
+				t.Fatalf("ran=%v cleaned=%v, want both", ran, cleaned)
+			}
+			if _, err := os.Stat(clonePath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("clone not removed: %v", err)
+			}
+			if after := snapshotTree(t, source); !reflect.DeepEqual(before, after) {
+				t.Fatalf("source changed:\nbefore %v\nafter  %v", before, after)
+			}
+		})
+	}
+}
+
+func TestRunHelpHardened(t *testing.T) {
+	var buf bytes.Buffer
+	printRunUsage(&buf)
+	for _, want := range []string{"-hardened", "-from-disk-snapshot <name>", "cove run -vm base -hardened -from-disk-snapshot clean -headless"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("run help missing %q", want)
+		}
+	}
+}
+
+func TestRunVMWithConfigHardenedRequiresClone(t *testing.T) {
+	isolateHardenedTestHome(t)
+	cfg := currentRunConfig()
+	cfg.Hardened = true
+	cfg.Disposable = false
+	cfg.RollbackSnapshot = ""
+	cfg.EphemeralForkParent = ""
+	if err := runVMWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "requires a disposable") {
+		t.Fatalf("runVMWithConfig() error = %v, want clone requirement", err)
+	}
+}
