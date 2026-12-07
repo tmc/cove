@@ -886,12 +886,14 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 			}
 		}
 
-		// Dedicated VirtioFS device for toolbar-managed shared folders.
-		// Always created so the GUI can hotplug folders at runtime.
-		sharedFolders := effectiveSharedFolders(hc.VMDir)
-		sharedFoldersDevice := createSharedFoldersDevice(sharedFolders)
-		if sharedFoldersDevice.ID != 0 {
-			allVirtioConfigs = append(allVirtioConfigs, sharedFoldersDevice)
+		// Dedicated VirtioFS device for toolbar-managed shared folders,
+		// created so the GUI can hotplug folders at runtime. Sandboxed
+		// runs omit it.
+		if sharedFoldersDeviceAllowed() {
+			sharedFoldersDevice := createSharedFoldersDevice(effectiveSharedFolders(hc.VMDir))
+			if sharedFoldersDevice.ID != 0 {
+				allVirtioConfigs = append(allVirtioConfigs, sharedFoldersDevice)
+			}
 		}
 
 		// Apply all VirtioFS configurations

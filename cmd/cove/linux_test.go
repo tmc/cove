@@ -80,7 +80,7 @@ func TestLoadInstalledLinuxBootArtifactsOptionalInitrd(t *testing.T) {
 }
 
 func TestLinuxVirtioFSDeviceConfigsAlwaysIncludesSharedFoldersDevice(t *testing.T) {
-	got := linuxVirtioFSDeviceConfigs(nil, nil)
+	got := linuxVirtioFSDeviceConfigs(nil, nil, true)
 	if len(got) != 1 {
 		t.Fatalf("len(linuxVirtioFSDeviceConfigs()) = %d, want 1", len(got))
 	}
@@ -92,9 +92,20 @@ func TestLinuxVirtioFSDeviceConfigsAlwaysIncludesSharedFoldersDevice(t *testing.
 	}
 }
 
+func TestLinuxVirtioFSDeviceConfigsOmitsSharedFoldersDevice(t *testing.T) {
+	volumeDevice := vz.NewVirtioFileSystemDeviceConfigurationWithTag("work")
+	got := linuxVirtioFSDeviceConfigs([]vz.VZVirtioFileSystemDeviceConfiguration{volumeDevice}, nil, false)
+	if len(got) != 1 {
+		t.Fatalf("len(linuxVirtioFSDeviceConfigs()) = %d, want 1", len(got))
+	}
+	if tag := got[0].Tag(); tag != "work" {
+		t.Fatalf("device tag = %q, want work", tag)
+	}
+}
+
 func TestLinuxVirtioFSDeviceConfigsPreservesVolumes(t *testing.T) {
 	volumeDevice := vz.NewVirtioFileSystemDeviceConfigurationWithTag("work")
-	got := linuxVirtioFSDeviceConfigs([]vz.VZVirtioFileSystemDeviceConfiguration{volumeDevice}, nil)
+	got := linuxVirtioFSDeviceConfigs([]vz.VZVirtioFileSystemDeviceConfiguration{volumeDevice}, nil, true)
 	if len(got) != 2 {
 		t.Fatalf("len(linuxVirtioFSDeviceConfigs()) = %d, want 2", len(got))
 	}

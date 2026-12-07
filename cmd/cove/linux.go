@@ -198,7 +198,7 @@ func buildLinuxVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig
 
 	// Volume mounts (VirtioFS) - docker-style -v flag, plus the dedicated
 	// shared-folders device that runtime live-apply mutates.
-	virtioFSConfigs := linuxVirtioFSDeviceConfigs(nil, effectiveSharedFolders(hc.VMDir))
+	virtioFSConfigs := linuxVirtioFSDeviceConfigs(nil, effectiveSharedFolders(hc.VMDir), sharedFoldersDeviceAllowed())
 	if volumeConfigs, err := createVolumeConfigs(getEffectiveVolumes()); err != nil {
 		fmt.Printf("warning: volume config: %v\n", err)
 	} else {
@@ -232,8 +232,11 @@ func buildLinuxVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig
 	return config, nil
 }
 
-func linuxVirtioFSDeviceConfigs(volumeConfigs []vz.VZVirtioFileSystemDeviceConfiguration, sharedFolders []SharedFolderEntry) []vz.VZVirtioFileSystemDeviceConfiguration {
+func linuxVirtioFSDeviceConfigs(volumeConfigs []vz.VZVirtioFileSystemDeviceConfiguration, sharedFolders []SharedFolderEntry, withSharedFolders bool) []vz.VZVirtioFileSystemDeviceConfiguration {
 	configs := append([]vz.VZVirtioFileSystemDeviceConfiguration(nil), volumeConfigs...)
+	if !withSharedFolders {
+		return configs
+	}
 	sharedFoldersDevice := createSharedFoldersDevice(sharedFolders)
 	if sharedFoldersDevice.ID != 0 {
 		configs = append(configs, sharedFoldersDevice)
