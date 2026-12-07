@@ -730,6 +730,6 @@ func qemuDisplayToolbarItem(id, sfSymbol, label, action string, target objc.ID) 
 	item.SetBordered(true)
 	item.SetAutovalidates(false)
 	item.SetTarget(objectivec.ObjectFromID(target))
-	item.SetAction(objectivec.SEL(objc.Sel(action)))
+	item.SetAction(objc.Sel(action))
 	return item
 }
