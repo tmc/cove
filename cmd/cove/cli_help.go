@@ -987,9 +987,13 @@ Ephemeral fork:
 
 Hardened run (untrusted workloads):
   -hardened               boot a linked clone of the stopped VM and delete
-                          it on exit; no network device, shares, clipboard,
-                          autologin credentials, suspend resume, or host
-                          listeners; vsock stays for cove exec
+                          it on exit; no network device, shares, USB
+                          controller, microphone, clipboard, serial console
+                          (unless -serial stdout), autologin credentials,
+                          suspend resume, or host listeners; the control
+                          socket refuses disk, usb, port-forward, share and
+                          snapshot changes; vsock stays for cove exec;
+                          implies -sandbox-level minimal
   -from-disk-snapshot <name>
                           clone from a named disk snapshot instead of the
                           current disk (bootstrap once: stop the VM, then

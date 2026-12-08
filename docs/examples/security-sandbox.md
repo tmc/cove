@@ -55,13 +55,20 @@ cove gc -older-than 24h       # only delete clones older than 24 hours
 For untrusted code that must not reach the network or the host, add `-hardened`. It runs a disposable clone like `-disposable`, and also:
 
 - attaches no network device, and rejects `-network` other than `none`;
-- mounts no host shares: it rejects `-vol` and `-share-dir`, and strips saved volumes and `shared_folders.json` from the clone;
+- mounts no host shares: it rejects `-vol` and `-share-dir`, attaches no shared-folders device, and strips saved volumes and `shared_folders.json` from the clone;
+- attaches no USB controller and no host microphone; the Linux Rosetta share is off;
+- turns the serial console off unless you pass `-serial stdout`, and rejects `-serial <path>`;
 - removes `autologin.json` from the clone and never loads saved login credentials; it warns if the base VM holds one;
 - cold boots: it ignores the base VM's suspend state and leaves it untouched;
-- rejects `-http`, `-vnc`, `-gdb`, `--pf`, `-proxy`, `-usb`, `-block`, `-clipboard`, `-provision-user` and `-fork-from`;
+- rejects `-disk`, `-http`, `-vnc`, `-gdb`, `-port-forward`, `-proxy`, `-usb`, `-block`, `-clipboard`, `-rosetta`, `-pprof` (and `VZMAC_PPROF`), `-provision-user` and `-fork-from`;
+- runs at `-sandbox-level minimal`, and rejects any other explicit level: `strict` and `-host-containment` remove vsock, and `off` contradicts `-hardened`;
 - refuses to start while the base VM is running.
 
-The vsock device stays, so `cove exec` and `cove ctl` still reach the guest agent in the clone.
+The vsock device stays, so `cove exec` and `cove ctl` still reach the guest agent in the clone. The clone gets its own `control.token`.
+
+While the clone runs, its control socket refuses every command that would add a host resource: `disk` swap and resize, `pit`, `usb` attach, `port-forward` start (including reverse forwards), `iterm2-proxy-start`, shared-folder applies, `snapshot` save, restore and delete, `agent-upgrade-stage`, `agent-mount-volumes`, and any command or action it does not know. Status, screenshots, input, stop and the guest agent (`cove exec`, `cove cp`) keep working. Every `-sandbox-level` applies the same runtime rules.
+
+The clone is marked with `hardened.marker`. If a clone outlives its run, cove refuses to boot it, or a clone of it, without `-hardened`.
 
 To start every run from the same state, save a disk snapshot once with the base VM stopped, then name it on each run:
 

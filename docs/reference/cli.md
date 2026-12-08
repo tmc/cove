@@ -104,12 +104,12 @@ cove run [flags]
 | `-vnc-bonjour <name>` | | Bonjour service name for VNC |
 | `-gdb <addr>` | | Attach GDB debug stub (e.g., `:1234`) |
 | `-gdb-listen-all` | false | Listen on all interfaces for GDB |
-| `-sandbox-level <level>` | | Research isolation: minimal, strict, or host-containment |
+| `-sandbox-level <level>` | | Research isolation: minimal, strict, or host-containment. Every level drops the host microphone (except during install) and makes the control socket refuse runtime disk, USB, port-forward, shared-folder and VM-state snapshot changes; strict and host-containment also remove vsock |
 | `-host-containment` | false | Fail closed for host-escape features |
 | `-pcap <path>` | | Write PCAP when using `-network filehandle` |
 | `--port-forward <host:guest>` / `--pf <host:guest>` | | Forward host TCP to a guest vsock port (repeatable) |
 | `-disposable` | false | Run from a disposable linked clone |
-| `-hardened` | false | Run a disposable clone of a stopped VM for untrusted work: no network device, shares, clipboard, autologin credentials, suspend resume, or host listeners; vsock stays. See [Security Research Sandbox](../examples/security-sandbox.md#hardened-runs). |
+| `-hardened` | false | Run a disposable clone of a stopped VM for untrusted work: no network device, shares, USB controller, microphone, clipboard, serial console (unless `-serial stdout`), autologin credentials, suspend resume, or host listeners; the control socket refuses runtime host attachments; vsock stays. Implies `-sandbox-level minimal` and rejects other levels. See [Security Research Sandbox](../examples/security-sandbox.md#hardened-runs). |
 | `-from-disk-snapshot <name>` | | Run a disposable clone of the named disk snapshot |
 | `-fork-from <image-ref\|vm>` | | Boot a fresh VM from a local image ref (`<name>:<tag>`) or stopped VM parent; see [`cove image`](#image). VM parents use a temporary linked clone while the temporary-RAM overlay path remains disabled. Auto-bundles per-run artifacts (`manifest.json`, `events.jsonl`, `stdout.log`, `stderr.log`, `screenshots/`) under `~/.vz/runs/<run-id>/` for post-mortem inspection. |
 | `-fork-name <name>` | | Explicit name for the forked VM |
