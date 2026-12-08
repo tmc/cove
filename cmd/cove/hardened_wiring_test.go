@@ -30,8 +30,10 @@ func resetHardenedGlobals(t *testing.T) {
 		&blockDevices, &startupPortForwards, &runHTTPAddr, &vncAddress,
 		&vncBonjourService, &gdbAddress, &provisionUser, &ephemeralForkParent,
 		&flagWasSet, &diskPath, &serialOutput, &pprofAddr,
-		&ipswPath, &forceInstall, &forceDFU,
+		&ipswPath, &forceInstall, &forceDFU, &windowsMode, &linuxMode,
 	)
+	windowsMode = false
+	linuxMode = false
 	t.Setenv("VZMAC_PPROF", "")
 	hardenedRun = false
 	fromDiskSnapshot = ""
@@ -144,6 +146,7 @@ func TestApplyHardenedRunRejectsFlags(t *testing.T) {
 		{"ipsw", nil, func() { ipswPath = "/r.ipsw" }, "-ipsw"},
 		{"force", nil, func() { forceInstall = true }, "-force"},
 		{"force-dfu", nil, func() { forceDFU = true }, "-force-dfu"},
+		{"windows", nil, func() { windowsMode = true }, "-hardened supports macOS and Linux guests, not windows"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

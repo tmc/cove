@@ -24,6 +24,7 @@ var (
 
 // hardenedInput is the subset of run flags that a hardened run checks.
 type hardenedInput struct {
+	Guest            vmrun.GuestOS
 	SandboxLevel     string
 	HostContainment  bool
 	Network          string
@@ -65,6 +66,9 @@ type hardenedPlan struct {
 // returns the settings to apply. It is pure so it can be table-tested
 // and is idempotent: feeding a plan's own output back in succeeds.
 func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
+	if err := checkHardenedGuest(in.Guest); err != nil {
+		return hardenedPlan{}, err
+	}
 	level, err := ParseSandboxLevel(in.SandboxLevel)
 	if err != nil {
 		return hardenedPlan{}, err
@@ -138,6 +142,17 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 	}, nil
 }
 
+// checkHardenedGuest reports an error unless guest has hardened-run
+// support: device plans, boot checks and control admission exist only
+// in the macOS and Linux runners.
+func checkHardenedGuest(guest vmrun.GuestOS) error {
+	switch guest {
+	case vmrun.GuestMacOS, vmrun.GuestLinux:
+		return nil
+	}
+	return fmt.Errorf("-hardened supports macOS and Linux guests, not %s", guest)
+}
+
 // applyHardenedRun expands -hardened and -from-disk-snapshot into the
 // global run flags. It runs before the sandbox policy is applied and
 // may run more than once.
@@ -155,6 +170,7 @@ func applyHardenedRun() error {
 		return nil
 	}
 	plan, err := planHardenedRun(hardenedInput{
+		Guest:            currentGuestOS(),
 		SandboxLevel:     sandboxLevel,
 		HostContainment:  hostContainment,
 		Network:          networkMode,

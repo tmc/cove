@@ -38,129 +38,150 @@ func TestPlanHardenedRun(t *testing.T) {
 	}{
 		{
 			name: "defaults",
-			in:   hardenedInput{Network: "nat"},
+			in:   hardenedInput{Guest: vmrun.GuestMacOS, Network: "nat"},
 			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
 			name: "disk snapshot",
-			in:   hardenedInput{FromDiskSnapshot: "clean"},
+			in:   hardenedInput{Guest: vmrun.GuestMacOS, FromDiskSnapshot: "clean"},
 			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", RollbackSnapshot: "clean", SkipResume: true, Serial: "none"},
 		},
 		{
 			name: "explicit none",
-			in:   hardenedInput{Network: "none", NetworkExplicit: true},
+			in:   hardenedInput{Guest: vmrun.GuestMacOS, Network: "none", NetworkExplicit: true},
 			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
 			name:    "strict drops vsock",
-			in:      hardenedInput{SandboxLevel: "strict"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, SandboxLevel: "strict"},
 			wantErr: "-sandbox-level strict removes it",
 		},
 		{
 			name:    "host containment drops vsock",
-			in:      hardenedInput{HostContainment: true},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, HostContainment: true},
 			wantErr: "-host-containment removes it",
 		},
 		{
 			name:    "host containment level drops vsock",
-			in:      hardenedInput{SandboxLevel: "host-containment"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, SandboxLevel: "host-containment"},
 			wantErr: "-host-containment removes it",
 		},
 		{
 			name:    "strict conflicts with host containment",
-			in:      hardenedInput{SandboxLevel: "strict", HostContainment: true},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, SandboxLevel: "strict", HostContainment: true},
 			wantErr: "-host-containment conflicts with -sandbox-level strict",
 		},
 		{
 			name:    "explicit off",
-			in:      hardenedInput{SandboxLevel: "off"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, SandboxLevel: "off"},
 			wantErr: "-hardened does not allow -sandbox-level off",
 		},
 		{
 			name: "explicit serial stdout",
-			in:   hardenedInput{Serial: "stdout", SerialExplicit: true},
+			in:   hardenedInput{Guest: vmrun.GuestMacOS, Serial: "stdout", SerialExplicit: true},
 			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "stdout"},
 		},
 		{
 			name: "default serial stdout",
-			in:   hardenedInput{Serial: "stdout"},
+			in:   hardenedInput{Guest: vmrun.GuestMacOS, Serial: "stdout"},
 			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
 			name: "serial off",
-			in:   hardenedInput{Serial: "off", SerialExplicit: true},
+			in:   hardenedInput{Guest: vmrun.GuestMacOS, Serial: "off", SerialExplicit: true},
 			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
 			name:    "serial path",
-			in:      hardenedInput{Serial: "/tmp/serial.log", SerialExplicit: true},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, Serial: "/tmp/serial.log", SerialExplicit: true},
 			wantErr: "-hardened does not allow -serial <path>",
 		},
 		{
 			name:    "host disk",
-			in:      hardenedInput{Disk: "/Users/x/other.img"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, Disk: "/Users/x/other.img"},
 			wantErr: "-hardened does not allow -disk",
 		},
 		{
 			name:    "rosetta and pprof",
-			in:      hardenedInput{Rosetta: true, Pprof: "6060"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, Rosetta: true, Pprof: "6060"},
 			wantErr: "-hardened does not allow -rosetta, -pprof (or VZMAC_PPROF)",
 		},
 		{
 			name:    "install media",
-			in:      hardenedInput{IPSW: "/r.ipsw", ForceInstall: true, ForceDFU: true},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, IPSW: "/r.ipsw", ForceInstall: true, ForceDFU: true},
 			wantErr: "-hardened does not allow -ipsw, -force, -force-dfu",
 		},
 		{
 			name: "idempotent",
-			in:   hardenedInput{SandboxLevel: "minimal", Network: "none", NetworkExplicit: true},
+			in:   hardenedInput{Guest: vmrun.GuestMacOS, SandboxLevel: "minimal", Network: "none", NetworkExplicit: true},
 			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
 			name:    "explicit nat",
-			in:      hardenedInput{Network: "nat", NetworkExplicit: true},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, Network: "nat", NetworkExplicit: true},
 			wantErr: "-hardened does not allow -network nat",
 		},
 		{
 			name:    "shares",
-			in:      hardenedInput{Volumes: 1, ShareDir: "/src"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, Volumes: 1, ShareDir: "/src"},
 			wantErr: "-hardened does not allow -vol, -share-dir",
 		},
 		{
 			name: "host listeners",
 			in: hardenedInput{
-				HTTP: ":7777", VNC: true, GDB: true, PortForwards: 1, Proxy: "http://p",
+				Guest: vmrun.GuestMacOS,
+				HTTP:  ":7777", VNC: true, GDB: true, PortForwards: 1, Proxy: "http://p",
 			},
 			wantErr: "-hardened does not allow -port-forward, -proxy, -http, -vnc, -gdb",
 		},
 		{
 			name:    "host devices",
-			in:      hardenedInput{USBDevices: 1, BlockDevices: 1},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, USBDevices: 1, BlockDevices: 1},
 			wantErr: "-hardened does not allow -usb, -block",
 		},
 		{
 			name:    "clipboard",
-			in:      hardenedInput{Clipboard: true},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, Clipboard: true},
 			wantErr: "-hardened does not allow -clipboard",
 		},
 		{
 			name:    "provisioning writes autologin",
-			in:      hardenedInput{ProvisionUser: "me"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, ProvisionUser: "me"},
 			wantErr: "-hardened does not allow -provision-user",
 		},
 		{
 			name:    "fork-from",
-			in:      hardenedInput{ForkFrom: "base"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, ForkFrom: "base"},
 			wantErr: "-hardened does not allow -fork-from",
 		},
 		{
 			name:    "bad snapshot name",
-			in:      hardenedInput{FromDiskSnapshot: "../x"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, FromDiskSnapshot: "../x"},
 			wantErr: "snapshot name",
 		},
 		{
+			name: "linux",
+			in:   hardenedInput{Guest: vmrun.GuestLinux},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
+		},
+		{
+			name:    "windows",
+			in:      hardenedInput{Guest: vmrun.GuestWindows},
+			wantErr: "-hardened supports macOS and Linux guests, not windows",
+		},
+		{
+			name:    "ios",
+			in:      hardenedInput{Guest: vmrun.GuestIOS},
+			wantErr: "not ios",
+		},
+		{
+			name:    "unknown guest",
+			in:      hardenedInput{},
+			wantErr: "not unknown",
+		},
+		{
 			name:    "bad sandbox level",
-			in:      hardenedInput{SandboxLevel: "loose"},
+			in:      hardenedInput{Guest: vmrun.GuestMacOS, SandboxLevel: "loose"},
 			wantErr: "unknown sandbox level",
 		},
 	}
@@ -577,6 +598,24 @@ func TestRunVMWithConfigHardenedRequiresClone(t *testing.T) {
 	cfg.EphemeralForkParent = ""
 	if err := runVMWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "requires a disposable") {
 		t.Fatalf("runVMWithConfig() error = %v, want clone requirement", err)
+	}
+}
+
+func TestRunVMWithConfigHardenedRejectsWindows(t *testing.T) {
+	isolateHardenedTestHome(t)
+	hooks, _ := stubAcquireRunLockHook(t)
+	hooks.SetupDisposableClone = func(DisposableSetupOptions) (disposable.Clone, error) {
+		t.Fatal("cloned a Windows VM under -hardened")
+		return disposable.Clone{}, nil
+	}
+	cfg := currentRunConfig()
+	cfg.Hooks = hooks
+	cfg.Hardened = true
+	cfg.Disposable = true
+	cfg.Windows = true
+	cfg.Linux = false
+	if err := runVMWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "not windows") {
+		t.Fatalf("runVMWithConfig() error = %v, want Windows refused", err)
 	}
 }
 

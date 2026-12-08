@@ -211,6 +211,11 @@ func runVMWithConfig(cfg RunConfig) error {
 	if cfg.EphemeralForkParent != "" && (cfg.Disposable || cfg.RollbackSnapshot != "") {
 		return fmt.Errorf("-fork-from is not compatible with -disposable or rollback snapshot runs")
 	}
+	if cfg.Hardened {
+		if err := checkHardenedGuest(cfg.guestOS()); err != nil {
+			return err
+		}
+	}
 	if cfg.Hardened && !cfg.Disposable && cfg.RollbackSnapshot == "" {
 		return fmt.Errorf("-hardened requires a disposable or rollback snapshot clone")
 	}
