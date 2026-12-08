@@ -21,6 +21,9 @@ import (
 // Returns the mount point path, the device identifier (for cleanup), and any error.
 func attachAndMountDataVolume(diskPath string) (mountPoint, device, dataPartition string, err error) {
 	provisionLog("attachAndMountDataVolume: diskPath=%s", diskPath)
+	if err := refuseHardenedMount(filepath.Dir(diskPath)); err != nil {
+		return "", "", "", err
+	}
 
 	var lines []string
 	var cmd *exec.Cmd

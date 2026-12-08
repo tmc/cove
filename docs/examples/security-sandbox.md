@@ -69,7 +69,7 @@ The vsock device stays, so `cove exec` and `cove ctl` still reach the guest agen
 
 While the clone runs, its control socket refuses every command that would add a host resource: `disk` swap and resize, `pit`, `usb` attach, `port-forward` start (including reverse forwards), `iterm2-proxy-start`, shared-folder applies, `snapshot` save, restore and delete, `agent-upgrade-stage`, `agent-mount-volumes`, and any command or action it does not know. Status, screenshots, input, stop and the guest agent (`cove exec`, `cove cp`) keep working. Every `-sandbox-level` applies the same runtime rules.
 
-The clone is marked with `hardened.marker`. If a clone outlives its run, cove refuses to boot it, or a clone of it, without `-hardened`.
+The clone is marked with `hardened.marker`. If a clone outlives its run, cove refuses to boot it, or a clone of it, without `-hardened`, and refuses to mount its disk on the host: `inject`, `provision`, `verify`, `inject-agent` and the offline `ctl reset-password` fail on it. Delete such a clone.
 
 To start every run from the same state, save a disk snapshot once with the base VM stopped, then name it on each run:
 

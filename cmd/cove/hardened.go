@@ -253,6 +253,25 @@ func checkHardenedMarker(dir string, hardened bool) error {
 	}
 }
 
+// refuseHardenedMount reports an error if dir holds a VM that ran an
+// untrusted workload under -hardened. Its disk holds a filesystem the
+// guest wrote; mounting it on the host makes the host kernel parse it
+// and cove follow paths inside it, often as root.
+func refuseHardenedMount(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	_, err := os.Stat(filepath.Join(dir, hardenedMarkerFile))
+	switch {
+	case err == nil:
+		return fmt.Errorf("%s ran an untrusted workload under -hardened; cove will not mount its disk on the host; delete the VM", dir)
+	case os.IsNotExist(err):
+		return nil
+	default:
+		return fmt.Errorf("check %s: %w", hardenedMarkerFile, err)
+	}
+}
+
 // prepareHardenedClone removes host-credential and host-share state
 // from a hardened run's clone and reports what it found on the source.
 // It never writes to the source VM directory.

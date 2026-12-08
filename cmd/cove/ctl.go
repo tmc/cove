@@ -2508,6 +2508,9 @@ func ctlResetPasswordForVM(target vmSelection, sock string, timeout time.Duratio
 	if target.Directory == "" {
 		return fmt.Errorf("cannot resolve VM directory for offline password reset; pass -vm <name>")
 	}
+	if err := refuseHardenedMount(target.Directory); err != nil {
+		return err
+	}
 	diskPath := target.diskPath()
 	if _, statErr := os.Stat(diskPath); os.IsNotExist(statErr) {
 		return fmt.Errorf("vm disk not found: %s", diskPath)
