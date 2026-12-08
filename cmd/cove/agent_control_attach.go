@@ -170,6 +170,7 @@ func (s *ControlServer) serveAgentExecAttach(conn net.Conn, raw []byte, a attach
 	}
 
 	var finalExitCode int32
+	sawExitCode := false
 	for {
 		out, recvErr := stream.Recv()
 		if recvErr != nil {
@@ -197,9 +198,16 @@ func (s *ControlServer) serveAgentExecAttach(conn net.Conn, raw []byte, a attach
 
 		if out.ExitCode != nil {
 			finalExitCode = *out.ExitCode
+			sawExitCode = true
 		}
 	}
 
+	// A guest stream that ends without an exit status must not read
+	// as success.
+	if !sawExitCode {
+		writeResponse(conn, &controlpb.ControlResponse{Error: "guest exec stream closed before final exit status; outcome unknown"})
+		return
+	}
 	donePayload, _ := json.Marshal(map[string]any{
 		"done":     true,
 		"exec_id":  req.ExecID,
