@@ -293,12 +293,17 @@ func TestRunVMWithConfigHardened(t *testing.T) {
 	vmName, vmDir = "source", source
 
 	tests := []struct {
-		name       string
-		sourceHeld bool
-		wantErr    error
+		name         string
+		disposable   bool // plain -hardened; otherwise -from-disk-snapshot
+		sourceHeld   bool
+		corruptClone bool
+		wantErr      string
 	}{
 		{name: "stopped source"},
-		{name: "running source", sourceHeld: true, wantErr: ErrRunLockHeld},
+		{name: "running source", sourceHeld: true, wantErr: "is running"},
+		{name: "disposable stopped source", disposable: true},
+		{name: "disposable running source", disposable: true, sourceHeld: true, wantErr: "is running"},
+		{name: "disposable scrub fails", disposable: true, corruptClone: true, wantErr: "hardened clone: load config"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -309,7 +314,7 @@ func TestRunVMWithConfigHardened(t *testing.T) {
 				}
 				return &RunLock{}, nil
 			}
-			var ran, cleaned bool
+			var ran, cleaned, created bool
 			hooks.RunMacOSVM = func(_ vmrun.RunConfig, hc vmrun.HostConfig, _ *RunBundle, _ runMetricRecorder) error {
 				ran = true
 				if vmDir != clonePath || hc.VMDir != clonePath {
@@ -328,25 +333,52 @@ func TestRunVMWithConfigHardened(t *testing.T) {
 			cfg := currentRunConfig()
 			cfg.VM = vmSelection{Name: "source", Directory: source}
 			cfg.Stdout, cfg.Stderr = &bytes.Buffer{}, &bytes.Buffer{}
+			makeClone := func() (disposable.Clone, error) {
+				created = true
+				writeHardenedFixture(t, clonePath)
+				if tt.corruptClone {
+					if err := os.WriteFile(filepath.Join(clonePath, "config.json"), []byte("{"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return disposable.Clone{Name: "clone", Path: clonePath, Source: "source"}, nil
+			}
+			hooks.SetupDisposableClone = func(opts DisposableSetupOptions) (disposable.Clone, error) {
+				if !tt.disposable {
+					t.Fatal("SetupDisposableClone called on the rollback path")
+				}
+				return makeClone()
+			}
 			cfg.Hooks = hooks
 			cfg.Hardened = true
-			cfg.Disposable = false
-			cfg.RollbackSnapshot = "clean"
+			cfg.Disposable = tt.disposable
+			cfg.RollbackSnapshot = ""
+			if !tt.disposable {
+				cfg.RollbackSnapshot = "clean"
+			}
 			cfg.SetupRollbackSnapshotClone = func(opts RollbackSnapshotCloneOptions) (disposable.Clone, error) {
 				if opts.Snapshot != "clean" {
 					t.Fatalf("snapshot = %q, want clean", opts.Snapshot)
 				}
-				writeHardenedFixture(t, clonePath)
-				return disposable.Clone{Name: "clone", Path: clonePath, Source: "source"}, nil
+				return makeClone()
 			}
 
 			err := runVMWithConfig(cfg)
-			if tt.wantErr != nil {
-				if err == nil || !strings.Contains(err.Error(), "is running") {
-					t.Fatalf("runVMWithConfig() error = %v, want running-source error", err)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("runVMWithConfig() error = %v, want %q", err, tt.wantErr)
 				}
 				if ran {
-					t.Fatal("VM ran with a running source")
+					t.Fatal("VM ran")
+				}
+				if tt.sourceHeld && created {
+					t.Fatal("cloned a running source")
+				}
+				if created && !cleaned {
+					t.Fatal("failed clone was not cleaned up")
+				}
+				if _, err := os.Stat(clonePath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("clone not removed: %v", err)
 				}
 				return
 			}

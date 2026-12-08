@@ -456,7 +456,10 @@ func sharedFolderCommandBlocked(args []string) bool {
 	}
 }
 
-func flagWasSet(name string) bool {
+// flagWasSet reports whether the named flag was set on the command
+// line. It is a variable so tests can mark flags explicit without
+// visiting flag.CommandLine, which stays set for the whole test binary.
+var flagWasSet = func(name string) bool {
 	seen := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == name {
