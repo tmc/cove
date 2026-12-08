@@ -209,6 +209,9 @@ func runVMWithConfig(cfg RunConfig) error {
 	if cfg.Hardened && !cfg.Disposable && cfg.RollbackSnapshot == "" {
 		return fmt.Errorf("-hardened requires a disposable or rollback snapshot clone")
 	}
+	if (cfg.Disposable || cfg.RollbackSnapshot != "") && strings.TrimSpace(rc.DiskPath) != "" {
+		return fmt.Errorf("-disk is not compatible with disposable or rollback snapshot runs: they boot the clone's disk")
+	}
 
 	if cfg.EphemeralForkParent != "" {
 		if err := validateImageForkFromBeforeBundle(cfg.EphemeralForkParent); err != nil {

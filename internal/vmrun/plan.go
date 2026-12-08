@@ -177,7 +177,7 @@ func Plan(rc RunConfig, hc HostConfig) (DevicePlan, error) {
 		Volumes:     append([]VolumeMount(nil), rc.Volumes...),
 		Rosetta:     rc.EnableRosetta && rc.OS == GuestLinux,
 		Clipboard:   rc.EnableClipboard,
-		SerialDest:  normalizeSerial(rc.SerialOutput),
+		SerialDest:  NormalizeSerial(rc.SerialOutput),
 		HTTPListen:  rc.HTTPListenAddr,
 		StartupFwd:  append([]PortForward(nil), rc.StartupForwards...),
 		BootCmdFile: rc.BootCommandsFile,
@@ -240,10 +240,10 @@ func Plan(rc RunConfig, hc HostConfig) (DevicePlan, error) {
 	return plan, nil
 }
 
-// normalizeSerial maps the user-supplied -serial flag to one of three forms:
+// NormalizeSerial maps the user-supplied -serial flag to one of three forms:
 // "stdout", "none", or an absolute file path. Empty strings default to
 // "stdout" because that matches the historical CLI default.
-func normalizeSerial(s string) string {
+func NormalizeSerial(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "stdout":
 		return "stdout"

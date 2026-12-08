@@ -215,7 +215,7 @@ func TestPlanSerialNormalize(t *testing.T) {
 			t.Fatalf("input %q: %v", in, err)
 		}
 		if plan.SerialDest != want {
-			t.Errorf("normalizeSerial(%q) = %q, want %q", in, plan.SerialDest, want)
+			t.Errorf("NormalizeSerial(%q) = %q, want %q", in, plan.SerialDest, want)
 		}
 	}
 }

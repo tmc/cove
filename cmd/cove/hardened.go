@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/tmc/cove/internal/vmconfig"
+	"github.com/tmc/cove/internal/vmrun"
 )
 
 // Hardened runs boot a throwaway clone of a stopped VM for untrusted
@@ -23,6 +24,7 @@ var (
 // hardenedInput is the subset of run flags that a hardened run checks.
 type hardenedInput struct {
 	SandboxLevel     string
+	HostContainment  bool
 	Network          string
 	NetworkExplicit  bool
 	Volumes          int
@@ -38,6 +40,11 @@ type hardenedInput struct {
 	ProvisionUser    string
 	ForkFrom         string
 	FromDiskSnapshot string
+	Disk             string // -disk boots a host image instead of the clone
+	Serial           string // -serial value
+	SerialExplicit   bool
+	Rosetta          bool // explicit -rosetta
+	Pprof            string
 }
 
 // hardenedPlan is the run configuration a hardened run forces.
@@ -47,6 +54,7 @@ type hardenedPlan struct {
 	Disposable       bool
 	RollbackSnapshot string
 	SkipResume       bool
+	Serial           string
 }
 
 // planHardenedRun validates in against the hardened-run rules and
@@ -57,8 +65,19 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 	if err != nil {
 		return hardenedPlan{}, err
 	}
-	if level == SandboxLevelUnset {
-		// minimal keeps vsock, which carries cove exec and results.
+	// A hardened run promises cove exec, which needs vsock. Only
+	// minimal keeps vsock, so every other explicit level is a conflict,
+	// never silently overridden.
+	switch {
+	case in.HostContainment && level != SandboxLevelUnset && level != SandboxLevelHostContainment:
+		return hardenedPlan{}, fmt.Errorf("-host-containment conflicts with -sandbox-level %s", level)
+	case in.HostContainment || level == SandboxLevelHostContainment:
+		return hardenedPlan{}, errors.New("-hardened keeps vsock for cove exec; -host-containment removes it")
+	case level == SandboxLevelStrict:
+		return hardenedPlan{}, errors.New("-hardened keeps vsock for cove exec; -sandbox-level strict removes it")
+	case level == SandboxLevelUnset && strings.TrimSpace(in.SandboxLevel) != "":
+		return hardenedPlan{}, fmt.Errorf("-hardened does not allow -sandbox-level %s", strings.TrimSpace(in.SandboxLevel))
+	case level == SandboxLevelUnset:
 		level = SandboxLevelMinimal
 	}
 
@@ -82,6 +101,11 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 	reject(in.Clipboard, "-clipboard")
 	reject(strings.TrimSpace(in.ProvisionUser) != "", "-provision-user")
 	reject(strings.TrimSpace(in.ForkFrom) != "", "-fork-from")
+	reject(strings.TrimSpace(in.Disk) != "", "-disk")
+	serial := vmrun.NormalizeSerial(in.Serial)
+	reject(serial != "stdout" && serial != "none", "-serial <path>")
+	reject(in.Rosetta, "-rosetta")
+	reject(strings.TrimSpace(in.Pprof) != "", "-pprof")
 	if len(rejected) > 0 {
 		return hardenedPlan{}, fmt.Errorf("-hardened does not allow %s", strings.Join(rejected, ", "))
 	}
@@ -92,12 +116,18 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 			return hardenedPlan{}, err
 		}
 	}
+	// The serial console writes guest bytes to the host terminal in
+	// raw mode and reads host stdin. Keep it only if asked for.
+	if !in.SerialExplicit {
+		serial = "none"
+	}
 	return hardenedPlan{
 		SandboxLevel:     level,
 		Network:          "none",
 		Disposable:       snapshot == "",
 		RollbackSnapshot: snapshot,
 		SkipResume:       true,
+		Serial:           serial,
 	}, nil
 }
 
@@ -117,13 +147,9 @@ func applyHardenedRun() error {
 		}
 		return nil
 	}
-	if hostContainment {
-		// -host-containment overrides -sandbox-level in
-		// currentSandboxPolicy; keep the stricter level.
-		sandboxLevel = string(SandboxLevelHostContainment)
-	}
 	plan, err := planHardenedRun(hardenedInput{
 		SandboxLevel:     sandboxLevel,
+		HostContainment:  hostContainment,
 		Network:          networkMode,
 		NetworkExplicit:  flagWasSet("network") || flagWasSet("net"),
 		Volumes:          len(volumes),
@@ -139,6 +165,11 @@ func applyHardenedRun() error {
 		ProvisionUser:    provisionUser,
 		ForkFrom:         ephemeralForkParent,
 		FromDiskSnapshot: fromDiskSnapshot,
+		Disk:             diskPath,
+		Serial:           serialOutput,
+		SerialExplicit:   flagWasSet("serial"),
+		Rosetta:          enableRosetta && flagWasSet("rosetta"),
+		Pprof:            pprofRequestedAddr(),
 	})
 	if err != nil {
 		return err
@@ -148,7 +179,9 @@ func applyHardenedRun() error {
 	disposableMode = plan.Disposable
 	rollbackSnapshotName = plan.RollbackSnapshot
 	skipResume = plan.SkipResume
+	serialOutput = plan.Serial
 	enableClipboard = false
+	enableRosetta = false
 	return nil
 }
 

@@ -34,27 +34,77 @@ func TestPlanHardenedRun(t *testing.T) {
 		{
 			name: "defaults",
 			in:   hardenedInput{Network: "nat"},
-			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
 			name: "disk snapshot",
 			in:   hardenedInput{FromDiskSnapshot: "clean"},
-			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", RollbackSnapshot: "clean", SkipResume: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", RollbackSnapshot: "clean", SkipResume: true, Serial: "none"},
 		},
 		{
 			name: "explicit none",
 			in:   hardenedInput{Network: "none", NetworkExplicit: true},
-			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
-			name: "keeps stricter level",
-			in:   hardenedInput{SandboxLevel: "strict"},
-			want: hardenedPlan{SandboxLevel: SandboxLevelStrict, Network: "none", Disposable: true, SkipResume: true},
+			name:    "strict drops vsock",
+			in:      hardenedInput{SandboxLevel: "strict"},
+			wantErr: "-sandbox-level strict removes it",
+		},
+		{
+			name:    "host containment drops vsock",
+			in:      hardenedInput{HostContainment: true},
+			wantErr: "-host-containment removes it",
+		},
+		{
+			name:    "host containment level drops vsock",
+			in:      hardenedInput{SandboxLevel: "host-containment"},
+			wantErr: "-host-containment removes it",
+		},
+		{
+			name:    "strict conflicts with host containment",
+			in:      hardenedInput{SandboxLevel: "strict", HostContainment: true},
+			wantErr: "-host-containment conflicts with -sandbox-level strict",
+		},
+		{
+			name:    "explicit off",
+			in:      hardenedInput{SandboxLevel: "off"},
+			wantErr: "-hardened does not allow -sandbox-level off",
+		},
+		{
+			name: "explicit serial stdout",
+			in:   hardenedInput{Serial: "stdout", SerialExplicit: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "stdout"},
+		},
+		{
+			name: "default serial stdout",
+			in:   hardenedInput{Serial: "stdout"},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
+		},
+		{
+			name: "serial off",
+			in:   hardenedInput{Serial: "off", SerialExplicit: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
+		},
+		{
+			name:    "serial path",
+			in:      hardenedInput{Serial: "/tmp/serial.log", SerialExplicit: true},
+			wantErr: "-hardened does not allow -serial <path>",
+		},
+		{
+			name:    "host disk",
+			in:      hardenedInput{Disk: "/Users/x/other.img"},
+			wantErr: "-hardened does not allow -disk",
+		},
+		{
+			name:    "rosetta and pprof",
+			in:      hardenedInput{Rosetta: true, Pprof: "6060"},
+			wantErr: "-hardened does not allow -rosetta, -pprof",
 		},
 		{
 			name: "idempotent",
 			in:   hardenedInput{SandboxLevel: "minimal", Network: "none", NetworkExplicit: true},
-			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true},
+			want: hardenedPlan{SandboxLevel: SandboxLevelMinimal, Network: "none", Disposable: true, SkipResume: true, Serial: "none"},
 		},
 		{
 			name:    "explicit nat",
@@ -151,7 +201,7 @@ func TestApplyHardenedRun(t *testing.T) {
 	}{
 		{name: "hardened disposable", hardened: true, wantLevel: "minimal", wantNetwork: "none", wantDisposable: true},
 		{name: "hardened snapshot", hardened: true, snapshot: "clean", wantLevel: "minimal", wantNetwork: "none", wantRollback: "clean"},
-		{name: "hardened host containment", hardened: true, hostContainment: true, wantLevel: "host-containment", wantNetwork: "none", wantDisposable: true},
+		{name: "hardened host containment", hardened: true, hostContainment: true, wantErr: "-host-containment removes it"},
 		{name: "snapshot only", snapshot: "clean", wantNetwork: "nat", wantRollback: "clean"},
 		{name: "snapshot with disposable", snapshot: "clean", disposable: true, wantErr: "drop -disposable"},
 		{name: "off", wantNetwork: "nat"},
@@ -417,5 +467,18 @@ func TestRunVMWithConfigHardenedRequiresClone(t *testing.T) {
 	cfg.EphemeralForkParent = ""
 	if err := runVMWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "requires a disposable") {
 		t.Fatalf("runVMWithConfig() error = %v, want clone requirement", err)
+	}
+}
+
+func TestRunVMWithConfigCloneRejectsDisk(t *testing.T) {
+	isolateHardenedTestHome(t)
+	for _, rollback := range []string{"", "clean"} {
+		cfg := currentRunConfig()
+		cfg.Disposable = rollback == ""
+		cfg.RollbackSnapshot = rollback
+		cfg.VMRun.DiskPath = "/Users/x/other.img"
+		if err := runVMWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "-disk is not compatible") {
+			t.Errorf("rollback %q: runVMWithConfig() error = %v, want -disk rejection", rollback, err)
+		}
 	}
 }

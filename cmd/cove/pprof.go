@@ -12,11 +12,17 @@ import (
 
 var pprofStarted atomic.Bool
 
-func maybeStartPprofServer() {
-	addr := strings.TrimSpace(pprofAddr)
-	if addr == "" {
-		addr = strings.TrimSpace(os.Getenv("VZMAC_PPROF"))
+// pprofRequestedAddr returns the pprof listen address from -pprof or
+// VZMAC_PPROF, or "" if neither is set.
+func pprofRequestedAddr() string {
+	if addr := strings.TrimSpace(pprofAddr); addr != "" {
+		return addr
 	}
+	return strings.TrimSpace(os.Getenv("VZMAC_PPROF"))
+}
+
+func maybeStartPprofServer() {
+	addr := pprofRequestedAddr()
 	if addr == "" || pprofStarted.Load() {
 		return
 	}

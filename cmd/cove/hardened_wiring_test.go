@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -28,8 +29,9 @@ func resetHardenedGlobals(t *testing.T) {
 		&proxySandboxLevel, &proxyURL, &volumes, &shareDir, &usbDevices,
 		&blockDevices, &startupPortForwards, &runHTTPAddr, &vncAddress,
 		&vncBonjourService, &gdbAddress, &provisionUser, &ephemeralForkParent,
-		&flagWasSet,
+		&flagWasSet, &diskPath, &serialOutput, &pprofAddr,
 	)
+	t.Setenv("VZMAC_PPROF", "")
 	hardenedRun = false
 	fromDiskSnapshot = ""
 	sandboxLevel = ""
@@ -54,6 +56,9 @@ func resetHardenedGlobals(t *testing.T) {
 	gdbAddress = ""
 	provisionUser = ""
 	ephemeralForkParent = ""
+	diskPath = ""
+	serialOutput = "stdout"
+	pprofAddr = ""
 	setExplicitFlags(t)
 }
 
@@ -123,6 +128,15 @@ func TestApplyHardenedRunRejectsFlags(t *testing.T) {
 		{"provision-user", nil, func() { provisionUser = "me" }, "-provision-user"},
 		{"fork-from", nil, func() { ephemeralForkParent = "base" }, "-fork-from"},
 		{"snapshot name", nil, func() { fromDiskSnapshot = "../x" }, "snapshot name"},
+		{"sandbox-level off", nil, func() { sandboxLevel = "off" }, "-sandbox-level off"},
+		{"sandbox-level strict", nil, func() { sandboxLevel = "strict" }, "-sandbox-level strict removes it"},
+		{"host-containment", nil, func() { hostContainment = true }, "-host-containment removes it"},
+		{"strict and host-containment", nil, func() { sandboxLevel = "strict"; hostContainment = true }, "conflicts"},
+		{"disk", nil, func() { diskPath = "/Users/x/other.img" }, "-disk"},
+		{"serial path", []string{"serial"}, func() { serialOutput = "/tmp/serial.log" }, "-serial <path>"},
+		{"rosetta", []string{"rosetta"}, func() { enableRosetta = true }, "-rosetta"},
+		{"pprof", nil, func() { pprofAddr = "6060" }, "-pprof"},
+		{"pprof env", nil, func() { os.Setenv("VZMAC_PPROF", "6060") }, "-pprof"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,7 +162,8 @@ func TestApplyHardenedRunImplicitDefaults(t *testing.T) {
 	if err := applyHardenedRun(); err != nil {
 		t.Fatalf("applyHardenedRun() error = %v", err)
 	}
-	if networkMode != "none" || enableClipboard {
-		t.Fatalf("network=%q clipboard=%v, want none false", networkMode, enableClipboard)
+	if networkMode != "none" || enableClipboard || enableRosetta || serialOutput != "none" {
+		t.Fatalf("network=%q clipboard=%v rosetta=%v serial=%q, want none false false none",
+			networkMode, enableClipboard, enableRosetta, serialOutput)
 	}
 }
