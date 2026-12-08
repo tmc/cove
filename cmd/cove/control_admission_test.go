@@ -343,3 +343,18 @@ func TestSnapshotCommandValidatesName(t *testing.T) {
 		}
 	}
 }
+
+// TestSharedFolderMutatorsOutsideDispatch covers the callers that
+// apply shared folders without going through a dispatch door.
+func TestSharedFolderMutatorsOutsideDispatch(t *testing.T) {
+	hc := vmrun.HostConfig{VMDir: "/nonexistent", SandboxLevel: "minimal", Hardened: true}
+	s := &ControlServer{}
+	s.SetRunContext(vmrun.RunConfig{}, hc)
+	if _, err := s.applySharedFoldersToRunningVM(nil); err == nil || !strings.Contains(err.Error(), "not permitted") {
+		t.Errorf("ControlServer.applySharedFoldersToRunningVM() error = %v, want policy refusal", err)
+	}
+	tb := &VMToolbar{hc: hc}
+	if _, err := tb.applySharedFoldersToVM(nil); err == nil || !strings.Contains(err.Error(), "not permitted") {
+		t.Errorf("VMToolbar.applySharedFoldersToVM() error = %v, want policy refusal", err)
+	}
+}

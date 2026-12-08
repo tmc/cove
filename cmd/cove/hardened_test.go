@@ -538,3 +538,22 @@ func TestRunVMWithConfigRefusesMarkedVM(t *testing.T) {
 		}
 	}
 }
+
+// TestBootRefusesMarkedVM checks the marker at the boot functions,
+// which install, up and utm call without runVMWithConfig. Both return
+// before touching the VM.
+func TestBootRefusesMarkedVM(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, hardenedMarkerFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hc := vmrun.HostConfig{VMDir: dir, VMName: "leftover"}
+	for name, boot := range map[string]func(vmrun.RunConfig, vmrun.HostConfig, *RunBundle, runMetricRecorder) error{
+		"macOS": runMacOSVMWithConfig,
+		"Linux": runLinuxVMWithConfig,
+	} {
+		if err := boot(vmrun.RunConfig{}, hc, nil, nil); err == nil || !strings.Contains(err.Error(), "untrusted workload") {
+			t.Errorf("%s boot error = %v, want marker refusal", name, err)
+		}
+	}
+}
