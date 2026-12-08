@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tmc/cove/internal/termfilter"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
@@ -473,10 +474,11 @@ func shellQuoteArgs(args []string) string {
 // First non-empty trimmed line of stdout, then stderr, then "exit status N"
 // when the check failed.
 func pickReadyDetail(stdout, stderr string, exitCode int) string {
-	if line := firstLine(stdout); line != "" {
+	// The detail is guest output; strip controls before printing it.
+	if line := termfilter.Text(firstLine(stdout)); line != "" {
 		return line
 	}
-	if line := firstLine(stderr); line != "" {
+	if line := termfilter.Text(firstLine(stderr)); line != "" {
 		return line
 	}
 	if exitCode != 0 {

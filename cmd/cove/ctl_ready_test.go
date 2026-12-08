@@ -176,6 +176,7 @@ func TestPickReadyDetail(t *testing.T) {
 		{"exit-status-when-no-output", "", "", 2, "exit status 2"},
 		{"empty-on-success", "", "", 0, ""},
 		{"skips-leading-blank-lines", "\n\nhello\nworld\n", "", 0, "hello"},
+		{"strips-controls", "go\x1b]52;c;eA==\x07 1.22\n", "", 0, "go 1.22"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
