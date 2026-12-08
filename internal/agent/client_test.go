@@ -308,7 +308,7 @@ func waitForRelease(started chan<- string, release <-chan struct{}, args []strin
 	return arg + "\n"
 }
 
-func newTestAgentClient(t *testing.T, handler agentpbconnect.AgentHandler) *AgentClient {
+func newTestAgentClient(t testing.TB, handler agentpbconnect.AgentHandler) *AgentClient {
 	t.Helper()
 	addr := startAgentHTTP2Server(t, func(mux *http.ServeMux) {
 		path, h := agentpbconnect.NewAgentHandler(handler)
@@ -340,7 +340,7 @@ func newTestUserAgentClient(t *testing.T, handler agentpbconnect.UserAgentHandle
 	return client
 }
 
-func startAgentHTTP2Server(t *testing.T, register func(*http.ServeMux)) string {
+func startAgentHTTP2Server(t testing.TB, register func(*http.ServeMux)) string {
 	t.Helper()
 
 	mux := http.NewServeMux()
