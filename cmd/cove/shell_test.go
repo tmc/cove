@@ -341,6 +341,8 @@ type fakeShellServer struct {
 	closed   chan struct{}
 	stdin    bool
 	warning  string
+	// sandboxed is reported in the attach handshake.
+	sandboxed bool
 }
 
 func newFakeShellServer(sockPath string) (*fakeShellServer, error) {
@@ -418,8 +420,9 @@ func (s *fakeShellServer) handle(conn net.Conn) {
 	_, _ = conn.Write([]byte(mustResponse(nil, map[string]any{
 		"attached": true,
 		"exec_id":  execID,
-		"stdin":    s.stdin,
-		"warning":  s.warning,
+		"stdin":     s.stdin,
+		"warning":   s.warning,
+		"sandboxed": s.sandboxed,
 	}) + "\n"))
 
 	// 2. one stdout frame echoing args[1:]

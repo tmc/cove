@@ -23,6 +23,7 @@ import (
 	"golang.org/x/term"
 
 	agentstate "github.com/tmc/cove/internal/agent"
+	"github.com/tmc/cove/internal/termfilter"
 )
 
 // linuxShellCommand is the guest-side command launched when `-shell` is set.
@@ -109,6 +110,11 @@ func runLinuxShellSession(ctx context.Context, cs *ControlServer) error {
 
 	// Pump the agent stream into stdout. The kernel folded child stderr into
 	// the same pty (see 9c5f58d), so STDOUT is the only stream we receive.
+	// A sandboxed run filters it; see guestOutput.
+	var stdout io.Writer = os.Stdout
+	if p := cs.controlPolicy(); p.hardened || p.sandbox.Active() {
+		stdout = termfilter.NewWriter(os.Stdout)
+	}
 	for {
 		out, recvErr := stream.Recv()
 		if recvErr != nil {
@@ -118,7 +124,7 @@ func runLinuxShellSession(ctx context.Context, cs *ControlServer) error {
 			return fmt.Errorf("recv: %w", recvErr)
 		}
 		if len(out.Data) > 0 {
-			if _, wErr := os.Stdout.Write(out.Data); wErr != nil {
+			if _, wErr := stdout.Write(out.Data); wErr != nil {
 				return fmt.Errorf("write stdout: %w", wErr)
 			}
 		}

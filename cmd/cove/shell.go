@@ -29,6 +29,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/tmc/cove/internal/metrics"
+	"github.com/tmc/cove/internal/termfilter"
 	"github.com/tmc/cove/internal/vmconfig"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
@@ -43,6 +44,8 @@ type shellSessionOptions struct {
 	Interactive bool
 	User        string
 	WorkingDir  string
+	Output      guestOutput
+	Hardened    bool // the VM directory carries the hardened marker
 }
 
 // shellCommand is the entry point for the `cove shell` subcommand.
@@ -61,10 +64,16 @@ func shellCommand(args []string) error {
 	var envFlag, secretEnvFlagVar secretEnvFlag
 	fs.Var(&envFlag, "env", "guest env NAME=value (repeatable; not redacted)")
 	fs.Var(&secretEnvFlagVar, "secret-env", "guest env NAME=value|env://VAR|file:///path (repeatable; redacted in run logs)")
+	var outFlags guestOutputFlags
+	outFlags.register(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return err
+	}
+	output, err := outFlags.mode()
+	if err != nil {
 		return err
 	}
 	tail := fs.Args()
@@ -120,7 +129,7 @@ func shellCommand(args []string) error {
 		return err
 	}
 
-	exitCode, err := runShellSession(context.Background(), sock, token, vmArg, cmd, env, masker, shellSessionOptions{TTY: true, Interactive: true}, os.Stdin, os.Stdout, os.Stderr)
+	exitCode, err := runShellSession(context.Background(), sock, token, vmArg, cmd, env, masker, shellSessionOptions{TTY: true, Interactive: true, Output: output, Hardened: vmMarkedHardened(vmArg)}, os.Stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -203,13 +212,28 @@ func runShellSession(ctx context.Context, sock, token, vmName string, argv []str
 		ExecID   string `json:"exec_id"`
 		Stdin    bool   `json:"stdin"`
 		Warning  string `json:"warning"`
+		// Sandboxed reports that the VM runs under a sandbox
+		// policy, so its output is filtered by default.
+		Sandboxed bool `json:"sandboxed"`
 	}
 	if err := json.Unmarshal([]byte(startResp.GetData()), &attached); err != nil || !attached.Attached || attached.ExecID == "" {
-		return 0, fmt.Errorf("unexpected attach handshake: %s", startResp.GetData())
+		return 0, fmt.Errorf("unexpected attach handshake: %s", termfilter.Text(startResp.GetData()))
 	}
 	execID := attached.ExecID
 	if attached.Warning != "" {
-		fmt.Fprintf(stderr, "cove shell: %s\n", attached.Warning)
+		fmt.Fprintf(stderr, "cove shell: %s\n", termfilter.Text(attached.Warning))
+	}
+	sandboxed := attached.Sandboxed || opts.Hardened
+	var out, errOut io.Writer = stdout, stderr
+	if opts.Output.filter(sandboxed) {
+		out, errOut = termfilter.NewWriter(stdout), termfilter.NewWriter(stderr)
+		if term.IsTerminal(int(stdout.Fd())) {
+			// Do not let the guest leave attributes such as
+			// concealed text set on the host terminal.
+			defer io.WriteString(stdout, "\x1b[0m")
+		}
+	} else if sandboxed {
+		fmt.Fprintln(stderr, "cove: -raw: passing output of a sandboxed VM to the terminal unfiltered")
 	}
 
 	// Optionally enter raw mode + install signal forwarders if stdin is a
@@ -253,7 +277,7 @@ func runShellSession(ctx context.Context, sock, token, vmName string, argv []str
 		}
 	}()
 
-	exitCode, err := pumpShellFrames(reader, stdout, stderr, masker)
+	exitCode, err := pumpShellFrames(reader, out, errOut, masker)
 	if err != nil {
 		return exitCode, err
 	}
@@ -358,7 +382,7 @@ func pumpShellFrames(r *bufio.Reader, stdout, stderr io.Writer, masker *metrics.
 			return 0, fmt.Errorf("decode frame: %w", err)
 		}
 		if resp.GetError() != "" {
-			return 0, fmt.Errorf("guest agent: %s", resp.GetError())
+			return 0, fmt.Errorf("guest agent: %s", termfilter.Text(resp.GetError()))
 		}
 		var frame struct {
 			Stream   string `json:"stream"`
@@ -559,6 +583,7 @@ func sendShellSidecar(sock string, payload map[string]any) error {
 // VM-named diagnostics for the user. The server-side strings are stable
 // (see agent_control_attach.go).
 func mapAttachError(vmName, raw string) error {
+	raw = termfilter.Text(raw)
 	low := strings.ToLower(raw)
 	switch {
 	case raw == "unauthorized":
@@ -585,6 +610,17 @@ Examples:
   cove shell my-vm -- ls /tmp            # one-shot command, prints output
   cove -vm windows-qemu shell -- whoami
   cove shell my-vm -- /bin/sh -c 'echo'
+
+Options:
+  -raw        pass guest output to the terminal unfiltered
+  -sanitize   filter guest output even if the VM is not sandboxed
+
+Output of a VM run under -hardened or a -sandbox-level is filtered by
+default. Text, BEL, BS, TAB, CR, LF, SGR colour, cursor movement, erase,
+insert and delete, and scroll regions pass; OSC strings (clipboard,
+title, hyperlinks, iTerm2), DCS, APC, PM and SOS strings, terminal
+queries and mode changes, including the alternate screen, are removed.
+Full-screen programs work but draw on the main screen.
 
 The VM must be running with vz-agent reachable on its control socket.
 If the guest agent predates ExecAttach, cove falls back to the v0.2

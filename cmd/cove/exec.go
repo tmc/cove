@@ -22,6 +22,7 @@ type execOptions struct {
 	user        string
 	vm          string
 	daemon      bool
+	output      guestOutputFlags
 }
 
 func execCommand(args []string) error {
@@ -30,6 +31,10 @@ func execCommand(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return err
+	}
+	output, err := opts.output.mode()
+	if err != nil {
 		return err
 	}
 	if dir, err := requireExistingVMForControl(vm); err == nil && windowsQEMUCTLVM(dir) {
@@ -73,6 +78,8 @@ func execCommand(args []string) error {
 		Interactive: opts.interactive,
 		User:        opts.user,
 		WorkingDir:  opts.workDir,
+		Output:      output,
+		Hardened:    vmMarkedHardened(vm),
 	}, stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
@@ -109,6 +116,7 @@ func parseExecArgsWithDefault(args []string, defaultVM string) (execOptions, str
 	fs.StringVar(&opts.user, "user", "", "user to run as in the guest")
 	fs.StringVar(&opts.vm, "vm", "", "VM name")
 	fs.BoolVar(&opts.daemon, "daemon", false, "run through the daemon agent")
+	opts.output.register(fs)
 
 	if err := fs.Parse(args); err != nil {
 		return execOptions{}, "", nil, err
@@ -204,6 +212,14 @@ Options:
   -u, --user USER          run as guest user
       --vm VM              VM name
       --daemon             run through the daemon agent (QEMU Windows)
+      --raw                pass guest output to the terminal unfiltered
+      --sanitize           filter guest output even if the VM is not sandboxed
+
+Output of a VM run under -hardened or a -sandbox-level is filtered by
+default: escape sequences other than SGR colour, cursor movement and
+erase are removed, so the guest cannot set the host clipboard (OSC 52),
+change the title, plant hyperlinks, or make the terminal answer
+queries. Filtering corrupts binary output; use --raw to pipe it.
 
 Examples:
   cove exec ubuntu uname -a

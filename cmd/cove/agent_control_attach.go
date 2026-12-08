@@ -151,13 +151,16 @@ func (s *ControlServer) serveAgentExecAttach(conn net.Conn, raw []byte, a attach
 		return
 	}
 
-	// Tell the client the exec is live and which exec_id to use for the
-	// resize/signal sidecar commands.
+	// Tell the client the exec is live, which exec_id to use for the
+	// resize/signal sidecar commands, and whether the run's sandbox
+	// policy asks it to filter guest output.
+	policy := s.controlPolicy()
 	startPayload, _ := json.Marshal(map[string]any{
-		"attached": true,
-		"exec_id":  req.ExecID,
-		"stdin":    stdinOK,
-		"warning":  warningText,
+		"attached":  true,
+		"exec_id":   req.ExecID,
+		"stdin":     stdinOK,
+		"warning":   warningText,
+		"sandboxed": policy.hardened || policy.sandbox.Active(),
 	})
 	if err := writeResponse(conn, &controlpb.ControlResponse{Success: true, Data: string(startPayload)}); err != nil {
 		return
