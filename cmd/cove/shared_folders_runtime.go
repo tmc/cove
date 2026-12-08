@@ -19,8 +19,9 @@ import (
 )
 
 type sharedFolderRuntimeApplier struct {
-	vm    vz.VZVirtualMachine
-	queue dispatch.Queue
+	vm     vz.VZVirtualMachine
+	queue  dispatch.Queue
+	policy SandboxPolicy
 }
 
 type sharedFoldersRuntimeStatus = controlclient.SharedFoldersRuntimeStatus
@@ -29,8 +30,11 @@ func sharedFoldersDeviceMissingMessage() string {
 	return "shared folders device not found (restart VM with the current cove runtime, using cove run -no-resume if needed, to pick up the shared-folders VirtioFS device)"
 }
 
-func newSharedFolderRuntimeApplier(vm vz.VZVirtualMachine, queue dispatch.Queue) sharedFolderRuntimeApplier {
-	return sharedFolderRuntimeApplier{vm: vm, queue: queue}
+// newSharedFolderRuntimeApplier returns an applier for a running VM.
+// It refuses to change shares when policy does not allow shared
+// folders, whichever caller (socket, GUI toolbar, auto-mount) asks.
+func newSharedFolderRuntimeApplier(vm vz.VZVirtualMachine, queue dispatch.Queue, policy SandboxPolicy) sharedFolderRuntimeApplier {
+	return sharedFolderRuntimeApplier{vm: vm, queue: queue, policy: policy}
 }
 
 func (s *ControlServer) handleSharedFoldersRuntimeStatus() *controlpb.ControlResponse {
@@ -45,7 +49,7 @@ func (s *ControlServer) handleSharedFoldersRuntimeStatus() *controlpb.ControlRes
 
 func (s *ControlServer) sharedFoldersRuntimeStatus() sharedFoldersRuntimeStatus {
 	s.mu.Lock()
-	applier := newSharedFolderRuntimeApplier(s.vm, s.vmQueue)
+	applier := newSharedFolderRuntimeApplier(s.vm, s.vmQueue, s.controlPolicy().sandbox)
 	targetDir := s.effectiveVMDir()
 	s.mu.Unlock()
 	status := applier.Status()
@@ -127,7 +131,7 @@ func (s *ControlServer) applySharedFoldersToRunningVMWithAbsent(folders []Shared
 
 func (s *ControlServer) applySharedFoldersToRunningVMWithChanges(folders []SharedFolderEntry) (int, []SharedFolderEntry, bool, error) {
 	s.mu.Lock()
-	applier := newSharedFolderRuntimeApplier(s.vm, s.vmQueue)
+	applier := newSharedFolderRuntimeApplier(s.vm, s.vmQueue, s.controlPolicy().sandbox)
 	s.mu.Unlock()
 	return applier.ApplyWithChanges(folders)
 }
@@ -143,6 +147,9 @@ func (a sharedFolderRuntimeApplier) ApplyWithAbsent(folders []SharedFolderEntry)
 }
 
 func (a sharedFolderRuntimeApplier) ApplyWithChanges(folders []SharedFolderEntry) (int, []SharedFolderEntry, bool, error) {
+	if !a.policy.AllowsSharedFolders() {
+		return 0, nil, false, fmt.Errorf("shared folders not permitted under -sandbox-level %s", a.policy.Level)
+	}
 	if a.vm.ID == 0 {
 		return 0, nil, false, fmt.Errorf("vm not initialized")
 	}

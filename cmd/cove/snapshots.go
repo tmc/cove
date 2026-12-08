@@ -354,6 +354,12 @@ func (m *DiskSnapshotManager) cloneFileWithFallback(src, dst string) error {
 // =============================================================================
 
 func (s *ControlServer) handleSnapshotCommand(cmd *controlpb.SnapshotCommand) *controlpb.ControlResponse {
+	// The name becomes a path under the VM's snapshots directory.
+	if cmd.Name != "" {
+		if err := validateSnapshotName(cmd.Name); err != nil {
+			return &controlpb.ControlResponse{Error: err.Error()}
+		}
+	}
 	if s.vm.ID == 0 || s.vmQueue.Handle() == 0 {
 		return &controlpb.ControlResponse{Error: "VM not configured"}
 	}
