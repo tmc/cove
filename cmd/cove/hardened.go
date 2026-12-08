@@ -186,8 +186,32 @@ func applyHardenedRun() error {
 }
 
 // hardenedScrubFiles are removed from a hardened clone before boot.
-// cloneOptionalFiles copies them from the source VM.
-var hardenedScrubFiles = []string{loginScreenCredentialsFile, "shared_folders.json"}
+// cloneOptionalFiles copies them from the source VM. Removing
+// control.token makes the clone's control server generate its own,
+// so the source VM's token does not drive the hardened guest.
+var hardenedScrubFiles = []string{loginScreenCredentialsFile, "shared_folders.json", controlTokenFileName}
+
+// hardenedMarkerFile marks a VM directory that booted an untrusted
+// workload. Such a directory may only run again with -hardened.
+// cloneOptionalFiles copies it, so clones of it stay marked.
+const hardenedMarkerFile = "hardened.marker"
+
+// checkHardenedMarker refuses to run a marked VM directory without
+// -hardened.
+func checkHardenedMarker(dir string, hardened bool) error {
+	if hardened || dir == "" {
+		return nil
+	}
+	_, err := os.Stat(filepath.Join(dir, hardenedMarkerFile))
+	switch {
+	case err == nil:
+		return fmt.Errorf("%s ran an untrusted workload under -hardened; run it only with -hardened, or delete the VM", dir)
+	case os.IsNotExist(err):
+		return nil
+	default:
+		return fmt.Errorf("check %s: %w", hardenedMarkerFile, err)
+	}
+}
 
 // prepareHardenedClone removes host-credential and host-share state
 // from a hardened run's clone and reports what it found on the source.
@@ -207,6 +231,10 @@ func prepareHardenedClone(w io.Writer, sourceDir, cloneDir string) error {
 		if err := os.Remove(filepath.Join(cloneDir, name)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("hardened clone: remove %s: %w", name, err)
 		}
+	}
+	marker := "cove: this VM ran an untrusted workload under -hardened\n"
+	if err := os.WriteFile(filepath.Join(cloneDir, hardenedMarkerFile), []byte(marker), 0o644); err != nil {
+		return fmt.Errorf("hardened clone: write marker: %w", err)
 	}
 	cfg, err := vmconfig.Load(cloneDir)
 	if err != nil {

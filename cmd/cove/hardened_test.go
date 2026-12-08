@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -278,6 +279,7 @@ func writeHardenedFixture(t *testing.T, dir string) {
 		"hw.model":            "hw",
 		"autologin.json":      `{"Username":"u","Password":"p"}`,
 		"shared_folders.json": `[{"path":"/Users/x/src","readOnly":true}]`,
+		"control.token":       "source-token\n",
 		// An empty suspend file is what hasSuspendStateForVM deletes.
 		"suspend.vmstate": "",
 	}
@@ -308,10 +310,13 @@ func TestPrepareHardenedClone(t *testing.T) {
 	if after := snapshotTree(t, source); !reflect.DeepEqual(before, after) {
 		t.Fatalf("source changed:\nbefore %v\nafter  %v", before, after)
 	}
-	for _, name := range []string{"autologin.json", "shared_folders.json"} {
+	for _, name := range []string{"autologin.json", "shared_folders.json", "control.token"} {
 		if _, err := os.Stat(filepath.Join(clone, name)); !os.IsNotExist(err) {
 			t.Errorf("clone still has %s (stat err %v)", name, err)
 		}
+	}
+	if err := checkHardenedMarker(clone, false); err == nil {
+		t.Error("hardened clone is not marked")
 	}
 	cfg, err := vmconfig.Load(clone)
 	if err != nil {
@@ -479,6 +484,57 @@ func TestRunVMWithConfigCloneRejectsDisk(t *testing.T) {
 		cfg.VMRun.DiskPath = "/Users/x/other.img"
 		if err := runVMWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "-disk is not compatible") {
 			t.Errorf("rollback %q: runVMWithConfig() error = %v, want -disk rejection", rollback, err)
+		}
+	}
+}
+
+func TestCheckHardenedMarker(t *testing.T) {
+	plain, marked := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(marked, hardenedMarkerFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		dir      string
+		hardened bool
+		wantErr  bool
+	}{
+		{plain, false, false},
+		{plain, true, false},
+		{marked, true, false},
+		{marked, false, true},
+	}
+	for _, tt := range tests {
+		err := checkHardenedMarker(tt.dir, tt.hardened)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("checkHardenedMarker(%s, %v) = %v, want error %v", tt.dir, tt.hardened, err, tt.wantErr)
+		}
+	}
+	if !slices.Contains(cloneOptionalFiles("macOS"), hardenedMarkerFile) || !slices.Contains(cloneOptionalFiles("Linux"), hardenedMarkerFile) {
+		t.Error("cloneOptionalFiles drops the hardened marker, so a clone of a marked VM would run unhardened")
+	}
+}
+
+func TestRunVMWithConfigRefusesMarkedVM(t *testing.T) {
+	home := isolateHardenedTestHome(t)
+	dir := filepath.Join(home, "leftover")
+	writeHardenedFixture(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, hardenedMarkerFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks, _ := stubAcquireRunLockHook(t)
+	hooks.RunMacOSVM = func(vmrun.RunConfig, vmrun.HostConfig, *RunBundle, runMetricRecorder) error {
+		t.Fatal("marked VM booted without -hardened")
+		return nil
+	}
+	for _, disposable := range []bool{false, true} {
+		cfg := currentRunConfig()
+		cfg.VM = vmSelection{Name: "leftover", Directory: dir}
+		cfg.Hooks = hooks
+		cfg.Hardened = false
+		cfg.Disposable = disposable
+		cfg.RollbackSnapshot = ""
+		if err := runVMWithConfig(cfg); err == nil || !strings.Contains(err.Error(), "untrusted workload") {
+			t.Errorf("disposable %v: runVMWithConfig() error = %v, want marker refusal", disposable, err)
 		}
 	}
 }

@@ -199,6 +199,9 @@ func runVMWithConfig(cfg RunConfig) error {
 	}
 	originalVMName := cfg.VM.Name
 	originalVMDir := cfg.VM.Directory
+	if err := checkHardenedMarker(originalVMDir, cfg.Hardened); err != nil {
+		return err
+	}
 
 	if cfg.Disposable && cfg.RollbackSnapshot != "" {
 		return fmt.Errorf("rollback snapshot runs already create a disposable clone")

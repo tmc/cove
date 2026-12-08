@@ -408,6 +408,9 @@ func loadOrCreateGenericMachineIdentifier() vz.VZGenericMachineIdentifier {
 // runLinuxVM runs a Linux VM with the configured settings.
 func runLinuxVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBundle, metrics runMetricRecorder) error {
 	fmt.Println("=== Linux VM Runner ===")
+	if err := checkHardenedMarker(hc.VMDir, hc.Hardened); err != nil {
+		return err
+	}
 
 	// Validate settings
 	if err := validateVMSettings(); err != nil {

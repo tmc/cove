@@ -418,6 +418,9 @@ func runMacOSVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBu
 		fmt.Println("=== macOS VM Runner ===")
 	}
 	target := vmSelectionFromHostConfig(hc)
+	if err := checkHardenedMarker(target.Directory, hc.Hardened); err != nil {
+		return err
+	}
 	cfg, err := vmconfig.Load(target.Directory)
 	if err != nil {
 		return err
