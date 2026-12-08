@@ -139,3 +139,25 @@ func loginScreenWatchdogWanted(rc vmrun.RunConfig, vmDir string, saveRestore boo
 	}
 	return true
 }
+
+// bootLoginCredentialsForRun returns the cached credentials the login
+// watchdog may type for this run, or the zero value.
+func bootLoginCredentialsForRun(rc vmrun.RunConfig, hc vmrun.HostConfig, diskExists bool, vmDir, diskPath string) loginScreenCredentials {
+	if !bootLoginCredentialsEnabled(rc, hc, diskExists) {
+		return loginScreenCredentials{}
+	}
+	creds, err := loadBootLoginScreenCredentials(vmDir, diskPath)
+	if err != nil {
+		if hc.Verbose {
+			fmt.Printf("[login-watchdog] cached credentials unavailable: %v\n", err)
+		}
+		return loginScreenCredentials{}
+	}
+	if !creds.Valid() {
+		return loginScreenCredentials{}
+	}
+	if hc.Verbose {
+		fmt.Printf("[login-watchdog] cached credentials loaded for %s\n", creds.Username)
+	}
+	return creds
+}
