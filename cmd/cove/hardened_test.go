@@ -547,6 +547,10 @@ func TestBootRefusesMarkedVM(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, hardenedMarkerFile), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// If a marker check goes missing, invalid settings make the boot
+	// function fail fast instead of fetching install media.
+	saveGlobals(t, &cpuCount, &memoryGB)
+	cpuCount, memoryGB = 0, 0
 	hc := vmrun.HostConfig{VMDir: dir, VMName: "leftover"}
 	for name, boot := range map[string]func(vmrun.RunConfig, vmrun.HostConfig, *RunBundle, runMetricRecorder) error{
 		"macOS": runMacOSVMWithConfig,
