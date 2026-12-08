@@ -273,15 +273,16 @@ func prepareHardenedClone(w io.Writer, sourceDir, cloneDir string) error {
 	return nil
 }
 
-// hardenedSourceStopped reports an error if the source VM is running.
-// A linked clone of a running VM's disk is not crash-consistent.
-func hardenedSourceStopped(sourceDir string, hooks RunHooks) error {
+// lockHardenedSource takes the source VM's run lock, failing if the
+// source is running. The caller holds it until the clone is made: a
+// linked clone of a running VM's disk is not crash-consistent.
+func lockHardenedSource(sourceDir string, hooks RunHooks) (*RunLock, error) {
 	lock, err := acquireRuntimeRunLock(sourceDir, hooks)
 	if err != nil {
 		if errors.Is(err, ErrRunLockHeld) {
-			return fmt.Errorf("-hardened: source VM in %s is running; stop it first (cove ctl -vm <name> stop)", sourceDir)
+			return nil, fmt.Errorf("-hardened: source VM in %s is running; stop it first (cove ctl -vm <name> stop)", sourceDir)
 		}
-		return fmt.Errorf("-hardened: probe source run.lock: %w", err)
+		return nil, fmt.Errorf("-hardened: probe source run.lock: %w", err)
 	}
-	return lock.Release()
+	return lock, nil
 }

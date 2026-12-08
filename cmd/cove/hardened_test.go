@@ -453,6 +453,96 @@ func TestRunVMWithConfigHardened(t *testing.T) {
 	}
 }
 
+// TestRunVMWithConfigHardenedHoldsSourceLock checks that the source's
+// run lock is held from the running check until the clone is made, so
+// the source cannot start in between, and is released before boot.
+func TestRunVMWithConfigHardenedHoldsSourceLock(t *testing.T) {
+	home := isolateHardenedTestHome(t)
+	source := filepath.Join(home, "source")
+	clonePath := filepath.Join(home, "clone")
+	writeHardenedFixture(t, source)
+
+	oldVMName, oldVMDir := vmName, vmDir
+	t.Cleanup(func() { vmName, vmDir = oldVMName, oldVMDir })
+	vmName, vmDir = "source", source
+
+	tests := []struct {
+		name      string
+		cloneErr  error
+		corrupt   bool
+		wantErr   string
+		wantBoots bool
+	}{
+		{name: "boots", wantBoots: true},
+		{name: "clone fails", cloneErr: errors.New("clone broke"), wantErr: "clone broke"},
+		{name: "scrub fails", corrupt: true, wantErr: "hardened clone: load config"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sourceHeld := func() bool {
+				lock, err := AcquireRunLock(source)
+				if err != nil {
+					return errors.Is(err, ErrRunLockHeld)
+				}
+				lock.Release()
+				return false
+			}
+			hooks := defaultRunHooks()
+			hooks.AcquireRunLock = AcquireRunLock
+			var heldAtClone, heldAtBoot bool
+			hooks.SetupDisposableClone = func(DisposableSetupOptions) (disposable.Clone, error) {
+				heldAtClone = sourceHeld()
+				if tt.cloneErr != nil {
+					return disposable.Clone{}, tt.cloneErr
+				}
+				writeHardenedFixture(t, clonePath)
+				if tt.corrupt {
+					if err := os.WriteFile(filepath.Join(clonePath, "config.json"), []byte("{"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return disposable.Clone{Name: "clone", Path: clonePath, Source: "source"}, nil
+			}
+			booted := false
+			hooks.RunMacOSVM = func(vmrun.RunConfig, vmrun.HostConfig, *RunBundle, runMetricRecorder) error {
+				booted = true
+				heldAtBoot = sourceHeld()
+				return nil
+			}
+			hooks.CleanupDisposableClone = os.RemoveAll
+
+			cfg := currentRunConfig()
+			cfg.VM = vmSelection{Name: "source", Directory: source}
+			cfg.Stdout, cfg.Stderr = &bytes.Buffer{}, &bytes.Buffer{}
+			cfg.Hooks = hooks
+			cfg.Hardened = true
+			cfg.Disposable = true
+			cfg.RollbackSnapshot = ""
+
+			err := runVMWithConfig(cfg)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("runVMWithConfig() error = %v, want %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("runVMWithConfig() error = %v", err)
+			}
+			if !heldAtClone {
+				t.Error("source run.lock not held while cloning")
+			}
+			if booted != tt.wantBoots {
+				t.Fatalf("booted = %v, want %v", booted, tt.wantBoots)
+			}
+			if heldAtBoot {
+				t.Error("source run.lock still held at boot")
+			}
+			if sourceHeld() {
+				t.Error("source run.lock held after the run")
+			}
+		})
+	}
+}
+
 func TestRunHelpHardened(t *testing.T) {
 	var buf bytes.Buffer
 	printRunUsage(&buf)

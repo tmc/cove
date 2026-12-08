@@ -272,8 +272,10 @@ func runVMWithConfig(cfg RunConfig) error {
 			created disposable.Clone
 			err     error
 		)
+		var sourceLock *RunLock
 		if cfg.Hardened {
-			if err := hardenedSourceStopped(originalVMDir, hooks); err != nil {
+			sourceLock, err = lockHardenedSource(originalVMDir, hooks)
+			if err != nil {
 				return err
 			}
 		}
@@ -294,16 +296,18 @@ func runVMWithConfig(cfg RunConfig) error {
 				SourceDiskPath: cfg.DisposableSourceDiskPath,
 			})
 		}
-		if err != nil {
-			return err
-		}
-		if cfg.Hardened {
-			if err := prepareHardenedClone(cfg.Stdout, originalVMDir, created.Path); err != nil {
+		if err == nil && cfg.Hardened {
+			if err = prepareHardenedClone(cfg.Stdout, originalVMDir, created.Path); err != nil {
 				if cleanupErr := hooks.CleanupDisposableClone(created.Path); cleanupErr != nil {
 					fmt.Fprintf(cfg.Stderr, "warning: cleanup hardened clone: %v\n", cleanupErr)
 				}
-				return err
 			}
+		}
+		if releaseErr := sourceLock.Release(); releaseErr != nil {
+			fmt.Fprintf(cfg.Stderr, "warning: release source run.lock: %v\n", releaseErr)
+		}
+		if err != nil {
+			return err
 		}
 		clone = created
 		vmName = clone.Name
