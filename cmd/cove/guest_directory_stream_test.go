@@ -102,7 +102,7 @@ func TestGuestDirectoryStreamFailurePreservesDestination(t *testing.T) {
 			if err := tw.Close(); err != nil {
 				t.Fatal(err)
 			}
-			err := copyDirectoryToHost(context.Background(), dest, true, func(w io.Writer) error {
+			_, err := copyDirectoryToHost(context.Background(), dest, true, func(w io.Writer) error {
 				if _, err := w.Write(archive.Bytes()); err != nil {
 					return err
 				}
@@ -132,20 +132,117 @@ func TestGuestDirectoryExportScript(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "data"), []byte("export"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// An extended attribute makes macOS tar emit an AppleDouble "._data"
+	// entry unless COPYFILE_DISABLE is set.
+	if err := exec.Command("/usr/bin/xattr", "-w", "com.example.cove", "v", filepath.Join(source, "data")).Run(); err != nil {
+		t.Fatal(err)
+	}
 	archive, err := exec.Command("/bin/sh", "-c", guestDirectoryExportScript, "test", source).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(root, "destination")
-	if err := copyDirectoryToHost(context.Background(), dest, false, func(w io.Writer) error { _, err := w.Write(archive); return err }); err != nil {
+	if _, err := copyDirectoryToHost(context.Background(), dest, false, func(w io.Writer) error { _, err := w.Write(archive); return err }); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dest, "data"))
 	if err != nil || string(data) != "export" {
 		t.Fatalf("export = %q, %v", data, err)
 	}
+	if entries, err := os.ReadDir(dest); err != nil || len(entries) != 1 {
+		t.Fatalf("destination holds %v, %v; want only data", entries, err)
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("unexpected staging: %v, %v", entries, err)
+	}
+}
+
+func TestCopyDirectoryToHostHostileArchive(t *testing.T) {
+	t.Setenv("COVE_AGENT_COPY_LIMIT", "1024")
+	tarOf := func(t *testing.T, hdrs ...*tar.Header) []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, h := range hdrs {
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+			tw.Write(bytes.Repeat([]byte("x"), int(h.Size)))
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	tests := []struct {
+		name      string
+		archive   []byte
+		endless   bool
+		wantErr   string
+		wantSkips string
+	}{
+		{
+			name:    "over copy limit",
+			archive: tarOf(t, &tar.Header{Name: "src/big", Mode: 0o644, Size: 2048}),
+			wantErr: "copy limit",
+		},
+		{
+			name:    "endless stream",
+			archive: tarOf(t, &tar.Header{Name: "src/a", Mode: 0o644, Size: 512}),
+			endless: true,
+			wantErr: "after its end",
+		},
+		{
+			name:    "escape",
+			archive: tarOf(t, &tar.Header{Name: "src/../../escape", Mode: 0o644, Size: 1}),
+			wantErr: `contains ".."`,
+		},
+		{
+			name: "symlinks skipped",
+			archive: tarOf(t,
+				&tar.Header{Name: "src/key", Typeflag: tar.TypeSymlink, Linkname: "/Users/me/.ssh/id_ed25519"},
+				&tar.Header{Name: "src/root", Typeflag: tar.TypeSymlink, Linkname: "/"},
+				&tar.Header{Name: "src/fifo", Typeflag: tar.TypeFifo},
+				&tar.Header{Name: "src/data", Mode: 0o644, Size: 4},
+			),
+			wantSkips: "skipped 2 symlinks, 1 FIFO",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			dest := filepath.Join(root, "dest")
+			skips, err := copyDirectoryToHost(context.Background(), dest, false, func(w io.Writer) error {
+				if _, err := w.Write(tt.archive); err != nil {
+					return err
+				}
+				for tt.endless {
+					if _, err := w.Write(make([]byte, 64<<10)); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want %q", err, tt.wantErr)
+				}
+				entries, _ := os.ReadDir(root)
+				if len(entries) != 0 {
+					t.Fatalf("staging or destination remains: %v", entries)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := skips.String(); got != tt.wantSkips {
+				t.Errorf("skips = %q, want %q", got, tt.wantSkips)
+			}
+			entries, err := os.ReadDir(dest)
+			if err != nil || len(entries) != 1 || entries[0].Name() != "data" {
+				t.Fatalf("published %v, %v", entries, err)
+			}
+		})
 	}
 }

@@ -1,15 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 
+	agentstate "github.com/tmc/cove/internal/agent"
 	"golang.org/x/sys/unix"
 )
 
@@ -55,40 +54,44 @@ func copyFileToHost(ctx context.Context, dest string, overwrite bool, copy func(
 	return publishCopy(stage, dest, overwrite)
 }
 
-func copyDirectoryToHost(ctx context.Context, dest string, overwrite bool, copy func(io.Writer) error) error {
+// copyDirectoryToHost extracts the uncompressed tar stream that copy writes
+// into a staging directory beside dest and publishes it at dest. The
+// stream comes from the guest, so it is extracted by agent.ExtractGuestDir,
+// which creates only regular files and directories beneath the stage and
+// reports the entries it skipped.
+func copyDirectoryToHost(ctx context.Context, dest string, overwrite bool, copy func(io.Writer) error) (agentstate.CopyDirSkips, error) {
+	var skips agentstate.CopyDirSkips
 	stage, err := os.MkdirTemp(filepath.Dir(dest), ".cove-copy-*")
 	if err != nil {
-		return fmt.Errorf("stage host directory: %w", err)
+		return skips, fmt.Errorf("stage host directory: %w", err)
 	}
 	defer os.RemoveAll(stage)
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		defer pr.Close()
-		cmd := exec.CommandContext(ctx, "tar", "xf", "-", "--strip-components=1", "-C", stage)
-		cmd.Stdin = pr
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		err := cmd.Run()
+		var err error
+		skips, err = agentstate.ExtractGuestDir(stage, pr)
 		if err != nil {
-			err = fmt.Errorf("extract directory: %w: %s", err, strings.TrimSpace(stderr.String()))
+			err = fmt.Errorf("extract directory: %w", err)
 		}
+		pr.CloseWithError(err)
 		done <- err
 	}()
 	copyErr := copy(pw)
 	pw.CloseWithError(copyErr)
 	extractErr := <-done
-	if copyErr != nil {
-		return fmt.Errorf("stream directory: %w", copyErr)
+	// Each side sees the other's error through the pipe; report the cause.
+	if extractErr != nil && !errors.Is(extractErr, copyErr) {
+		return skips, extractErr
 	}
-	if extractErr != nil {
-		return extractErr
+	if copyErr != nil {
+		return skips, fmt.Errorf("stream directory: %w", copyErr)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return skips, err
 	}
 	if err := os.Chmod(stage, 0755); err != nil {
-		return err
+		return skips, err
 	}
-	return publishCopy(stage, dest, overwrite)
+	return skips, publishCopy(stage, dest, overwrite)
 }

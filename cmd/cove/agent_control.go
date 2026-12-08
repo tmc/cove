@@ -1326,7 +1326,7 @@ func (s *ControlServer) handleAgentCopyDirFromGuest(ctx context.Context, a *agen
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	args := []string{"/bin/sh", "-c", guestDirectoryExportScript, "vz-cp-tar", path.Clean(guestDir)}
-	if err := copyDirectoryToHost(ctx, hostDir, overwrite, func(w io.Writer) error {
+	skips, err := copyDirectoryToHost(ctx, hostDir, overwrite, func(w io.Writer) error {
 		var stream agentstate.ExecStreamReceiver
 		var err error
 		if ua != nil {
@@ -1338,11 +1338,15 @@ func (s *ControlServer) handleAgentCopyDirFromGuest(ctx context.Context, a *agen
 			return fmt.Errorf("start guest tar: %w", err)
 		}
 		return copyGuestDirectoryStream(agentstate.CopyProgressWriter(ctx, w), stream)
-	}); err != nil {
+	})
+	if err != nil {
 		return &controlpb.ControlResponse{Error: err.Error()}
 	}
 
 	msg := fmt.Sprintf("guest:%s -> %s", guestDir, hostDir)
+	if skips.Total() > 0 {
+		msg += " (" + skips.String() + ")"
+	}
 	return &controlpb.ControlResponse{
 		Success: true,
 		Data:    msg,
@@ -1354,7 +1358,7 @@ const guestDirectoryExportScript = `set -e
 src="$1"; case "$src" in "~/"*) src="$HOME/${src#\~/}" ;; esac
 dir=$(dirname "$src")
 base=$(basename "$src")
-exec tar cf - -C "$dir" -- "$base"`
+COPYFILE_DISABLE=1 exec tar cf - -C "$dir" -- "$base"`
 
 func copyGuestDirectoryStream(w io.Writer, stream agentstate.ExecStreamReceiver) error {
 	var stderr []byte
