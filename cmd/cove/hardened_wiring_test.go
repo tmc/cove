@@ -30,6 +30,7 @@ func resetHardenedGlobals(t *testing.T) {
 		&blockDevices, &startupPortForwards, &runHTTPAddr, &vncAddress,
 		&vncBonjourService, &gdbAddress, &provisionUser, &ephemeralForkParent,
 		&flagWasSet, &diskPath, &serialOutput, &pprofAddr,
+		&ipswPath, &forceInstall, &forceDFU,
 	)
 	t.Setenv("VZMAC_PPROF", "")
 	hardenedRun = false
@@ -59,6 +60,9 @@ func resetHardenedGlobals(t *testing.T) {
 	diskPath = ""
 	serialOutput = "stdout"
 	pprofAddr = ""
+	ipswPath = ""
+	forceInstall = false
+	forceDFU = false
 	setExplicitFlags(t)
 }
 
@@ -136,7 +140,10 @@ func TestApplyHardenedRunRejectsFlags(t *testing.T) {
 		{"serial path", []string{"serial"}, func() { serialOutput = "/tmp/serial.log" }, "-serial <path>"},
 		{"rosetta", []string{"rosetta"}, func() { enableRosetta = true }, "-rosetta"},
 		{"pprof", nil, func() { pprofAddr = "6060" }, "-pprof"},
-		{"pprof env", nil, func() { os.Setenv("VZMAC_PPROF", "6060") }, "-pprof"},
+		{"pprof env", nil, func() { os.Setenv("VZMAC_PPROF", "6060") }, "VZMAC_PPROF"},
+		{"ipsw", nil, func() { ipswPath = "/r.ipsw" }, "-ipsw"},
+		{"force", nil, func() { forceInstall = true }, "-force"},
+		{"force-dfu", nil, func() { forceDFU = true }, "-force-dfu"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -189,6 +189,8 @@ func runVMWithConfig(cfg RunConfig) error {
 	}
 	hooks := cfg.Hooks.withDefaults()
 	rc, hc := cfg.vmrunConfigs()
+	// Devices, control admission and the boot check key on hc.
+	hc.Hardened = cfg.Hardened
 	if rc.SaveCompress || compressedSuspendRequested() {
 		if compressedSuspendAvailable() {
 			rc.SaveCompress = true

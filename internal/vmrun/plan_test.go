@@ -123,7 +123,7 @@ func TestPlanMacOSHostAudioInput(t *testing.T) {
 		{"unknown level", nil, func(hc *HostConfig) { hc.SandboxLevel = "bogus" }, false},
 		// macOS installation needs the host input stream (DFU 3004/4014).
 		{"install sandboxed", func(rc *RunConfig) { rc.InstallVM = true }, func(hc *HostConfig) { hc.SandboxLevel = "strict" }, true},
-		{"ipsw sandboxed", func(rc *RunConfig) { rc.IPSWPath = "/r.ipsw" }, func(hc *HostConfig) { hc.Hardened = true }, true},
+		{"ipsw sandboxed", func(rc *RunConfig) { rc.IPSWPath = "/r.ipsw" }, func(hc *HostConfig) { hc.SandboxLevel = "minimal" }, true},
 		{"force install sandboxed", func(rc *RunConfig) { rc.ForceInstall = true }, func(hc *HostConfig) { hc.SandboxLevel = "minimal" }, true},
 		{"dfu sandboxed", func(rc *RunConfig) { rc.ForceDFU = true }, func(hc *HostConfig) { hc.SandboxLevel = "minimal" }, true},
 	}

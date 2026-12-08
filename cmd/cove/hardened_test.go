@@ -100,7 +100,12 @@ func TestPlanHardenedRun(t *testing.T) {
 		{
 			name:    "rosetta and pprof",
 			in:      hardenedInput{Rosetta: true, Pprof: "6060"},
-			wantErr: "-hardened does not allow -rosetta, -pprof",
+			wantErr: "-hardened does not allow -rosetta, -pprof (or VZMAC_PPROF)",
+		},
+		{
+			name:    "install media",
+			in:      hardenedInput{IPSW: "/r.ipsw", ForceInstall: true, ForceDFU: true},
+			wantErr: "-hardened does not allow -ipsw, -force, -force-dfu",
 		},
 		{
 			name: "idempotent",
@@ -175,18 +180,7 @@ func TestPlanHardenedRun(t *testing.T) {
 }
 
 func TestApplyHardenedRun(t *testing.T) {
-	saved := []any{hardenedRun, fromDiskSnapshot, sandboxLevel, networkMode, disposableMode, rollbackSnapshotName, skipResume, enableClipboard, hostContainment}
-	t.Cleanup(func() {
-		hardenedRun = saved[0].(bool)
-		fromDiskSnapshot = saved[1].(string)
-		sandboxLevel = saved[2].(string)
-		networkMode = saved[3].(string)
-		disposableMode = saved[4].(bool)
-		rollbackSnapshotName = saved[5].(string)
-		skipResume = saved[6].(bool)
-		enableClipboard = saved[7].(bool)
-		hostContainment = saved[8].(bool)
-	})
+	resetHardenedGlobals(t)
 
 	tests := []struct {
 		name            string
@@ -375,6 +369,12 @@ func TestRunVMWithConfigHardened(t *testing.T) {
 				if vmDir != clonePath || hc.VMDir != clonePath {
 					t.Errorf("ran vmDir %q hc.VMDir %q, want %q", vmDir, hc.VMDir, clonePath)
 				}
+				if !hc.Hardened {
+					t.Error("hc.Hardened = false at boot")
+				}
+				if err := checkHardenedBoot(hc.VMDir, hc.Hardened); err != nil {
+					t.Errorf("checkHardenedBoot(clone) = %v", err)
+				}
 				if _, err := os.Stat(filepath.Join(clonePath, "autologin.json")); !os.IsNotExist(err) {
 					t.Errorf("clone has autologin.json at boot (stat err %v)", err)
 				}
@@ -551,13 +551,38 @@ func TestBootRefusesMarkedVM(t *testing.T) {
 	// function fail fast instead of fetching install media.
 	saveGlobals(t, &cpuCount, &memoryGB)
 	cpuCount, memoryGB = 0, 0
-	hc := vmrun.HostConfig{VMDir: dir, VMName: "leftover"}
+	unmarked := t.TempDir()
+	tests := []struct {
+		dir      string
+		hardened bool
+		want     string
+	}{
+		{dir, false, "untrusted workload"},
+		{unmarked, true, "boots only a hardened clone"},
+	}
 	for name, boot := range map[string]func(vmrun.RunConfig, vmrun.HostConfig, *RunBundle, runMetricRecorder) error{
 		"macOS": runMacOSVMWithConfig,
 		"Linux": runLinuxVMWithConfig,
 	} {
-		if err := boot(vmrun.RunConfig{}, hc, nil, nil); err == nil || !strings.Contains(err.Error(), "untrusted workload") {
-			t.Errorf("%s boot error = %v, want marker refusal", name, err)
+		for _, tt := range tests {
+			hc := vmrun.HostConfig{VMDir: tt.dir, VMName: "vm", Hardened: tt.hardened}
+			if err := boot(vmrun.RunConfig{}, hc, nil, nil); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("%s boot (hardened %v) error = %v, want %q", name, tt.hardened, err, tt.want)
+			}
 		}
+	}
+}
+
+func TestRunWillResumeFromSuspendSkipResume(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(suspendStatePathForVM(dir), []byte("saved vm state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := vmSelection{Name: "vm", Directory: dir}
+	if !runWillResumeFromSuspend(vmrun.RunConfig{}, target) {
+		t.Fatal("runWillResumeFromSuspend() = false with saved state, want true")
+	}
+	if runWillResumeFromSuspend(vmrun.RunConfig{SkipResume: true}, target) {
+		t.Fatal("runWillResumeFromSuspend() = true with SkipResume")
 	}
 }

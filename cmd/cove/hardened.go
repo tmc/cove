@@ -45,6 +45,9 @@ type hardenedInput struct {
 	SerialExplicit   bool
 	Rosetta          bool // explicit -rosetta
 	Pprof            string
+	IPSW             string // install media: a hardened run boots an installed clone
+	ForceInstall     bool
+	ForceDFU         bool
 }
 
 // hardenedPlan is the run configuration a hardened run forces.
@@ -105,7 +108,10 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 	serial := vmrun.NormalizeSerial(in.Serial)
 	reject(serial != "stdout" && serial != "none", "-serial <path>")
 	reject(in.Rosetta, "-rosetta")
-	reject(strings.TrimSpace(in.Pprof) != "", "-pprof")
+	reject(strings.TrimSpace(in.Pprof) != "", "-pprof (or VZMAC_PPROF)")
+	reject(strings.TrimSpace(in.IPSW) != "", "-ipsw")
+	reject(in.ForceInstall, "-force")
+	reject(in.ForceDFU, "-force-dfu")
 	if len(rejected) > 0 {
 		return hardenedPlan{}, fmt.Errorf("-hardened does not allow %s", strings.Join(rejected, ", "))
 	}
@@ -170,6 +176,9 @@ func applyHardenedRun() error {
 		SerialExplicit:   flagWasSet("serial"),
 		Rosetta:          enableRosetta && flagWasSet("rosetta"),
 		Pprof:            pprofRequestedAddr(),
+		IPSW:             ipswPath,
+		ForceInstall:     forceInstall,
+		ForceDFU:         forceDFU,
 	})
 	if err != nil {
 		return err
@@ -195,6 +204,20 @@ var hardenedScrubFiles = []string{loginScreenCredentialsFile, "shared_folders.js
 // workload. Such a directory may only run again with -hardened.
 // cloneOptionalFiles copies it, so clones of it stay marked.
 const hardenedMarkerFile = "hardened.marker"
+
+// checkHardenedBoot is checkHardenedMarker for the boot functions,
+// which install, up and utm call without runVMWithConfig. It also
+// refuses a hardened boot of an unmarked directory: only a clone that
+// prepareHardenedClone scrubbed may boot under -hardened.
+func checkHardenedBoot(dir string, hardened bool) error {
+	if !hardened {
+		return checkHardenedMarker(dir, false)
+	}
+	if _, err := os.Stat(filepath.Join(dir, hardenedMarkerFile)); err != nil {
+		return fmt.Errorf("-hardened boots only a hardened clone made by cove run -hardened; %s is not one", dir)
+	}
+	return nil
+}
 
 // checkHardenedMarker refuses to run a marked VM directory without
 // -hardened.
