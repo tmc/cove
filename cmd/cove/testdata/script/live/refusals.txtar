@@ -1,0 +1,41 @@
+# EXPECTED TO FAIL until the hardened policy refuses runtime control
+# commands (wave 2 policy work). On a branch without that policy these
+# requests reach their handlers and succeed or fail for other reasons.
+#
+# Each request is valid, so without the policy it would be carried out:
+# the image files exist, disk 0 exists, and the ports are nonzero (host
+# port 1 has no listener). The response must be a failure that names
+# the hardened policy.
+# UNVERIFIED: the exact refusal wording; the pattern only requires
+# "hardened" in the error.
+
+mkimage usb.img 16
+mkimage swap.img 16
+
+control usb.json
+stdout '^success: false$'
+stdout '^error: .*(?i:hardened)'
+
+control disk.json
+stdout '^success: false$'
+stdout '^error: .*(?i:hardened)'
+
+control reverse.json
+stdout '^success: false$'
+stdout '^error: .*(?i:hardened)'
+
+control shared-folders.json
+stdout '^success: false$'
+stdout '^error: .*(?i:hardened)'
+
+# The guest is still up after the refused requests.
+wait-exec
+
+-- usb.json --
+{"type": "usb", "data": {"action": "attach-mass-storage", "path": "$WORK/usb.img", "read_only": true}}
+-- disk.json --
+{"type": "disk", "data": {"action": "swap", "index": 0, "path": "$WORK/swap.img", "read_only": true}}
+-- reverse.json --
+{"type": "port-forward", "port_forward": {"action": "start-reverse", "host_port": 1, "guest_port": 47022}}
+-- shared-folders.json --
+{"type": "shared-folders-apply"}

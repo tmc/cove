@@ -1,0 +1,19 @@
+# Take a disk snapshot of the covetest copy $SRC, then boot a -hardened
+# run from it. The run boots a rollback clone of the snapshot.
+
+cove disk-snapshot save live1 -vm $SRC
+exists $SRC_DIR/disk-snapshots/live1/disk.img
+
+source-hash
+cp stdout before.sha
+stdout 'disk-snapshots/live1/disk.img'
+
+hardened-run -from-disk-snapshot live1
+stdout '^Rollback snapshot: live1$'
+stdout '^Rollback clone: covetest-'
+stdout '^Rollback path: '
+stdout '^Control socket: '
+exists $CLONE_DIR
+
+wait-exec
+stdout 'cove exec covetest-.* ok'

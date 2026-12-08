@@ -1,0 +1,11 @@
+# Stop the run and check that it cleaned up: cove run exits 0, the
+# clone is removed, and the covetest copy and its snapshots are
+# unchanged.
+
+stop-run
+stdout '^cove-run-exit=0$'
+stdout '^(Disposable|Rollback) clone removed: covetest-'
+! exists $CLONE_DIR
+
+source-hash
+cmp stdout before.sha
