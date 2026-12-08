@@ -5,7 +5,9 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/tmc/cove/internal/termfilter"
 	"github.com/tmc/cove/internal/vmconfig"
 )
 
@@ -66,4 +68,11 @@ func vmMarkedHardened(name string) bool {
 	}
 	_, err := os.Stat(filepath.Join(dir, hardenedMarkerFile))
 	return !os.IsNotExist(err)
+}
+
+// guestStderr returns guest stderr for embedding in a message, trimmed
+// and stripped of escape sequences and control characters other than
+// newline and tab.
+func guestStderr(b []byte) string {
+	return termfilter.Text(strings.TrimSpace(string(b)))
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/tmc/cove/internal/bytefmt"
 	"github.com/tmc/cove/internal/controlclient"
 	pw "github.com/tmc/cove/internal/password"
+	"github.com/tmc/cove/internal/termfilter"
 	"github.com/tmc/cove/internal/vmconfig"
 	"github.com/tmc/cove/internal/vmstate"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1691,7 +1692,7 @@ func ctlExecStream(sock string, req *controlpb.ControlRequest, timeout time.Dura
 			if strings.HasPrefix(req.Type, "agent-") {
 				return ctlAgentCommandError(sock, req.Type, resp.Error)
 			}
-			return fmt.Errorf("command failed: %s", resp.Error)
+			return fmt.Errorf("command failed: %s", termfilter.Text(resp.Error))
 		}
 		if resp.Data == "" {
 			continue
@@ -1861,7 +1862,7 @@ func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool,
 	}
 
 	if !resp.Success {
-		return fmt.Errorf("command failed: %s", resp.Error)
+		return fmt.Errorf("command failed: %s", termfilter.Text(resp.Error))
 	}
 
 	// Special handling for screenshot
@@ -1897,15 +1898,16 @@ func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool,
 		return nil
 	}
 
-	// Print response data
+	// Print response data. It can carry guest output, so strip
+	// controls: JSON escapes C0 but not the C1 range.
 	if resp.Data != "" {
 		// Try to pretty print JSON
 		var parsed interface{}
 		if err := json.Unmarshal([]byte(resp.Data), &parsed); err == nil {
 			pretty, _ := json.MarshalIndent(parsed, "", "  ")
-			fmt.Println(string(pretty))
+			fmt.Println(termfilter.Text(string(pretty)))
 		} else {
-			fmt.Println(resp.Data)
+			fmt.Println(termfilter.Text(resp.Data))
 		}
 	} else {
 		fmt.Println("OK")

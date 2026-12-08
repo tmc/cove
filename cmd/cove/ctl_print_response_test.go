@@ -83,3 +83,29 @@ func TestCtlPrintResponseScreenshotInvalidBase64Errors(t *testing.T) {
 		t.Errorf("err = %v, want 'decode image' error", err)
 	}
 }
+
+func TestCtlPrintResponseStripsGuestControls(t *testing.T) {
+	tests := []struct {
+		name, data, want string
+	}{
+		{"text", "out\x1b]52;c;eA==\x07put", "output"},
+		{"json c1", `{"stdout":"a` + "\u009d0;t\u009c" + `b"}`, "{\n  \"stdout\": \"ab\"\n}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &controlpb.ControlResponse{Success: true, Data: tt.data}
+			out := captureCommandStdout(func() {
+				if err := ctlPrintResponse(resp, "agent-exec", false, ""); err != nil {
+					t.Fatalf("ctlPrintResponse: %v", err)
+				}
+			})
+			if out != tt.want {
+				t.Errorf("output = %q, want %q", out, tt.want)
+			}
+		})
+	}
+	resp := &controlpb.ControlResponse{Error: "cp: exit 1: \x1b]0;t\x07bad"}
+	if err := ctlPrintResponse(resp, "agent-exec", false, ""); err == nil || err.Error() != "command failed: cp: exit 1: bad" {
+		t.Errorf("err = %v, want stripped error", err)
+	}
+}

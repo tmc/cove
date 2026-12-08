@@ -147,3 +147,11 @@ func TestCommandError(t *testing.T) {
 		})
 	}
 }
+
+func TestPrintCommandErrorStripsControls(t *testing.T) {
+	var b strings.Builder
+	printCommandError(&b, errors.New("cp: exit 1: \x1b]52;c;eA==\x07bad\rpath\n\tdetail"))
+	if got, want := b.String(), "error: cp: exit 1: badpath\n\tdetail\n"; got != want {
+		t.Errorf("printCommandError = %q, want %q", got, want)
+	}
+}

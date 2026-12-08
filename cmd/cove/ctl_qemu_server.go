@@ -852,7 +852,7 @@ func (h *windowsQEMUControlHandler) agentShutdown(cmd *controlpb.AgentShutdownCo
 		return resp
 	}
 	if result := resp.GetAgentExecResult(); result != nil && result.ExitCode != 0 {
-		return &controlpb.ControlResponse{Error: fmt.Sprintf("shutdown command exited with code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))}
+		return &controlpb.ControlResponse{Error: fmt.Sprintf("shutdown command exited with code %d: %s", result.ExitCode, guestStderr([]byte(result.Stderr)))}
 	}
 	return qemuControlMessage("stop requested")
 }
