@@ -14,6 +14,7 @@ import (
 	vz "github.com/tmc/apple/virtualization"
 	"github.com/tmc/cove/internal/bytefmt"
 	"github.com/tmc/cove/internal/diskimages2"
+	"github.com/tmc/cove/internal/termfilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -355,7 +356,18 @@ func createSerialPortAttachment() (vz.VZFileHandleSerialPortAttachment, bool) {
 
 	readFd = int32(os.Stdin.Fd())
 
-	if serialOutput == "stdout" {
+	if serialOutput == "stdout" && serialSandboxed() {
+		// The guest writes to a pipe; a pump filters its output
+		// onto stdout. See guestOutput.
+		r, w, err := os.Pipe()
+		if err != nil {
+			fmt.Printf("  warning: could not create serial pipe: %v\n", err)
+			return vz.VZFileHandleSerialPortAttachment{}, false
+		}
+		go pumpSerialOutput(os.Stdout, r)
+		serialOutputFile = w
+		writeFd = int32(w.Fd())
+	} else if serialOutput == "stdout" {
 		writeFd = int32(os.Stdout.Fd())
 	} else {
 		var err error
@@ -380,6 +392,24 @@ func createSerialPortAttachment() (vz.VZFileHandleSerialPortAttachment, bool) {
 	}
 	attachment.Retain()
 	return attachment, true
+}
+
+// serialSandboxed reports whether this run is under a sandbox policy,
+// so serial console output to the terminal must be filtered.
+func serialSandboxed() bool {
+	if hardenedRun {
+		return true
+	}
+	p, err := currentSandboxPolicy()
+	return err != nil || p.Active()
+}
+
+// pumpSerialOutput copies serial console output from r to w through
+// internal/termfilter until r reports EOF or an error.
+func pumpSerialOutput(w io.Writer, r io.ReadCloser) error {
+	defer r.Close()
+	_, err := io.Copy(termfilter.NewWriter(w), r)
+	return err
 }
 
 // closeSerialOutputFile closes the serial output file if one was opened
