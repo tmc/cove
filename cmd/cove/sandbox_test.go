@@ -336,9 +336,11 @@ func TestEffectiveSharedFoldersRespectsSandboxForSavedState(t *testing.T) {
 		t.Fatalf("effectiveSharedFolders() = %#v, want %#v", got, want)
 	}
 
-	sandboxLevel = "strict"
-	if got := effectiveSharedFolders(vmDirectory); len(got) != 0 {
-		t.Fatalf("effectiveSharedFolders() with sandbox = %#v, want nil", got)
+	for _, level := range []string{"strict", "bogus"} {
+		sandboxLevel = level
+		if got := effectiveSharedFolders(vmDirectory); len(got) != 0 {
+			t.Fatalf("effectiveSharedFolders() with level %q = %#v, want nil", level, got)
+		}
 	}
 }
 
@@ -382,6 +384,8 @@ func TestSandboxLevelHelpers(t *testing.T) {
 		{level: "minimal", wantActive: true, wantStrict: false, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
 		{level: "strict", wantActive: true, wantStrict: true, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
 		{level: "host-containment", wantActive: true, wantStrict: true, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
+		// A level that does not parse fails closed.
+		{level: "bogus", wantActive: true, wantStrict: true, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
 	}
 	for _, tc := range cases {
 		hostContainment = false
@@ -390,8 +394,11 @@ func TestSandboxLevelHelpers(t *testing.T) {
 		if got := sandboxActive(); got != tc.wantActive {
 			t.Fatalf("sandboxActive(%q) = %v, want %v", tc.level, got, tc.wantActive)
 		}
-		if policy, _ := currentSandboxPolicy(); policy.Strict() != tc.wantStrict {
-			t.Fatalf("currentSandboxPolicy(%q).Strict() = %v, want %v", tc.level, policy.Strict(), tc.wantStrict)
+		if got := effectiveSandboxPolicy().Strict(); got != tc.wantStrict {
+			t.Fatalf("effectiveSandboxPolicy(%q).Strict() = %v, want %v", tc.level, got, tc.wantStrict)
+		}
+		if got := sandboxAllowsVsock(); got == tc.wantStrict {
+			t.Fatalf("sandboxAllowsVsock(%q) = %v, want %v", tc.level, got, !tc.wantStrict)
 		}
 		if got := sandboxAllowsAgentProvision(); got != tc.wantAgentProv {
 			t.Fatalf("sandboxAllowsAgentProvision(%q) = %v, want %v", tc.level, got, tc.wantAgentProv)

@@ -223,33 +223,32 @@ func (p SandboxPolicy) EffectiveAgentUpgrade(requested bool) bool {
 	return p.AllowsAgentUpgrade()
 }
 
-func sandboxActive() bool {
+// effectiveSandboxPolicy returns the current sandbox policy and never
+// fails. applySandboxDefaults rejects a bad policy at startup; if the
+// globals later hold one anyway, it resolves to host-containment, the
+// most restrictive level, so every helper below fails closed.
+func effectiveSandboxPolicy() SandboxPolicy {
 	policy, err := currentSandboxPolicy()
-	return err == nil && policy.Active()
+	if err != nil {
+		return SandboxPolicy{Level: SandboxLevelHostContainment}
+	}
+	return policy
+}
+
+func sandboxActive() bool {
+	return effectiveSandboxPolicy().Active()
 }
 
 func sandboxAllowsVsock() bool {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return true
-	}
-	return policy.AllowsVsock()
+	return effectiveSandboxPolicy().AllowsVsock()
 }
 
 func sandboxAllowsAgentProvision() bool {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return true
-	}
-	return policy.AllowsAgentProvision()
+	return effectiveSandboxPolicy().AllowsAgentProvision()
 }
 
 func sandboxAllowsAgentUpgrade() bool {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return autoUpgradeAgent
-	}
-	return policy.EffectiveAgentUpgrade(autoUpgradeAgent)
+	return effectiveSandboxPolicy().EffectiveAgentUpgrade(autoUpgradeAgent)
 }
 
 func applySandboxDefaults() error {
@@ -420,11 +419,7 @@ func requireAppleAppSandboxMediaGrant(flagName, rawPath, kind string) error {
 }
 
 func effectiveSharedFolders(vmDirectory string) []SharedFolderEntry {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return LoadSharedFolders(vmDirectory)
-	}
-	return policy.EffectiveSharedFolders(LoadSharedFolders(vmDirectory))
+	return effectiveSandboxPolicy().EffectiveSharedFolders(LoadSharedFolders(vmDirectory))
 }
 
 func sharedFolderCommandBlocked(args []string) bool {
