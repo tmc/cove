@@ -342,30 +342,6 @@ func TestEffectiveSharedFoldersRespectsSandboxForSavedState(t *testing.T) {
 	}
 }
 
-func TestSharedFoldersDeviceAllowed(t *testing.T) {
-	oldSandboxLevel, oldHostContainment := sandboxLevel, hostContainment
-	t.Cleanup(func() {
-		sandboxLevel, hostContainment = oldSandboxLevel, oldHostContainment
-	})
-
-	tests := []struct {
-		level           string
-		hostContainment bool
-		want            bool
-	}{
-		{level: "", want: true},
-		{level: "minimal", want: false},
-		{level: "strict", want: false},
-		{level: "", hostContainment: true, want: false},
-	}
-	for _, tt := range tests {
-		sandboxLevel, hostContainment = tt.level, tt.hostContainment
-		if got := sharedFoldersDeviceAllowed(); got != tt.want {
-			t.Errorf("sharedFoldersDeviceAllowed() with level %q, host containment %v = %v, want %v", tt.level, tt.hostContainment, got, tt.want)
-		}
-	}
-}
-
 func TestSandboxPolicyStrict(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -414,8 +390,8 @@ func TestSandboxLevelHelpers(t *testing.T) {
 		if got := sandboxActive(); got != tc.wantActive {
 			t.Fatalf("sandboxActive(%q) = %v, want %v", tc.level, got, tc.wantActive)
 		}
-		if got := sandboxStrict(); got != tc.wantStrict {
-			t.Fatalf("sandboxStrict(%q) = %v, want %v", tc.level, got, tc.wantStrict)
+		if policy, _ := currentSandboxPolicy(); policy.Strict() != tc.wantStrict {
+			t.Fatalf("currentSandboxPolicy(%q).Strict() = %v, want %v", tc.level, policy.Strict(), tc.wantStrict)
 		}
 		if got := sandboxAllowsAgentProvision(); got != tc.wantAgentProv {
 			t.Fatalf("sandboxAllowsAgentProvision(%q) = %v, want %v", tc.level, got, tc.wantAgentProv)

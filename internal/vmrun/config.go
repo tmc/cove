@@ -1,6 +1,9 @@
 package vmrun
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // GuestOS identifies the guest operating system family.
 type GuestOS int
@@ -133,12 +136,26 @@ type HostConfig struct {
 
 	SandboxLevel    string
 	HostContainment bool
+	Hardened        bool // -hardened; implies at least the minimal level
 
 	AutoMountVolumes     bool
 	AutoUpgradeAgent     bool
 	RecoverIdentity      bool
 	PreferPasswordDialog bool
 	Verbose              bool
+}
+
+// Sandboxed reports whether hc carries any sandbox policy. A level
+// string it does not recognize counts as sandboxed.
+func (hc HostConfig) Sandboxed() bool {
+	if hc.Hardened || hc.HostContainment {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(hc.SandboxLevel)) {
+	case "", "default", "none", "off", "disabled":
+		return false
+	}
+	return true
 }
 
 // DisplaySpec describes a single virtual display. PPI of zero means use the

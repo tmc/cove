@@ -503,7 +503,7 @@ func runMacOSVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBu
 	}
 
 	bootLoginScreenCredentials = loginScreenCredentials{}
-	if !rc.Headless && diskExists && !hardenedRun {
+	if bootLoginCredentialsEnabled(rc, hc, diskExists) {
 		creds, err := loadBootLoginScreenCredentials(target.Directory, resolvedDiskPath)
 		if err != nil {
 			if hc.Verbose {
@@ -729,6 +729,7 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 		displayConfigs = append(displayConfigs, displayx.Config{Width: d.Width, Height: d.Height, PPI: d.PPI})
 	}
 	minimalProfile := hc.RuntimeProfile == "minimal"
+	devices := planRunDevices(hc, vmrun.GuestMacOS)
 	config, err := macosconfig.Build(macosconfig.Config{
 		CPUCount:      plan.CPUCount,
 		MemoryGB:      plan.MemoryGB,
@@ -738,9 +739,9 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 		Keyboard:      true,
 		Pointing:      true,
 		Entropy:       true,
-		USBController: !minimalProfile,
-		MemoryBalloon: !minimalProfile,
-		Socket:        !minimalProfile,
+		USBController: devices.USBController,
+		MemoryBalloon: devices.MemoryBalloon,
+		Socket:        devices.Socket,
 	})
 	if err != nil {
 		return config, fmt.Errorf("build macos device config: %w", err)
@@ -889,8 +890,8 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 		// Dedicated VirtioFS device for toolbar-managed shared folders,
 		// created so the GUI can hotplug folders at runtime. Sandboxed
 		// runs omit it.
-		if sharedFoldersDeviceAllowed() {
-			sharedFoldersDevice := createSharedFoldersDevice(effectiveSharedFolders(hc.VMDir))
+		if devices.SharedFolders {
+			sharedFoldersDevice := createSharedFoldersDevice(LoadSharedFolders(hc.VMDir))
 			if sharedFoldersDevice.ID != 0 {
 				allVirtioConfigs = append(allVirtioConfigs, sharedFoldersDevice)
 			}

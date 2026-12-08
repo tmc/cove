@@ -221,9 +221,11 @@ func Plan(rc RunConfig, hc HostConfig) (DevicePlan, error) {
 	case GuestMacOS, GuestIOS:
 		// macOS installation requires both host audio streams; without them
 		// the MobileRestore service fails with DFU 3004/4014. See CLAUDE.md.
+		// Outside installation a sandboxed run gets no host microphone.
+		installing := rc.InstallVM || rc.ForceInstall || rc.ForceDFU || rc.IPSWPath != ""
 		plan.Audio = AudioPlan{
 			Enabled:     true,
-			HostInput:   true,
+			HostInput:   installing || !hc.Sandboxed(),
 			HostOutput:  true,
 			Description: "VirtioSound with host source and sink",
 		}

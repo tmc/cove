@@ -228,11 +228,6 @@ func sandboxActive() bool {
 	return err == nil && policy.Active()
 }
 
-func sandboxStrict() bool {
-	policy, err := currentSandboxPolicy()
-	return err == nil && policy.Strict()
-}
-
 func sandboxAllowsVsock() bool {
 	policy, err := currentSandboxPolicy()
 	if err != nil {
@@ -422,18 +417,6 @@ func requireAppleAppSandboxMediaGrant(flagName, rawPath, kind string) error {
 		return fmt.Errorf("bookmark %s resolved to unsupported media path: %s", key, access.Path)
 	}
 	return nil
-}
-
-// sharedFoldersDeviceAllowed reports whether a run attaches the
-// shared-folders VirtioFS device. The device lets the GUI and control
-// socket add host folders while the guest runs, so a sandboxed run,
-// which never permits shared folders, must not carry it.
-func sharedFoldersDeviceAllowed() bool {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return true
-	}
-	return policy.AllowsSharedFolders()
 }
 
 func effectiveSharedFolders(vmDirectory string) []SharedFolderEntry {

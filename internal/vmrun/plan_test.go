@@ -107,6 +107,45 @@ func TestPlanMacOSAudio(t *testing.T) {
 	}
 }
 
+func TestPlanMacOSHostAudioInput(t *testing.T) {
+	tests := []struct {
+		name  string
+		rc    func(*RunConfig)
+		hc    func(*HostConfig)
+		input bool
+	}{
+		{"default", nil, func(*HostConfig) {}, true},
+		{"level default", nil, func(hc *HostConfig) { hc.SandboxLevel = "default" }, true},
+		{"minimal", nil, func(hc *HostConfig) { hc.SandboxLevel = "minimal" }, false},
+		{"strict", nil, func(hc *HostConfig) { hc.SandboxLevel = "strict" }, false},
+		{"host containment", nil, func(hc *HostConfig) { hc.HostContainment = true }, false},
+		{"hardened", nil, func(hc *HostConfig) { hc.Hardened = true }, false},
+		{"unknown level", nil, func(hc *HostConfig) { hc.SandboxLevel = "bogus" }, false},
+		// macOS installation needs the host input stream (DFU 3004/4014).
+		{"install sandboxed", func(rc *RunConfig) { rc.InstallVM = true }, func(hc *HostConfig) { hc.SandboxLevel = "strict" }, true},
+		{"ipsw sandboxed", func(rc *RunConfig) { rc.IPSWPath = "/r.ipsw" }, func(hc *HostConfig) { hc.Hardened = true }, true},
+		{"force install sandboxed", func(rc *RunConfig) { rc.ForceInstall = true }, func(hc *HostConfig) { hc.SandboxLevel = "minimal" }, true},
+		{"dfu sandboxed", func(rc *RunConfig) { rc.ForceDFU = true }, func(hc *HostConfig) { hc.SandboxLevel = "minimal" }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rc := validRunConfig(GuestMacOS)
+			if tt.rc != nil {
+				tt.rc(&rc)
+			}
+			hc := validHostConfig()
+			tt.hc(&hc)
+			plan, err := Plan(rc, hc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.Audio.HostInput != tt.input || !plan.Audio.HostOutput {
+				t.Fatalf("audio = %+v, want HostInput %v and HostOutput", plan.Audio, tt.input)
+			}
+		})
+	}
+}
+
 func TestPlanLinuxAudio(t *testing.T) {
 	rc := validRunConfig(GuestLinux)
 	plan, err := Plan(rc, validHostConfig())
