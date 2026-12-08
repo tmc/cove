@@ -104,6 +104,12 @@ func TestCtlPrintResponseStripsGuestControls(t *testing.T) {
 			}
 		})
 	}
+	raw := captureCommandStdout(func() {
+		ctlPrintResponse(&controlpb.ControlResponse{Success: true, Data: "a\u009d0;t\u009cb"}, "agent-exec", true, "")
+	})
+	if strings.ContainsRune(raw, 0x9d) || strings.ContainsRune(raw, 0x9c) {
+		t.Errorf("raw output = %q, want C1 controls removed", raw)
+	}
 	resp := &controlpb.ControlResponse{Error: "cp: exit 1: \x1b]0;t\x07bad"}
 	if err := ctlPrintResponse(resp, "agent-exec", false, ""); err == nil || err.Error() != "command failed: cp: exit 1: bad" {
 		t.Errorf("err = %v, want stripped error", err)

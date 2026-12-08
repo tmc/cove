@@ -1856,8 +1856,9 @@ func resolveControlTokenForSocket(sock string) string {
 // ctlPrintResponse handles formatting and output of a control response.
 func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool, outputFile string) error {
 	if raw {
+		// protojson escapes C0 controls but not the C1 range.
 		data, _ := protojsonMarshaler.Marshal(resp)
-		fmt.Println(string(data))
+		fmt.Println(termfilter.Text(string(data)))
 		return nil
 	}
 
@@ -1886,7 +1887,7 @@ func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool,
 
 	if cmdType == "agent-sshd" {
 		if rendered := controlclient.FormatAgentSSHDResponse(resp); rendered != "" {
-			fmt.Print(rendered)
+			fmt.Print(termfilter.Text(rendered))
 			return nil
 		}
 	}
@@ -1894,7 +1895,7 @@ func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool,
 	// Newer commands carry results in typed proto Result fields rather than
 	// the legacy resp.Data string. Render those before falling back to Data.
 	if rendered := controlclient.FormatOperationsResponse(resp); rendered != "" {
-		fmt.Print(rendered)
+		fmt.Print(termfilter.Text(rendered))
 		return nil
 	}
 

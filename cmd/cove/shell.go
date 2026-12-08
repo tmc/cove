@@ -229,8 +229,9 @@ func runShellSession(ctx context.Context, sock, token, vmName string, argv []str
 		out, errOut = termfilter.NewWriter(stdout), termfilter.NewWriter(stderr)
 		if term.IsTerminal(int(stdout.Fd())) {
 			// Do not let the guest leave attributes such as
-			// concealed text set on the host terminal.
-			defer io.WriteString(stdout, "\x1b[0m")
+			// concealed text, or the line-drawing character set,
+			// in effect on the host terminal.
+			defer io.WriteString(stdout, "\x1b[0m\x1b(B")
 		}
 	} else if sandboxed {
 		fmt.Fprintln(stderr, "cove: -raw: passing output of a sandboxed VM to the terminal unfiltered")

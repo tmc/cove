@@ -6,10 +6,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tmc/cove/internal/vmconfig"
 	"github.com/tmc/cove/internal/vmrun"
 )
 
@@ -173,5 +175,36 @@ func TestServeAgentExecAttachReportsSandboxed(t *testing.T) {
 				t.Errorf("sandboxed = %v, want %v", attached["sandboxed"], tt.want)
 			}
 		})
+	}
+}
+
+func TestParseExecArgsOutputFlags(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeTreeVM(t, "vm", vmconfig.Config{})
+	tests := []struct {
+		args     []string
+		want     guestOutput
+		wantArgv []string
+		wantErr  bool
+	}{
+		{[]string{"-raw", "vm", "ls"}, guestOutputRaw, []string{"ls"}, false},
+		{[]string{"--sanitize", "-vm", "vm", "ls"}, guestOutputSanitize, []string{"ls"}, false},
+		{[]string{"-it", "-sanitize", "vm", "bash"}, guestOutputSanitize, []string{"bash"}, false},
+		// As with docker exec, flags after the VM name belong to the guest command.
+		{[]string{"vm", "-raw", "ls"}, guestOutputAuto, []string{"-raw", "ls"}, false},
+		{[]string{"-raw", "-sanitize", "vm", "ls"}, 0, nil, true},
+	}
+	for _, tt := range tests {
+		opts, _, argv, err := parseExecArgs(tt.args)
+		if err == nil {
+			var mode guestOutput
+			mode, err = opts.output.mode()
+			if err == nil && (mode != tt.want || !slices.Equal(argv, tt.wantArgv)) {
+				t.Errorf("parseExecArgs(%q): mode %v argv %q, want %v %q", tt.args, mode, argv, tt.want, tt.wantArgv)
+			}
+		}
+		if (err != nil) != tt.wantErr {
+			t.Errorf("parseExecArgs(%q): err = %v, wantErr %v", tt.args, err, tt.wantErr)
+		}
 	}
 }
