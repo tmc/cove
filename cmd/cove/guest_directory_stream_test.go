@@ -246,3 +246,82 @@ func TestCopyDirectoryToHostHostileArchive(t *testing.T) {
 		})
 	}
 }
+
+// TestGuestDirectoryExportScriptRealTree runs the export script with the
+// host's tar over a tree with links, a long name, a sparse file and a
+// read-only directory, so the extractor sees real tar output.
+func TestGuestDirectoryExportScriptRealTree(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	long := filepath.Join(source, strings.Repeat("d", 100), strings.Repeat("f", 100))
+	for _, dir := range []string{filepath.Dir(long), filepath.Join(source, "ro")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{"plain": "plain", "ro/child": "child", long: "long"}
+	for name, body := range files {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(source, name)
+		}
+		if err := os.WriteFile(name, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(source, "ro"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(source, "ro"), 0o755) })
+	if err := os.Symlink("/etc/passwd", filepath.Join(source, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(source, "plain"), filepath.Join(source, "hard")); err != nil {
+		t.Fatal(err)
+	}
+	sparse, err := os.Create(filepath.Join(source, "sparse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sparse.Truncate(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	sparse.Close()
+
+	archive, err := exec.Command("/bin/sh", "-c", guestDirectoryExportScript, "test", source).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(root, "destination")
+	skips, err := copyDirectoryToHost(context.Background(), dest, false, func(w io.Writer) error { _, err := w.Write(archive); return err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skips.Symlinks != 1 || skips.Hardlinks != 1 || skips.Total() != 2 {
+		t.Errorf("skips = %+v, want 1 symlink and 1 hard link", skips)
+	}
+	// tar stores the first name of a hard-linked pair as the file.
+	var plain int
+	for _, name := range []string{"plain", "hard"} {
+		if data, err := os.ReadFile(filepath.Join(dest, name)); err == nil && string(data) == "plain" {
+			plain++
+		}
+	}
+	if plain != 1 {
+		t.Errorf("got %d copies of the hard-linked file, want 1", plain)
+	}
+	rel, _ := filepath.Rel(source, long)
+	for name, want := range map[string]string{rel: "long", "ro/child": "child"} {
+		if data, err := os.ReadFile(filepath.Join(dest, name)); err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v", name, data, err)
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(dest, "ro")); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("ro: %v, %v; want 0755", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dest, "sparse")); err != nil || fi.Size() != 1<<20 {
+		t.Errorf("sparse: %v, %v", fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "link")); !os.IsNotExist(err) {
+		t.Errorf("symlink published: %v", err)
+	}
+}
