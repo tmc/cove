@@ -105,7 +105,7 @@ func NewControlServerWithVMDir(socketPath, vmDirectory string) *ControlServer {
 	}
 	s.startLifecycleContext()
 	s.bridge = controlserver.NewAgentBridge(s)
-	s.network = controlserver.NewNetworkBridge(s, listenHostVsock)
+	s.network = controlserver.NewNetworkBridge(s, s.listenGuestVsock)
 	s.input = controlserver.NewInputBridge(s)
 	s.capture.SetMetrics(s)
 	capture, input := resolveAutomationBackends()

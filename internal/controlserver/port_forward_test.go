@@ -183,8 +183,8 @@ func TestPortForwardManagerErrors(t *testing.T) {
 		{"start nil connector", func(m *PortForwardManager) error { return m.Start(nil, 0, 22) }, "guest connector unavailable"},
 		{"start udp nil connector", func(m *PortForwardManager) error { return m.StartUDP(nil, 0, 22) }, "guest connector unavailable"},
 		{"stop missing", func(m *PortForwardManager) error { return m.Stop(1234) }, "no forward on host port 1234"},
-		{"reverse no listener", func(m *PortForwardManager) error { return m.StartReverse(80, 22) }, "host vsock listener not configured"},
-		{"reverse udp no listener", func(m *PortForwardManager) error { return m.StartReverseUDP(80, 22) }, "host vsock listener not configured"},
+		{"reverse no listener", func(m *PortForwardManager) error { return m.StartReverse(80, 22) }, "vsock listener not configured"},
+		{"reverse udp no listener", func(m *PortForwardManager) error { return m.StartReverseUDP(80, 22) }, "vsock listener not configured"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestPortForwardManagerErrors(t *testing.T) {
 	}
 }
 
-func TestPortForwardManagerUsesInjectedHostVsockListener(t *testing.T) {
+func TestPortForwardManagerUsesInjectedVsockListener(t *testing.T) {
 	var gotPort uint32
 	m := NewPortForwardManager(context.Background(), func(port uint32) (net.Listener, error) {
 		gotPort = port

@@ -2,8 +2,8 @@
 // forwarding manager.
 //
 // PortForwardManager owns the lifecycle of a set of forwards. The
-// platform-specific host vsock listener is injected into
-// PortForwardManager so this package stays portable.
+// VM-scoped vsock listener is injected into PortForwardManager so
+// this package stays portable.
 package controlserver
 
 import (
@@ -19,10 +19,12 @@ import (
 	"github.com/tmc/apple/x/guest/portfwd"
 )
 
-// HostVsockListener binds a host-side vsock listener on port.
-type HostVsockListener func(port uint32) (net.Listener, error)
+// VsockListener listens on port for vsock connections from the guest
+// of the VM that owns the manager. It must not accept connections
+// from any other VM: reverse forwards relay them to host loopback.
+type VsockListener func(port uint32) (net.Listener, error)
 
-// ForwardRelayBasePort and ForwardRelayPortWindow scope the host
+// ForwardRelayBasePort and ForwardRelayPortWindow scope the
 // vsock relay range used by reverse port forwards. Match the values
 // in package main's forward.go.
 var (
@@ -59,31 +61,31 @@ func (pf *PortForward) TotalAccepted() int64 {
 
 // PortForwardManager tracks active port forwards.
 type PortForwardManager struct {
-	mu              sync.Mutex
-	ctx             context.Context
-	listenHostVsock HostVsockListener
-	forwards        map[int]*PortForward // keyed by host port
-	reverse         map[int]*ReversePortForward
-	udp             map[int]*UDPForward
-	udpRev          map[int]*ReverseUDPForward
+	mu          sync.Mutex
+	ctx         context.Context
+	listenVsock VsockListener
+	forwards    map[int]*PortForward // keyed by host port
+	reverse     map[int]*ReversePortForward
+	udp         map[int]*UDPForward
+	udpRev      map[int]*ReverseUDPForward
 }
 
 // NewPortForwardManager creates a new manager.
-func NewPortForwardManager(ctx context.Context, listeners ...HostVsockListener) *PortForwardManager {
+func NewPortForwardManager(ctx context.Context, listeners ...VsockListener) *PortForwardManager {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var listenHostVsock HostVsockListener
+	var listenVsock VsockListener
 	if len(listeners) > 0 {
-		listenHostVsock = listeners[0]
+		listenVsock = listeners[0]
 	}
 	return &PortForwardManager{
-		ctx:             ctx,
-		listenHostVsock: listenHostVsock,
-		forwards:        make(map[int]*PortForward),
-		reverse:         make(map[int]*ReversePortForward),
-		udp:             make(map[int]*UDPForward),
-		udpRev:          make(map[int]*ReverseUDPForward),
+		ctx:         ctx,
+		listenVsock: listenVsock,
+		forwards:    make(map[int]*PortForward),
+		reverse:     make(map[int]*ReversePortForward),
+		udp:         make(map[int]*UDPForward),
+		udpRev:      make(map[int]*ReverseUDPForward),
 	}
 }
 
@@ -155,11 +157,11 @@ func (m *PortForwardManager) StartReverse(hostPort int, guestPort int) error {
 	if _, exists := m.reverse[guestPort]; exists {
 		return fmt.Errorf("guest port %d already reverse-forwarded", guestPort)
 	}
-	if m.listenHostVsock == nil {
-		return fmt.Errorf("host vsock listener not configured")
+	if m.listenVsock == nil {
+		return fmt.Errorf("vsock listener not configured")
 	}
 	relayPort := uint32(ForwardRelayBasePort + guestPort%ForwardRelayPortWindow)
-	ln, err := m.listenHostVsock(relayPort)
+	ln, err := m.listenVsock(relayPort)
 	if err != nil {
 		return fmt.Errorf("listen vsock:%d: %w", relayPort, err)
 	}
@@ -184,11 +186,11 @@ func (m *PortForwardManager) StartReverseUDP(hostPort int, guestPort int) error 
 	if _, exists := m.udpRev[guestPort]; exists {
 		return fmt.Errorf("guest udp port %d already reverse-forwarded", guestPort)
 	}
-	if m.listenHostVsock == nil {
-		return fmt.Errorf("host vsock listener not configured")
+	if m.listenVsock == nil {
+		return fmt.Errorf("vsock listener not configured")
 	}
 	relayPort := relayPortFor(guestPort)
-	ln, err := m.listenHostVsock(relayPort)
+	ln, err := m.listenVsock(relayPort)
 	if err != nil {
 		return fmt.Errorf("listen vsock:%d: %w", relayPort, err)
 	}
