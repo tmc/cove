@@ -22,7 +22,7 @@ io=$(ioreg -l 2>/dev/null) && [ -n "$io" ] && echo ioreg=ok || echo ioreg=failed
 echo "virtio_total=$(printf '%s\n' "$io" | grep -c '"IOClass" = "AppleVirtIO')"
 echo "virtiofs=$(printf '%s\n' "$io" | grep -c '"IOClass" = "AppleVirtIOFS')"
 echo "virtionet=$(printf '%s\n' "$io" | grep -ci '"IOClass" = "AppleVirtIONet')"
-route -n get default >/dev/null 2>&1 && echo defroute4=yes || echo defroute4=no
-route -n get -inet6 default >/dev/null 2>&1 && echo defroute6=yes || echo defroute6=no
+route -n get default 2>/dev/null | grep -q "interface:" && echo defroute4=yes || echo defroute4=no
+route -n get -inet6 default 2>/dev/null | grep -q "interface:" && echo defroute6=yes || echo defroute6=no
 echo "ifaces=$(ifconfig -l 2>/dev/null)"
 echo probe=done
