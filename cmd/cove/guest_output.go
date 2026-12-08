@@ -63,9 +63,12 @@ func (m guestOutput) filter(sandboxed bool) bool {
 // hardened marker. It reports true if the marker cannot be checked.
 func vmMarkedHardened(name string) bool {
 	dir, ok := vmconfig.ExistingPath(name)
-	if !ok {
-		return false
-	}
+	return ok && vmDirMarkedHardened(dir)
+}
+
+// vmDirMarkedHardened reports whether dir carries the hardened marker.
+// It reports true if the marker cannot be checked.
+func vmDirMarkedHardened(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, hardenedMarkerFile))
 	return !os.IsNotExist(err)
 }

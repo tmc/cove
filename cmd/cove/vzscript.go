@@ -126,6 +126,7 @@ type vzscriptConfig struct {
 	logWriter            io.Writer
 	streamOut            io.Writer
 	streamErr            io.Writer
+	sanitize             bool     // filter guest output; see guestOutput
 	env                  []string // extra environment variables (KEY=VALUE)
 	hostLogFile          *os.File // persistent log file in VM directory
 	controlSrv           *ControlServer
