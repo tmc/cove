@@ -1323,10 +1323,8 @@ func (s *ControlServer) handleAgentCopyDirFromGuest(ctx context.Context, a *agen
 		}
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	args := []string{"/bin/sh", "-c", guestDirectoryExportScript, "vz-cp-tar", path.Clean(guestDir)}
-	skips, err := copyDirectoryToHost(ctx, hostDir, overwrite, func(w io.Writer) error {
+	skips, err := copyDirectoryToHost(ctx, hostDir, overwrite, func(ctx context.Context, w io.Writer) error {
 		var stream agentstate.ExecStreamReceiver
 		var err error
 		if ua != nil {

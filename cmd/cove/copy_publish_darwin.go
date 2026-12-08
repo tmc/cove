@@ -59,8 +59,13 @@ func copyFileToHost(ctx context.Context, dest string, overwrite bool, copy func(
 // stream comes from the guest, so it is extracted by agent.ExtractGuestDir,
 // which creates only regular files and directories beneath the stage and
 // reports the entries it skipped.
-func copyDirectoryToHost(ctx context.Context, dest string, overwrite bool, copy func(io.Writer) error) (agentstate.CopyDirSkips, error) {
+//
+// copy receives a context that is canceled when extraction fails, so a
+// guest that stops writing cannot hold the copy open.
+func copyDirectoryToHost(ctx context.Context, dest string, overwrite bool, copy func(context.Context, io.Writer) error) (agentstate.CopyDirSkips, error) {
 	var skips agentstate.CopyDirSkips
+	copyCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stage, err := os.MkdirTemp(filepath.Dir(dest), ".cove-copy-*")
 	if err != nil {
 		return skips, fmt.Errorf("stage host directory: %w", err)
@@ -75,9 +80,12 @@ func copyDirectoryToHost(ctx context.Context, dest string, overwrite bool, copy 
 			err = fmt.Errorf("extract directory: %w", err)
 		}
 		pr.CloseWithError(err)
+		if err != nil {
+			cancel()
+		}
 		done <- err
 	}()
-	copyErr := copy(pw)
+	copyErr := copy(copyCtx, pw)
 	pw.CloseWithError(copyErr)
 	extractErr := <-done
 	// Each side sees the other's error through the pipe; report the cause.

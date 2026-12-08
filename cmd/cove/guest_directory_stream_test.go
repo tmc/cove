@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	pb "github.com/tmc/cove/proto/agentpb"
 )
@@ -102,7 +103,7 @@ func TestGuestDirectoryStreamFailurePreservesDestination(t *testing.T) {
 			if err := tw.Close(); err != nil {
 				t.Fatal(err)
 			}
-			_, err := copyDirectoryToHost(context.Background(), dest, true, func(w io.Writer) error {
+			_, err := copyDirectoryToHost(context.Background(), dest, true, func(_ context.Context, w io.Writer) error {
 				if _, err := w.Write(archive.Bytes()); err != nil {
 					return err
 				}
@@ -142,7 +143,7 @@ func TestGuestDirectoryExportScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(root, "destination")
-	if _, err := copyDirectoryToHost(context.Background(), dest, false, func(w io.Writer) error { _, err := w.Write(archive); return err }); err != nil {
+	if _, err := copyDirectoryToHost(context.Background(), dest, false, func(_ context.Context, w io.Writer) error { _, err := w.Write(archive); return err }); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dest, "data"))
@@ -212,7 +213,7 @@ func TestCopyDirectoryToHostHostileArchive(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			dest := filepath.Join(root, "dest")
-			skips, err := copyDirectoryToHost(context.Background(), dest, false, func(w io.Writer) error {
+			skips, err := copyDirectoryToHost(context.Background(), dest, false, func(_ context.Context, w io.Writer) error {
 				if _, err := w.Write(tt.archive); err != nil {
 					return err
 				}
@@ -292,7 +293,7 @@ func TestGuestDirectoryExportScriptRealTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(root, "destination")
-	skips, err := copyDirectoryToHost(context.Background(), dest, false, func(w io.Writer) error { _, err := w.Write(archive); return err })
+	skips, err := copyDirectoryToHost(context.Background(), dest, false, func(_ context.Context, w io.Writer) error { _, err := w.Write(archive); return err })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,5 +324,33 @@ func TestGuestDirectoryExportScriptRealTree(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dest, "link")); !os.IsNotExist(err) {
 		t.Errorf("symlink published: %v", err)
+	}
+}
+
+func TestCopyDirectoryToHostCancelsSilentGuest(t *testing.T) {
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	if err := tw.WriteHeader(&tar.Header{Name: "src/../../escape", Mode: 0o644}); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "dest")
+	done := make(chan error, 1)
+	go func() {
+		_, err := copyDirectoryToHost(context.Background(), dest, false, func(ctx context.Context, w io.Writer) error {
+			if _, err := w.Write(archive.Bytes()); err != nil {
+				return err
+			}
+			<-ctx.Done() // a guest that stops writing after a bad entry
+			return ctx.Err()
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), `contains ".."`) {
+			t.Fatalf("error = %v, want the extraction error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("copy was not canceled after extraction failed")
 	}
 }

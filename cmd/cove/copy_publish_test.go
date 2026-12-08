@@ -114,7 +114,7 @@ func TestCopyDirectoryToHostInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	tw.Write([]byte("partial"))
-	_, err := copyDirectoryToHost(context.Background(), dest, true, func(w io.Writer) error { _, err := w.Write(archive.Bytes()); return err })
+	_, err := copyDirectoryToHost(context.Background(), dest, true, func(_ context.Context, w io.Writer) error { _, err := w.Write(archive.Bytes()); return err })
 	if err == nil {
 		t.Fatal("truncated archive succeeded")
 	}
