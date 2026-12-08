@@ -62,7 +62,8 @@ For untrusted code that must not reach the network or the host, add `-hardened`.
 - cold boots: it ignores the base VM's suspend state and leaves it untouched;
 - rejects `-disk`, `-http`, `-vnc`, `-gdb`, `-port-forward`, `-proxy`, `-usb`, `-block`, `-clipboard`, `-rosetta`, `-pprof` (and `VZMAC_PPROF`), `-provision-user` and `-fork-from`;
 - runs at `-sandbox-level minimal`, and rejects any other explicit level: `strict` and `-host-containment` remove vsock, and `off` contradicts `-hardened`;
-- refuses to start while the base VM is running.
+- refuses to start while the base VM is running, and keeps the base VM from starting until the clone is made;
+- caps the clone's directory with an APFS quota of its disk size plus 1 GB, so the guest cannot use more host disk than its virtual disk. If the host has no APFS directory quotas, it warns and runs without one.
 
 The vsock device stays, so `cove exec` and `cove ctl` still reach the guest agent in the clone. The clone gets its own `control.token`.
 

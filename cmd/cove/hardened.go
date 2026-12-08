@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/tmc/cove/internal/vmconfig"
+	"github.com/tmc/cove/internal/vmquota"
 	"github.com/tmc/cove/internal/vmrun"
 )
 
@@ -271,6 +272,68 @@ func prepareHardenedClone(w io.Writer, sourceDir, cloneDir string) error {
 		}
 	}
 	return nil
+}
+
+// Tests replace these.
+var (
+	hardenedQuotaSupported = vmquota.APFSQuotaSupported
+	applyHardenedQuota     = vmquota.ApplyAPFSQuota
+)
+
+// hardenedQuotaHeadroomGB is added to the clone's size for files the
+// run writes beside the disk: logs, the control token, NVRAM growth.
+const hardenedQuotaHeadroomGB = 1
+
+// limitHardenedClone puts an APFS directory quota on a hardened clone.
+// Its disk is a copy-on-write clone, so every block the guest writes
+// allocates a new host block; without a quota a guest can fill the
+// host volume up to the virtual disk size. The quota is the clone's
+// logical size (the full virtual disk plus aux and NVRAM files) plus
+// headroom, so the guest can still use its whole disk.
+//
+// A missing quota is reported, not fatal: the guest's writes stay
+// bounded by the virtual disk size, which a -hardened run cannot
+// change, and refusing would make -hardened unusable on hosts whose
+// diskutil has no setQuota verb.
+func limitHardenedClone(w io.Writer, cloneDir string) {
+	gb, err := hardenedQuotaGB(cloneDir)
+	if err != nil {
+		fmt.Fprintf(w, "warning: hardened clone: no disk quota: %v\n", err)
+		return
+	}
+	if !hardenedQuotaSupported() {
+		fmt.Fprintf(w, "warning: hardened clone: this host has no APFS directory quotas; the guest can use up to %d GB of host disk\n", gb)
+		return
+	}
+	if err := applyHardenedQuota(cloneDir, gb); err != nil {
+		fmt.Fprintf(w, "warning: hardened clone: no disk quota; the guest can use up to %d GB of host disk: %v\n", gb, err)
+	}
+}
+
+// hardenedQuotaGB returns the quota for a hardened clone in GB: the
+// logical size of its files, rounded up, plus headroom. diskutil reads
+// the quota's "g" suffix as 10^9 bytes, so the unit here is the same.
+func hardenedQuotaGB(cloneDir string) (uint64, error) {
+	var total uint64
+	err := filepath.WalkDir(cloneDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		total += uint64(info.Size())
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("size clone: %w", err)
+	}
+	const gb = 1e9
+	return (total+gb-1)/gb + hardenedQuotaHeadroomGB, nil
 }
 
 // lockHardenedSource takes the source VM's run lock, failing if the

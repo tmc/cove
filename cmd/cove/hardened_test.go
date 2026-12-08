@@ -22,6 +22,10 @@ func isolateHardenedTestHome(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(vmconfig.StateDirEnv, filepath.Join(home, ".vz"))
+	oldSupported, oldApply := hardenedQuotaSupported, applyHardenedQuota
+	t.Cleanup(func() { hardenedQuotaSupported, applyHardenedQuota = oldSupported, oldApply })
+	hardenedQuotaSupported = func() bool { return true }
+	applyHardenedQuota = func(string, uint64) error { return nil }
 	return home
 }
 
@@ -510,6 +514,11 @@ func TestRunVMWithConfigHardenedHoldsSourceLock(t *testing.T) {
 				return nil
 			}
 			hooks.CleanupDisposableClone = os.RemoveAll
+			var quotaDirs []string
+			applyHardenedQuota = func(dir string, gb uint64) error {
+				quotaDirs = append(quotaDirs, dir)
+				return nil
+			}
 
 			cfg := currentRunConfig()
 			cfg.VM = vmSelection{Name: "source", Directory: source}
@@ -538,6 +547,12 @@ func TestRunVMWithConfigHardenedHoldsSourceLock(t *testing.T) {
 			}
 			if sourceHeld() {
 				t.Error("source run.lock held after the run")
+			}
+			if want := []string{clonePath}; tt.wantBoots && !reflect.DeepEqual(quotaDirs, want) {
+				t.Errorf("quota applied to %q, want %q", quotaDirs, want)
+			}
+			if !tt.wantBoots && len(quotaDirs) > 0 {
+				t.Errorf("quota applied to %q for a failed clone", quotaDirs)
 			}
 		})
 	}
@@ -674,5 +689,83 @@ func TestRunWillResumeFromSuspendSkipResume(t *testing.T) {
 	}
 	if runWillResumeFromSuspend(vmrun.RunConfig{SkipResume: true}, target) {
 		t.Fatal("runWillResumeFromSuspend() = true with SkipResume")
+	}
+}
+
+func TestHardenedQuotaGB(t *testing.T) {
+	const gib = 1 << 30
+	tests := []struct {
+		name  string
+		sizes map[string]int64
+		want  uint64
+	}{
+		{"empty", nil, 1},
+		{"64 GiB disk", map[string]int64{"disk.img": 64 * gib, "aux.img": 32 << 20}, 70},
+		{"exact", map[string]int64{"disk.img": 8e9}, 9},
+		{"one over", map[string]int64{"disk.img": 8e9, "aux.img": 1}, 10},
+		{"nested", map[string]int64{"disk.img": 1e9, "logs/run.log": 1}, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, size := range tt.sizes {
+				path := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Truncate(size); err != nil {
+					t.Fatal(err)
+				}
+				f.Close()
+			}
+			got, err := hardenedQuotaGB(dir)
+			if err != nil || got != tt.want {
+				t.Fatalf("hardenedQuotaGB() = %d, %v; want %d", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLimitHardenedClone(t *testing.T) {
+	isolateHardenedTestHome(t)
+	tests := []struct {
+		name      string
+		supported bool
+		applyErr  error
+		wantApply bool
+		wantWarn  string
+	}{
+		{name: "applied", supported: true, wantApply: true},
+		{name: "unsupported", wantWarn: "no APFS directory quotas"},
+		{name: "apply fails", supported: true, applyErr: errors.New("boom"), wantApply: true, wantWarn: "no disk quota"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "disk.img"), []byte("d"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			hardenedQuotaSupported = func() bool { return tt.supported }
+			var applied bool
+			applyHardenedQuota = func(got string, gb uint64) error {
+				applied = true
+				if got != dir || gb != 2 {
+					t.Errorf("applyHardenedQuota(%q, %d), want (%q, 2)", got, gb, dir)
+				}
+				return tt.applyErr
+			}
+			var w bytes.Buffer
+			limitHardenedClone(&w, dir)
+			if applied != tt.wantApply {
+				t.Errorf("applied = %v, want %v", applied, tt.wantApply)
+			}
+			if tt.wantWarn == "" && w.Len() > 0 || !strings.Contains(w.String(), tt.wantWarn) {
+				t.Errorf("output = %q, want warning %q", w.String(), tt.wantWarn)
+			}
+		})
 	}
 }

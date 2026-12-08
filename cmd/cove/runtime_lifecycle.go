@@ -301,6 +301,8 @@ func runVMWithConfig(cfg RunConfig) error {
 				if cleanupErr := hooks.CleanupDisposableClone(created.Path); cleanupErr != nil {
 					fmt.Fprintf(cfg.Stderr, "warning: cleanup hardened clone: %v\n", cleanupErr)
 				}
+			} else {
+				limitHardenedClone(cfg.Stderr, created.Path)
 			}
 		}
 		if releaseErr := sourceLock.Release(); releaseErr != nil {
