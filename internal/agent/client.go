@@ -515,7 +515,8 @@ func (c *AgentClient) CopyReaderToGuest(ctx context.Context, r io.Reader, guestP
 // copyOut streams guestPath from the guest into w and returns the mode
 // the guest reported for it. The guest chooses the declared size, the
 // stream length and the mode, so copyOut enforces the host's copy limit
-// and rejects data beyond the declared size. Callers must sanitize the mode.
+// and rejects a stream longer or shorter than the declared size.
+// Callers must sanitize the mode.
 func (c *AgentClient) copyOut(ctx context.Context, guestPath string, w io.Writer) (os.FileMode, error) {
 	stream, err := c.client.CopyOut(ctx, connect.NewRequest(&pb.CopyOutRequest{Path: guestPath}))
 	if err != nil {
@@ -559,6 +560,9 @@ func (c *AgentClient) copyOut(ctx context.Context, guestPath string, w io.Writer
 	}
 	if err := stream.Err(); err != nil {
 		return 0, fmt.Errorf("recv: %w", err)
+	}
+	if received != size {
+		return 0, fmt.Errorf("guest sent %d of its declared %d bytes", received, size)
 	}
 	return os.FileMode(init.Mode), nil
 }

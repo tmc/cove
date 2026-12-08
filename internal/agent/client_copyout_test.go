@@ -138,6 +138,16 @@ func TestCopyFromGuestRejectsHostileStream(t *testing.T) {
 			wantErr: "more than its declared",
 		},
 		{
+			name:    "less data than declared",
+			handler: &hostileCopyOutHandler{chunks: []*pb.CopyOutChunk{initChunk(0o644, 100), dataChunk([]byte("short"))}},
+			wantErr: "sent 5 of its declared 100 bytes",
+		},
+		{
+			name:    "no data after nonzero init",
+			handler: &hostileCopyOutHandler{chunks: []*pb.CopyOutChunk{initChunk(0o644, 1)}},
+			wantErr: "sent 0 of its declared 1 bytes",
+		},
+		{
 			name:    "second init",
 			handler: &hostileCopyOutHandler{chunks: []*pb.CopyOutChunk{initChunk(0o644, 10), initChunk(0o4777, 10)}},
 			wantErr: "unexpected second init",
@@ -172,28 +182,6 @@ func TestCopyFromGuestRejectsHostileStream(t *testing.T) {
 			}
 			assertEmptyDir(t, dir)
 		})
-	}
-}
-
-func TestCopyFromGuestShortStream(t *testing.T) {
-	// A file that shrinks while the guest reads it sends less than it
-	// declared. That is not a host safety problem, so the copy succeeds.
-	client := newTestAgentClient(t, &hostileCopyOutHandler{chunks: []*pb.CopyOutChunk{
-		initChunk(0o644, 100),
-		dataChunk([]byte("short")),
-	}})
-	defer client.Close()
-
-	dest := filepath.Join(t.TempDir(), "out")
-	if err := client.CopyFromGuest(context.Background(), "/guest/file", dest); err != nil {
-		t.Fatalf("CopyFromGuest: %v", err)
-	}
-	data, err := os.ReadFile(dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "short" {
-		t.Errorf("data = %q, want %q", data, "short")
 	}
 }
 
@@ -297,6 +285,7 @@ func FuzzCopyFromGuest(f *testing.F) {
 	full := grpcFrames(f, initChunk(0o644, 5), dataChunk([]byte("hello")))
 	f.Add(full)
 	f.Add(full[:len(full)-2]) // truncated frame
+	f.Add(grpcFrames(f, initChunk(0o644, 100), dataChunk([]byte("short"))))
 	f.Add(grpcFrames(f, initChunk(uint32(os.ModeSetuid|0o777), 1), dataChunk([]byte("x"))))
 	f.Add(grpcFrames(f, initChunk(0o7777, 1), dataChunk([]byte("x"))))
 	f.Add(grpcFrames(f, initChunk(uint32(os.ModeDir|0o755), 0)))
