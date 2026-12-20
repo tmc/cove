@@ -81,7 +81,11 @@ func TestClipboardCLIEmpty(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestClipboardCLIEmpty$")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestClipboardCLIEmpty$")
 	cmd.Env = append(os.Environ(), "COVE_TEST_CLIPBOARD_CLI_CHILD=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clipboard CLI: %v\n%s", err, out)

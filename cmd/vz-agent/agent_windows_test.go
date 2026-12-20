@@ -58,7 +58,11 @@ func TestWindowsSignalExec(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWindowsSignalExec$")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestWindowsSignalExec$")
 	cmd.Env = append(os.Environ(), "COVE_SIGNAL_TEST_CHILD=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

@@ -100,7 +100,7 @@ func TestAgentStopAcrossProcesses(t *testing.T) {
 	defer windows.CloseHandle(owner)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgentStopChild$", "-test.v")
+	cmd := exec.CommandContext(ctx, testExecutable(t), "-test.run=^TestAgentStopChild$", "-test.v")
 	cmd.Env = append(os.Environ(), "COVE_TEST_STOP_CHILD_EVENT="+name)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

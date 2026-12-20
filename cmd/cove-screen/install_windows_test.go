@@ -106,7 +106,7 @@ func TestProtectedAgentCopy(t *testing.T) {
 		t.Fatal("create restricted access-test token:", callErr)
 	}
 	defer primary.Close()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestProtectedAgentAccessChild$", "-test.v")
+	cmd := exec.Command(testExecutable(t), "-test.run=^TestProtectedAgentAccessChild$", "-test.v")
 	cmd.Env = append(os.Environ(), "COVE_TEST_PROTECTED_PATH="+dest)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(primary)}
 	if output, err := cmd.CombinedOutput(); err != nil {

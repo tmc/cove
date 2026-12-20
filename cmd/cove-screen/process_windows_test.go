@@ -9,6 +9,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func testExecutable(t *testing.T) string {
+	t.Helper()
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func runStopTestChild() {
 	if len(os.Args) != 4 || os.Args[1] != "--stop-event" {
 		return
@@ -54,7 +63,7 @@ func testSessionAgentProcess(t *testing.T) (*sessionAgentProcess, windows.Handle
 		t.Fatal(err)
 	}
 	defer token.Close()
-	p, err := launchSessionAgent(token, os.Args[0], t.TempDir())
+	p, err := launchSessionAgent(token, testExecutable(t), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
