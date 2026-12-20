@@ -207,6 +207,8 @@ type vzDisplayServer struct {
 	ownsStagingDir         bool
 
 	needKeyframe atomic.Bool
+	playAudio    func(context.Context, io.Reader) error
+	audioActive  atomic.Bool
 
 	controlNotify chan struct{}
 
@@ -240,6 +242,9 @@ func (s *vzDisplayServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	base := "/" + s.token
 	mux.HandleFunc(base, s.handleFrame)
+	if s.playAudio != nil {
+		mux.HandleFunc(base+"/audio", s.handleAudio)
+	}
 	mux.HandleFunc(base+"/control", s.handleControl)
 	mux.HandleFunc(base+"/status", s.handleStatus)
 	mux.HandleFunc(base+"/frame", s.handleGetFrame)
@@ -1791,8 +1796,9 @@ func withGuestClipboardHost(allow bool) vzDisplayOption {
 	}
 }
 
-func newVZDisplayFlagSet(name string) (*flag.FlagSet, *string, *string, *string, *string, *time.Duration, *string, *string, *bool, *string, *string, *string) {
+func newVZDisplayFlagSet(name string, audio *bool) (*flag.FlagSet, *string, *string, *string, *string, *time.Duration, *string, *string, *bool, *string, *string, *string) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.BoolVar(audio, "audio", false, "play cove-audio stereo PCM with ffplay")
 	vm := fs.String("vm", "", "registered VM name")
 	vmDirFlag := fs.String("vm-dir", "", "VM state directory (bypasses the -vm registration lookup)")
 	tokenFlag := fs.String("token", "", "URL path token of at least 32 hex characters (default: <vmDir>/token, else a random token saved there)")
@@ -1811,13 +1817,14 @@ func printVZDisplayUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: cove vz-display [flags]")
 	fmt.Fprintln(w, "\nOpen the Windows-on-VZ display viewer and guest capture receiver.")
 	fmt.Fprintln(w, "\nFlags:")
-	fs, _, _, _, _, _, _, _, _, _, _, _ := newVZDisplayFlagSet("vz-display")
+	fs, _, _, _, _, _, _, _, _, _, _, _ := newVZDisplayFlagSet("vz-display", new(bool))
 	fs.SetOutput(w)
 	fs.PrintDefaults()
 }
 
 func runVZDisplayCommand(env commandEnv, name string, args []string) int {
-	fs, vm, vmDirFlag, tokenFlag, listen, refresh, exportDirFlag, guestRootFlag, clipboardGuestFlag, agentFile, agentSHA256, agentVersion := newVZDisplayFlagSet(name)
+	var audio bool
+	fs, vm, vmDirFlag, tokenFlag, listen, refresh, exportDirFlag, guestRootFlag, clipboardGuestFlag, agentFile, agentSHA256, agentVersion := newVZDisplayFlagSet(name, &audio)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
@@ -1855,6 +1862,14 @@ func runVZDisplayCommand(env commandEnv, name string, args []string) int {
 		func(s *vzDisplayServer) { s.agentArtifact = artifact },
 		withGuestRoot(*guestRootFlag),
 		withGuestClipboardHost(*clipboardGuestFlag),
+	}
+	if audio {
+		play, err := vzAudioPlayer()
+		if err != nil {
+			fmt.Fprintln(env.Stderr, err)
+			return 1
+		}
+		opts = append(opts, func(s *vzDisplayServer) { s.playAudio = play })
 	}
 	if *exportDirFlag != "" {
 		opts = append(opts, withExportDir(*exportDirFlag))
