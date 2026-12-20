@@ -1,25 +1,399 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>coved</title>
   <style>
-    body { font: 14px -apple-system, BlinkMacSystemFont, sans-serif; margin: 24px; color: #111; }
-    table { border-collapse: collapse; width: 100%; margin: 16px 0; }
-    th, td { border-bottom: 1px solid #ddd; padding: 6px 8px; text-align: left; }
-    code, pre { background: #f5f5f5; padding: 2px 4px; }
-    .grid { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 12px; }
-    .metric { border: 1px solid #ddd; padding: 10px; border-radius: 6px; }
+    :root {
+      color-scheme: dark light;
+      --canvas: #07111b;
+      --surface: #0c151f;
+      --surface-raised: #17212c;
+      --stroke-subtle: rgba(190, 207, 219, 0.14);
+      --stroke: rgba(190, 207, 219, 0.24);
+      --content: #becfdb;
+      --content-secondary: rgba(190, 207, 219, 0.68);
+      --content-tertiary: rgba(190, 207, 219, 0.45);
+      --accent: #47e0c2;
+      --accent-container: rgba(71, 224, 194, 0.14);
+      --accent-border: rgba(71, 224, 194, 0.34);
+      --success: #5aca98;
+      --success-container: rgba(90, 202, 152, 0.14);
+      --success-border: rgba(90, 202, 152, 0.34);
+      --warning: #d1b361;
+      --warning-container: rgba(209, 179, 97, 0.15);
+      --warning-border: rgba(209, 179, 97, 0.36);
+      --danger: #dd6866;
+      --danger-container: rgba(221, 104, 102, 0.15);
+      --danger-border: rgba(221, 104, 102, 0.36);
+      --radius-compact: 10px;
+      --radius-card: 12px;
+      --radius-pill: 999px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    }
+
+    @supports (color: color(display-p3 1 1 1)) {
+      :root {
+        --canvas: color(display-p3 0.028 0.066 0.108);
+        --surface: color(display-p3 0.046 0.082 0.122);
+        --surface-raised: color(display-p3 0.089 0.128 0.172);
+        --stroke-subtle: color(display-p3 0.745 0.812 0.858 / 0.14);
+        --stroke: color(display-p3 0.745 0.812 0.858 / 0.24);
+        --content: color(display-p3 0.745 0.812 0.858);
+        --content-secondary: color(display-p3 0.745 0.812 0.858 / 0.68);
+        --content-tertiary: color(display-p3 0.745 0.812 0.858 / 0.45);
+        --accent: color(display-p3 0.318 0.888 0.765);
+        --accent-container: color(display-p3 0.318 0.888 0.765 / 0.14);
+        --accent-border: color(display-p3 0.318 0.888 0.765 / 0.34);
+        --success: color(display-p3 0.351 0.793 0.595);
+        --success-container: color(display-p3 0.351 0.793 0.595 / 0.14);
+        --success-border: color(display-p3 0.351 0.793 0.595 / 0.34);
+        --warning: color(display-p3 0.820 0.701 0.379);
+        --warning-container: color(display-p3 0.820 0.701 0.379 / 0.15);
+        --warning-border: color(display-p3 0.820 0.701 0.379 / 0.36);
+        --danger: color(display-p3 0.866 0.406 0.399);
+        --danger-container: color(display-p3 0.866 0.406 0.399 / 0.15);
+        --danger-border: color(display-p3 0.866 0.406 0.399 / 0.36);
+      }
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        --canvas: #f8fafb;
+        --surface: #fbfcfd;
+        --surface-raised: #ffffff;
+        --stroke-subtle: rgba(34, 40, 46, 0.10);
+        --stroke: rgba(34, 40, 46, 0.18);
+        --content: #22282e;
+        --content-secondary: rgba(34, 40, 46, 0.68);
+        --content-tertiary: rgba(34, 40, 46, 0.48);
+        --accent: #1d6fd4;
+        --accent-container: rgba(29, 111, 212, 0.10);
+        --accent-border: rgba(29, 111, 212, 0.28);
+        --success: #348033;
+        --success-container: rgba(52, 128, 51, 0.10);
+        --success-border: rgba(52, 128, 51, 0.28);
+        --warning: #956800;
+        --warning-container: rgba(149, 104, 0, 0.11);
+        --warning-border: rgba(149, 104, 0, 0.28);
+        --danger: #b83c25;
+        --danger-container: rgba(184, 60, 37, 0.10);
+        --danger-border: rgba(184, 60, 37, 0.28);
+      }
+
+      @supports (color: color(display-p3 1 1 1)) {
+        :root {
+          --canvas: color(display-p3 0.973 0.980 0.984);
+          --surface: color(display-p3 0.985 0.990 0.995);
+          --surface-raised: color(display-p3 1.000 1.000 1.000);
+          --stroke-subtle: color(display-p3 0.135 0.155 0.180 / 0.10);
+          --stroke: color(display-p3 0.135 0.155 0.180 / 0.18);
+          --content: color(display-p3 0.135 0.155 0.180);
+          --content-secondary: color(display-p3 0.135 0.155 0.180 / 0.68);
+          --content-tertiary: color(display-p3 0.135 0.155 0.180 / 0.48);
+          --accent: color(display-p3 0.132 0.435 0.855);
+          --accent-container: color(display-p3 0.132 0.435 0.855 / 0.10);
+          --accent-border: color(display-p3 0.132 0.435 0.855 / 0.28);
+          --success: color(display-p3 0.204 0.501 0.202);
+          --success-container: color(display-p3 0.204 0.501 0.202 / 0.10);
+          --success-border: color(display-p3 0.204 0.501 0.202 / 0.28);
+          --warning: color(display-p3 0.585 0.410 0.000);
+          --warning-container: color(display-p3 0.585 0.410 0.000 / 0.11);
+          --warning-border: color(display-p3 0.585 0.410 0.000 / 0.28);
+          --danger: color(display-p3 0.722 0.237 0.146);
+          --danger-container: color(display-p3 0.722 0.237 0.146 / 0.10);
+          --danger-border: color(display-p3 0.722 0.237 0.146 / 0.28);
+        }
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 28px 24px 48px;
+      background: var(--canvas);
+      color: var(--content);
+      font: 14px/1.5 var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      max-width: 1080px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 18px;
+      margin-bottom: 22px;
+      border-bottom: 1px solid var(--stroke-subtle);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .emblem {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--radius-compact);
+      background: var(--surface-raised);
+      border: 1px solid var(--accent-border);
+      display: grid;
+      place-items: center;
+      color: var(--accent);
+      flex: none;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .subtitle {
+      margin: 2px 0 0;
+      font-size: 12.5px;
+      color: var(--content-secondary);
+    }
+
+    .subtitle a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    .subtitle a:hover {
+      text-decoration: underline;
+    }
+
+    .pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--stroke-subtle);
+      background: var(--surface-raised);
+      color: var(--content);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .pill-sandboxed {
+      background: var(--accent-container);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .pill-running {
+      background: var(--success-container);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .pill-warning {
+      background: var(--warning-container);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+
+    .pill-error {
+      background: var(--danger-container);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .metric {
+      background: var(--surface-raised);
+      border: 1px solid var(--stroke-subtle);
+      border-radius: var(--radius-card);
+      padding: 14px 16px;
+    }
+
+    .metric-label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--content-secondary);
+      margin-bottom: 6px;
+    }
+
+    .metric-value {
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      color: var(--content);
+    }
+
+    .panels {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 18px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--stroke-subtle);
+      border-radius: var(--radius-card);
+      overflow: hidden;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--stroke-subtle);
+      background: var(--surface-raised);
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .panel-meta {
+      font-size: 12px;
+      color: var(--content-tertiary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+    }
+
+    th, td {
+      border-bottom: 1px solid var(--stroke-subtle);
+      padding: 8px 16px;
+      text-align: left;
+      font-size: 12.5px;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    td.num {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--content);
+      white-space: nowrap;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--content);
+      background: var(--surface-raised);
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--stroke-subtle);
+    }
+
+    td code {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: var(--content-secondary);
+    }
+
+    pre#events {
+      margin: 0;
+      padding: 14px 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--content-secondary);
+      overflow-x: auto;
+      max-height: 360px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
   </style>
 </head>
 <body>
-  <h1>coved</h1>
-  <p><a href="/?mode=fleet">fleet view</a> uses <code>cove fleet metrics --json</code> as the matching CLI source.</p>
-  <div class="grid" id="summary"></div>
-  <h2>Metrics</h2>
-  <table><tbody id="metrics"></tbody></table>
-  <h2>Recent Events</h2>
-  <pre id="events"></pre>
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <div class="emblem" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <path d="M14.8 4.4A7 7 0 1 0 14.8 15.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="11.5" cy="10" r="2.2" fill="currentColor"/>
+          </svg>
+        </div>
+        <div>
+          <h1>coved</h1>
+          <p class="subtitle">
+            <a href="/?mode=fleet" id="mode-link">fleet view</a>
+            uses <code>cove fleet metrics --json</code> as the matching CLI source.
+          </p>
+        </div>
+      </div>
+      <div class="pills" id="status-pills">
+        <span class="pill pill-sandboxed"><span class="pill-dot"></span>Sandboxed</span>
+        <span class="pill pill-running" id="health-pill"><span class="pill-dot"></span>Running</span>
+      </div>
+    </header>
+
+    <div class="grid" id="summary"></div>
+
+    <div class="panels">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Metrics</h2>
+          <span class="panel-meta" id="metrics-count"></span>
+        </div>
+        <table><tbody id="metrics"></tbody></table>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Recent Events</h2>
+          <span class="panel-meta" id="events-count"></span>
+        </div>
+        <pre id="events"></pre>
+      </section>
+    </div>
+  </div>
   <script src="/app.js"></script>
 </body>
 </html>
