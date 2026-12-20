@@ -1,0 +1,10 @@
+env HOME=$WORK/home
+
+# doctor qemu -json emits structured readiness JSON with core check names.
+cove-any-exit doctor qemu -json
+check-doctor-json host qemu-system-aarch64 qemu-img efi-code efi-vars-template
+
+# doctor windows-vz -json emits structured readiness JSON with VZ check names.
+cove-any-exit doctor windows-vz -json
+stdout '"qemu_rerun_hint"'
+check-doctor-json host macos-version virtualization-entitlement pmu-emulation-selector gop-shim
