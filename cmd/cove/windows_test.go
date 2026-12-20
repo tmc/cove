@@ -108,6 +108,40 @@ func TestWindowsNativePMU(t *testing.T) {
 	}
 }
 
+func TestWindowsVZExtensions(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		nested bool
+	}{
+		{"ordinary", false},
+		{"nested", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := vz.NewVZGenericPlatformConfiguration()
+			platform := privvz.VZGenericPlatformConfiguration{VZGenericPlatformConfiguration: config}
+			if tt.nested {
+				if !nestedVirtualizationSupported() || !platform.CanSetVirtualizationHostExtensionEnabled() {
+					t.Skip("nested VHE unavailable")
+				}
+				config.SetNestedVirtualizationEnabled(true)
+			}
+			if err := enableWindowsVZExtensions(config); err != nil {
+				t.Fatal(err)
+			}
+			if platform.CanVirtualizationHostExtensionEnabled() {
+				if got, err := platform.VirtualizationHostExtensionEnabled(); err != nil || got != tt.nested {
+					t.Errorf("VHE = %t, %v, want %t", got, err, tt.nested)
+				}
+			}
+			if platform.CanSetFineGrainedTrapsEmulationEnabled() && platform.CanFineGrainTrapsEmulationEnabled() {
+				if got, err := platform.FineGrainTrapsEmulationEnabled(); err != nil || !got {
+					t.Errorf("FGT = %t, %v, want true", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestWindowsAudioOutput(t *testing.T) {
 	t.Setenv("COVE_WINDOWS_MEDIA_TOPOLOGY", "full")
 	config, err := buildWindowsBaseConfigurationForTest(t)

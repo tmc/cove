@@ -267,6 +267,9 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 	if err := enableWindowsVZPMUEmulation(platformConfig, action, rc, hc); err != nil {
 		return config, err
 	}
+	if err := enableWindowsVZExtensions(platformConfig); err != nil {
+		return config, err
+	}
 	machineID := loadOrCreateWindowsMachineIdentifier()
 	platformConfig.SetMachineIdentifier(&machineID)
 	config.SetPlatform(&platformConfig.VZPlatformConfiguration)
@@ -545,6 +548,22 @@ func enableWindowsVZPMUEmulation(platformConfig vz.VZGenericPlatformConfiguratio
 	}
 	if !enabled {
 		return fmt.Errorf("windows VZ launch failed: PMU emulation setting was not retained (preflight: %s); rerun with: %s", cap.summary(), rerun)
+	}
+	return nil
+}
+
+func enableWindowsVZExtensions(config vz.VZGenericPlatformConfiguration) error {
+	platform := pvz.VZGenericPlatformConfiguration{VZGenericPlatformConfiguration: config}
+	// VZ rejects VHE on a non-nested platform even when the selector exists.
+	if platform.CanSetVirtualizationHostExtensionEnabled() && config.IsNestedVirtualizationEnabled() {
+		if err := platform.SetVirtualizationHostExtensionEnabled(true); err != nil {
+			return fmt.Errorf("enable windows VHE: %w", err)
+		}
+	}
+	if platform.CanSetFineGrainedTrapsEmulationEnabled() {
+		if err := platform.SetFineGrainedTrapsEmulationEnabled(true); err != nil {
+			return fmt.Errorf("enable windows FGT emulation: %w", err)
+		}
 	}
 	return nil
 }
