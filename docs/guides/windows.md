@@ -458,8 +458,16 @@ and `cove ctl -vm windows agent-shutdown force` forces it.
   receive QEMU NAT forwards. Repeat custom `COVE_QEMU_AGENT_GUEST_PORT` and
   `COVE_QEMU_USER_AGENT_GUEST_PORT` overrides on each run; saved metadata does
   not restore them. Keep the guest listeners configured to match.
-  The TCP transport is plaintext HTTP protected by a per-VM Bearer token;
-  restrict access to the host's loopback forwards and a trusted guest network.
+  TCP uses plaintext HTTP. Restrict access to loopback forwards and a
+  trusted guest network. Keep the two Bearer tokens separate. The SYSTEM
+  daemon uses `agent-daemon.token` and the limited interactive task uses
+  `agent-user.token`. Host copies live in `<vm>/qemu` and guest copies in
+  `C:\ProgramData\cove`. Pass only the file path with `-auth-token-file`.
+- QEMU guest tools require an administrator at first logon. Setup stages the
+  tools in a protected directory and requests ejection of the OEMDRV disc
+  before logon. If ejection fails, the agent installer stops. Treat the
+  setup ISO as a secret because it contains both tokens. Do not reattach
+  it to a running guest or distribute it with a VM image.
 - Agent `-relay`, `-udp-relay`, and reverse relay options require vsock and are
   unsupported on Windows. Use QEMU networking or SMB for guest connectivity.
 - QEMU monitor unavailable: the VM is not running, or has exited. Serial output
