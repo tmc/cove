@@ -23,6 +23,8 @@ type ProvisionConfig struct {
 	AgentExecutable  string
 	AgentTCPPort     int
 	AgentUserTCPPort int
+	AgentDaemonToken string
+	AgentUserToken   string
 	// SpiceGuestToolsExecutable, when set, is copied to the autounattend ISO
 	// and installed on first logon for SPICE vdagent clipboard support.
 	SpiceGuestToolsExecutable string
@@ -220,12 +222,26 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 		return "", fmt.Errorf("write autounattend.xml: %w", err)
 	}
 	if config.AgentExecutable != "" {
+		daemonToken := strings.TrimSpace(config.AgentDaemonToken)
+		userToken := strings.TrimSpace(config.AgentUserToken)
+		if daemonToken == "" || userToken == "" {
+			return "", fmt.Errorf("windows vz-agent provisioning requires both AgentDaemonToken and AgentUserToken")
+		}
+		if daemonToken == userToken {
+			return "", fmt.Errorf("windows vz-agent daemon and user tokens must be distinct")
+		}
 		agentData, err := os.ReadFile(config.AgentExecutable)
 		if err != nil {
 			return "", fmt.Errorf("read vz-agent executable: %w", err)
 		}
 		if err := os.WriteFile(filepath.Join(tmp, "vz-agent.exe"), agentData, 0644); err != nil {
 			return "", fmt.Errorf("write vz-agent.exe: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-daemon.token"), []byte(daemonToken+"\n"), 0600); err != nil {
+			return "", fmt.Errorf("write agent-daemon.token: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-user.token"), []byte(userToken+"\n"), 0600); err != nil {
+			return "", fmt.Errorf("write agent-user.token: %w", err)
 		}
 		if err := os.WriteFile(filepath.Join(tmp, "install-vz-agent.ps1"), []byte(windowsAgentInstallScript(config.AgentTCPPort, config.AgentUserTCPPort)), 0644); err != nil {
 			return "", fmt.Errorf("write install-vz-agent.ps1: %w", err)
@@ -484,6 +500,19 @@ $Source = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Roo
 if (-not $Source) { throw 'vz-agent.exe not found on attached media' }
 $Agent = Join-Path $Root 'vz-agent.exe'
 Copy-Item -Force $Source $Agent
+$DaemonTokenSource = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'agent-daemon.token' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $DaemonTokenSource) { throw 'agent-daemon.token not found on attached media' }
+$DaemonToken = Join-Path $Root 'agent-daemon.token'
+Copy-Item -Force $DaemonTokenSource $DaemonToken
+& icacls.exe $DaemonToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "failed to set ACL on $DaemonToken" }
+$UserTokenSource = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'agent-user.token' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $UserTokenSource) { throw 'agent-user.token not found on attached media' }
+$UserToken = Join-Path $Root 'agent-user.token'
+$CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+Copy-Item -Force $UserTokenSource $UserToken
+& icacls.exe $UserToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${CurrentUser}:(R)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "failed to set ACL on $UserToken" }
 try {
   New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Protocol TCP -LocalPort %d,%d -Profile Any -ErrorAction SilentlyContinue | Out-Null
   New-NetFirewallRule -DisplayName 'Cove vz-agent executable' -Direction Inbound -Action Allow -Program $Agent -Profile Any -ErrorAction SilentlyContinue | Out-Null
@@ -493,19 +522,18 @@ try { Unregister-ScheduledTask -TaskName 'cove-vz-agent' -Confirm:$false -ErrorA
 try { Unregister-ScheduledTask -TaskName 'cove-vz-agent-user' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 & sc.exe stop cove-vz-agent | Out-Null
 & sc.exe delete cove-vz-agent | Out-Null
-$Action = New-ScheduledTaskAction -Execute $Agent -Argument '-mode daemon -tcp-listen 0.0.0.0:%d'
+$Action = New-ScheduledTaskAction -Execute $Agent -Argument ('-mode daemon -tcp-listen 0.0.0.0:%d -auth-token-file "' + $DaemonToken + '"')
 $Trigger = New-ScheduledTaskTrigger -AtStartup
 $Principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest
 Register-ScheduledTask -TaskName 'cove-vz-agent' -Action $Action -Trigger $Trigger -Principal $Principal -Force | Out-Null
 Start-ScheduledTask -TaskName 'cove-vz-agent'
-$UserArg = '-mode agent -tcp-listen 0.0.0.0:%d'
+$UserArg = '-mode agent -tcp-listen 0.0.0.0:%d -auth-token-file "' + $UserToken + '"'
 $RunValue = '"' + $Agent + '" ' + $UserArg
 try {
   New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Force | Out-Null
   New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CoveVZAgentUser' -Value $RunValue -PropertyType String -Force | Out-Null
 } catch {}
 try {
-  $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
   $UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
   $UserTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
   $UserPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest

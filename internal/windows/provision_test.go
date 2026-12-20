@@ -275,11 +275,15 @@ done
 test -n "$out"
 test -f "$last/autounattend.xml"
 test -f "$last/vz-agent.exe"
+test -f "$last/agent-daemon.token"
+test -f "$last/agent-user.token"
 test -f "$last/install-vz-agent.ps1"
 test -f "$last/spice-guest-tools.exe"
 test -f "$last/install-spice-guest-tools.ps1"
-	grep -q -- '-tcp-listen 0.0.0.0:2024' "$last/install-vz-agent.ps1"
-		grep -q -- '-tcp-listen 0.0.0.0:2025' "$last/install-vz-agent.ps1"
+	grep -q -- '-tcp-listen 0.0.0.0:2024 -auth-token-file' "$last/install-vz-agent.ps1"
+		grep -q -- '-tcp-listen 0.0.0.0:2025 -auth-token-file' "$last/install-vz-agent.ps1"
+		grep -q -- "icacls.exe \$DaemonToken /inheritance:r /grant:r '\*S-1-5-18:(F)' '\*S-1-5-32-544:(F)'" "$last/install-vz-agent.ps1"
+		grep -q -- 'icacls.exe $UserToken /inheritance:r /grant:r' "$last/install-vz-agent.ps1"
 		grep -q -- 'Cove vz-agent executable' "$last/install-vz-agent.ps1"
 		grep -q -- '-Program $Agent' "$last/install-vz-agent.ps1"
 		grep -q -- 'Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False' "$last/install-vz-agent.ps1"
@@ -296,10 +300,25 @@ printf iso >"$out"
 	}
 	t.Setenv("PATH", filepath.Dir(bin)+":/usr/bin:/bin")
 
+	if _, err := CreateAutounattendISO(dir, ProvisionConfig{
+		AgentExecutable: agent,
+	}); err == nil {
+		t.Fatal("CreateAutounattendISO succeeded without agent tokens")
+	}
+	if _, err := CreateAutounattendISO(dir, ProvisionConfig{
+		AgentExecutable:  agent,
+		AgentDaemonToken: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		AgentUserToken:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}); err == nil {
+		t.Fatal("CreateAutounattendISO succeeded with identical daemon and user tokens")
+	}
+
 	got, err := CreateAutounattendISO(dir, ProvisionConfig{
 		AgentExecutable:           agent,
 		AgentTCPPort:              2024,
 		AgentUserTCPPort:          2025,
+		AgentDaemonToken:          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		AgentUserToken:            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 		SpiceGuestToolsExecutable: spiceGuestTools,
 	})
 	if err != nil {

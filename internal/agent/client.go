@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,10 +81,24 @@ func NewAgentClient(netConn net.Conn) (*AgentClient, error) {
 
 // NewAgentClientWithDial creates a client that dials a fresh connection as needed.
 func NewAgentClientWithDial(dial func(context.Context) (net.Conn, error), closeFns ...func()) (*AgentClient, error) {
+	return newAgentClientWithDialAndToken(dial, "", closeFns...)
+}
+
+// NewAgentClientWithBearerToken creates a client that sends an Authorization: Bearer
+// header on every RPC and reconnect. It fails closed if token is empty.
+func NewAgentClientWithBearerToken(dial func(context.Context) (net.Conn, error), token string, closeFns ...func()) (*AgentClient, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, fmt.Errorf("empty bearer token")
+	}
+	return newAgentClientWithDialAndToken(dial, token, closeFns...)
+}
+
+func newAgentClientWithDialAndToken(dial func(context.Context) (net.Conn, error), token string, closeFns ...func()) (*AgentClient, error) {
 	if dial == nil {
 		return nil, fmt.Errorf("nil dialer")
 	}
-	httpClient, transport := newH2CClientWithDial(dial)
+	httpClient, transport := newH2CClientWithDialAndToken(dial, token)
 	client := agentpbconnect.NewAgentClient(
 		httpClient,
 		"http://vsock-guest",
@@ -614,10 +629,24 @@ type UserAgentClient struct {
 
 // NewUserAgentClientWithDial creates a user-agent client that dials a fresh connection as needed.
 func NewUserAgentClientWithDial(dial func(context.Context) (net.Conn, error), closeFns ...func()) (*UserAgentClient, error) {
+	return newUserAgentClientWithDialAndToken(dial, "", closeFns...)
+}
+
+// NewUserAgentClientWithBearerToken creates a user-agent client that sends an
+// Authorization: Bearer header on every RPC and reconnect. It fails closed if token is empty.
+func NewUserAgentClientWithBearerToken(dial func(context.Context) (net.Conn, error), token string, closeFns ...func()) (*UserAgentClient, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, fmt.Errorf("empty bearer token")
+	}
+	return newUserAgentClientWithDialAndToken(dial, token, closeFns...)
+}
+
+func newUserAgentClientWithDialAndToken(dial func(context.Context) (net.Conn, error), token string, closeFns ...func()) (*UserAgentClient, error) {
 	if dial == nil {
 		return nil, fmt.Errorf("nil dialer")
 	}
-	httpClient, transport := newH2CClientWithDial(dial)
+	httpClient, transport := newH2CClientWithDialAndToken(dial, token)
 	client := agentpbconnect.NewUserAgentClient(
 		httpClient,
 		"http://vsock-guest-user",
@@ -707,13 +736,32 @@ func (c *UserAgentClient) UserExecStream(ctx context.Context, args []string, env
 }
 
 func newH2CClientWithDial(dial func(context.Context) (net.Conn, error)) (*http.Client, *http2.Transport) {
+	return newH2CClientWithDialAndToken(dial, "")
+}
+
+type bearerAuthTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t *bearerAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer "+t.token)
+	return t.base.RoundTrip(clone)
+}
+
+func newH2CClientWithDialAndToken(dial func(context.Context) (net.Conn, error), token string) (*http.Client, *http2.Transport) {
 	transport := &http2.Transport{
 		AllowHTTP: true,
 		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
 			return dial(ctx)
 		},
 	}
-	return &http.Client{Transport: transport}, transport
+	var rt http.RoundTripper = transport
+	if token != "" {
+		rt = &bearerAuthTransport{base: transport, token: token}
+	}
+	return &http.Client{Transport: rt}, transport
 }
 
 func newOneShotConnDialer(netConn net.Conn) (func(context.Context) (net.Conn, error), func(), error) {
