@@ -17,8 +17,15 @@ and host requirements:
 and `vz`.
 
 On both backends, suspend and resume, snapshots, clone, fork, and the image
-store do not cover Windows VMs. There is no audio device, and no TPM device:
-the unattended install bypasses the Windows TPM 2.0 requirement instead.
+store do not cover Windows VMs. Neither backend supplies a TPM. The unattended
+installer bypasses the Windows TPM 2.0 requirement.
+
+The full VZ configuration includes a VirtIO sound output stream and, when
+`-clipboard` is enabled, a SPICE console port. Audio needs a compatible
+Windows ARM64 sound driver. SPICE needs a VirtIO serial driver and a
+running SPICE guest agent. Check Device Manager for missing drivers if
+these devices appear with Code 28. The viewer's clipboard actions use
+`cove-screen` over NAT and work independently of SPICE.
 
 ## Prerequisites
 
@@ -71,7 +78,11 @@ any stale store aside before the first boot. Cove archives the old store
 under `previous-efi-*` during installation and reuses the new store on
 subsequent boots.
 
-For ISO installation, set `COVE_WINDOWS_GOP_SHIM` to the shim file before
+Check which boot manager the shim expects. The installed shim tested here
+loads `\EFI\Microsoft\Boot\bootmgfw-real.efi`. The installer shim loads
+`bootmgfw.efi` in the same directory.
+
+For ISO installation, set `COVE_WINDOWS_GOP_SHIM` to the installer shim before
 running `doctor` and `up`. Cove uses it on the EFI boot image and leaves
 the ISO read-only. For prepared DMG media, include the shim in the image.
 Cove writes the endpoint to a working copy. A missing host shim produces
@@ -218,7 +229,7 @@ enabled).
   Copy the viewer's `<vmDir>/PUSH.URL` to `C:\Cove\PUSH.URL` in the guest.
   The URL is `http://192.168.64.1:49191/<token>`. Use the same token on
   both sides, with at least 32 hexadecimal characters. The viewer creates
-  a random token in `<vmDir>/token` by default. Replace legacy short tokens
+  a random token in `<vmDir>/token` by default. Replace short or non-hex tokens
   on both sides. Keep the URL private and use a trusted NAT network because
   the transport is plaintext HTTP. For `C:\Cove`, transfer paths must be
   under `C:\Cove\files`.
@@ -234,6 +245,30 @@ enabled).
   - Service worker (invoked by SCM): `cove-screen.exe --service <data-dir>`
   - Stage a hash-verified update from `cove vz-display`:
     `cove-screen.exe --stage-agent <dir> <version> <sha256>`
+
+### Stage and activate a capture update
+
+On the host, pin the artifact by digest and choose a version label.
+
+```bash
+sha=$(shasum -a 256 cove-screen.exe | cut -d ' ' -f 1)
+cove vz-display -vm windows -agent-file ./cove-screen.exe \
+  -agent-version v2 -agent-sha256 "$sha"
+```
+
+In Windows, use the digest from the build host. Run the following from a
+trusted guest console with an existing agent and `C:\Cove\PUSH.URL`.
+
+```powershell
+$sha = '<SHA-256 from the build host>'
+C:\Cove\cove-screen.exe --stage-agent C:\Cove v2 $sha
+```
+
+Staging verifies and saves `C:\Cove\agents\<sha256>\screen.exe`. It leaves
+the running process alone. For foreground capture, stop the old instance
+and launch the staged executable with the same data directory. Keep a
+second way to reach the guest during this switch. Service installation
+requires administrator access and refuses to replace an existing service.
 
 ## QEMU display size
 

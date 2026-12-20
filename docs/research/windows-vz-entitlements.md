@@ -15,6 +15,10 @@ neither QEMU nor an AMFI override. These measurements describe one host.
 | `_VZLinearFramebufferGraphicsDeviceConfiguration` | Requires `com.apple.private.virtualization`. |
 | `_VZPL011SerialPortConfiguration` | Requires `com.apple.private.virtualization`. Keep the default VirtIO serial port. |
 
+The follow-up test on the same macOS build used the public signature.
+`csrutil status` reported a custom configuration with debugging restrictions
+disabled. This run does not establish behavior under stock SIP settings.
+
 The PMU selector remains undocumented. A public entitlement does not
 guarantee that a private selector will remain available on later releases.
 Cove checks both accessors, enables emulation and reads the value back.
@@ -46,5 +50,44 @@ See the [Windows guide](../guides/windows.md) for media and token setup.
   one if absent. Cove archives a previous store during installation.
 - `x/vzkit/exp/serial.Available` tests class presence. Cove separately
   checks the private entitlement before selecting PL011. The same policy
-  applies to the linear framebuffer. Other private switches such as guest
-  type and fine-grained traps have no verified benefit for this boot path.
+  applies to the linear framebuffer.
+
+## CPU and device checks on macOS 27.2.1
+
+| Configuration | Observed result |
+|---|---|
+| PMU, fine-grained traps (FGT), VirtIO output and SPICE console | FGT read back as enabled. Windows 11 24H2 reached the 1920×1080 desktop. |
+| Virtualization Host Extensions (VHE) without nested virtualization | VZ rejected the configuration during validation. |
+| VHE with nested virtualization, with or without FGT | The flag read back as enabled and validation passed. VM start failed with VZErrorDomain code 1. |
+
+Cove keeps VHE off on the standard Windows platform. The nested configuration
+test exercises the bindings without starting a VM. Selector checks and a
+successful readback alone cannot establish boot support.
+
+Windows enumerated the sound and console devices but reported Code 28 for
+both. The VirtIO Ethernet adapter worked. The tested clipboard path used
+the desktop capture agent. Audio playback and SPICE clipboard exchange
+remain unverified.
+
+## Capture agent checks
+
+On a disposable APFS clone of a Windows 11 24H2 installation, the first
+ARM64 agent staged a second build using the viewer's pinned manifest.
+A test supervisor signaled the first process to stop and launched the
+staged executable. The first process exited in 73 ms. Both running image
+digests matched the host builds. A dedicated viewer endpoint isolated
+the new process from the preinstalled logon task.
+
+The guest accepted pointer and keyboard input and returned a clipboard
+marker. A 1 MiB transfer round trip preserved the digest. The host rejected
+invalid paths with HTTP 403. The guest reported `err-path` for reads and
+writes targeting the endpoint file, traversal paths and alternate data
+streams. The endpoint was unchanged and an obsolete `exec:` command
+created no marker. These checks covered foreground capture on an installed
+disk. They did not exercise a fresh Windows installation or SCM registration.
+
+The native agent test binaries passed on Windows ARM64, including desktop
+capture, clipboard, ConPTY, child shutdown, owner loss and job termination.
+One subsequent boot of a modified clone produced no frames within two
+minutes. The same signed host build reached the desktop on a fresh clone
+of the source disk. The cause of the missed boot is unknown.
