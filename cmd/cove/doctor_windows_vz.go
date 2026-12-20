@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 
@@ -68,6 +69,7 @@ Windows ARM64 backend prerequisites.
 
 Checks:
   host                               macOS on Apple Silicon
+  sip                                host System Integrity Protection status (informational)
   macos-version                      macOS version
   virtualization-entitlement         com.apple.security.virtualization entitlement
   private-virtualization-entitlement diagnostic com.apple.private.virtualization status
@@ -87,6 +89,7 @@ func collectWindowsVZDoctorReport() windowsVZDoctorReport {
 
 	checks := []windowsVZDoctorCheck{
 		windowsVZDoctorHostCheck(),
+		windowsVZDoctorSIPCheck(),
 		windowsVZDoctorMacOSCheck(),
 		windowsVZDoctorEntitlementCheck(cap),
 		windowsVZDoctorPrivateEntitlementCheck(cap),
@@ -127,6 +130,15 @@ func writeWindowsVZDoctorReport(w io.Writer, report windowsVZDoctorReport) error
 		fmt.Fprintf(w, "Native Windows VZ does not fall back to qemu. For the supported QEMU/HVF backend, run: %s -iso <path> -user <name>\n", report.QEMURerunHint)
 	}
 	return nil
+}
+
+func windowsVZDoctorSIPCheck() windowsVZDoctorCheck {
+	out, err := exec.Command("/usr/bin/csrutil", "status").Output()
+	line, _, _ := strings.Cut(string(out), "\n")
+	if err != nil || line == "" {
+		line = "System Integrity Protection status unavailable"
+	}
+	return windowsVZDoctorCheck{"sip", "info", line}
 }
 
 func windowsVZDoctorHostCheck() windowsVZDoctorCheck {

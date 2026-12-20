@@ -48,6 +48,7 @@ func TestDoctorWindowsVZJSON(t *testing.T) {
 	}
 	for _, want := range []string{
 		"host",
+		"sip",
 		"macos-version",
 		"virtualization-entitlement",
 		"private-virtualization-entitlement",
