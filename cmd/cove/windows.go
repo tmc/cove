@@ -19,6 +19,8 @@ import (
 	pvz "github.com/tmc/apple/private/virtualization"
 	"github.com/tmc/apple/security"
 	vz "github.com/tmc/apple/virtualization"
+	audiox "github.com/tmc/apple/x/vzkit/audio"
+	"github.com/tmc/apple/x/vzkit/clipboard"
 	configx "github.com/tmc/apple/x/vzkit/config"
 	displayx "github.com/tmc/apple/x/vzkit/display"
 	serialx "github.com/tmc/apple/x/vzkit/exp/serial"
@@ -241,13 +243,24 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 		Keyboard:      true,
 		Pointing:      true,
 		Entropy:       true,
-		Sound:         !minimalTopology && !probeTopology,
 		USBController: true,
 		MemoryBalloon: !minimalTopology,
 		Socket:        !minimalTopology && !probeTopology && sandboxAllowsVsock(),
 	})
 	if err != nil {
 		return config, fmt.Errorf("build windows device config: %w", err)
+	}
+	if !minimalTopology && !probeTopology {
+		if err := audiox.AddDevice(config, audiox.Config{OutputEnabled: true}); err != nil {
+			return config, fmt.Errorf("configure windows audio: %w", err)
+		}
+		if rc.EnableClipboard {
+			device, err := clipboard.NewConfig()
+			if err != nil {
+				return config, fmt.Errorf("configure windows clipboard: %w", err)
+			}
+			config.SetConsoleDevices([]vz.VZConsoleDeviceConfiguration{device.VZConsoleDeviceConfiguration})
+		}
 	}
 
 	platformConfig := vz.NewVZGenericPlatformConfiguration()

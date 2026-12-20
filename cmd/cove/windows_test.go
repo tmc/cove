@@ -108,6 +108,27 @@ func TestWindowsNativePMU(t *testing.T) {
 	}
 }
 
+func TestWindowsAudioOutput(t *testing.T) {
+	t.Setenv("COVE_WINDOWS_MEDIA_TOPOLOGY", "full")
+	config, err := buildWindowsBaseConfigurationForTest(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices := config.AudioDevices()
+	if len(devices) != 1 {
+		t.Fatalf("audio devices = %d, want 1", len(devices))
+	}
+	sound := vz.VZVirtioSoundDeviceConfigurationFromID(devices[0].GetID())
+	streams := sound.Streams()
+	if len(streams) != 1 {
+		t.Fatalf("audio streams = %d, want 1", len(streams))
+	}
+	output := vz.VZVirtioSoundDeviceOutputStreamConfigurationFromID(streams[0].GetID())
+	if output.Sink().GetID() == 0 {
+		t.Fatal("audio output has no host sink")
+	}
+}
+
 func TestWindowsVZDevices(t *testing.T) {
 	old := windowsVZEntitlementProbe
 	t.Cleanup(func() { windowsVZEntitlementProbe = old })
