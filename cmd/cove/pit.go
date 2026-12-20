@@ -546,6 +546,18 @@ func (s *ControlServer) handlePITSave(name string) *controlpb.ControlResponse {
 		StateDescription: func() string {
 			var desc string
 			queue.Sync(func() {
+				// _stateDescription is a private selector that can SIGTRAP the
+				// host on stopped/errored VMs and on OS builds that lack it.
+				// Read it only while the VM is in a live state and only after
+				// probing respondsToSelector.
+				switch vz.VZVirtualMachineState(s.vm.State()) {
+				case vz.VZVirtualMachineStateRunning, vz.VZVirtualMachineStatePaused:
+				default:
+					return
+				}
+				if !objc.RespondsToSelector(s.vm.ID, objc.Sel("_stateDescription")) {
+					return
+				}
 				id := objc.Send[objc.ID](s.vm.ID, objc.Sel("_stateDescription"))
 				if id != 0 {
 					desc = foundation.NSStringFromID(id).String()
