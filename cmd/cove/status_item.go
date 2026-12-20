@@ -132,12 +132,70 @@ func (c *VMStatusItemController) currentState() vz.VZVirtualMachineState {
 	return c.state
 }
 
+func statusItemSymbolName(state vz.VZVirtualMachineState) string {
+	switch state {
+	case vz.VZVirtualMachineStateRunning:
+		return "shield.lefthalf.filled"
+	case vz.VZVirtualMachineStatePaused:
+		return "pause.circle"
+	case vz.VZVirtualMachineStateStopped:
+		return "stop.circle"
+	case vz.VZVirtualMachineStateError:
+		return "exclamationmark.triangle"
+	case vz.VZVirtualMachineStateStarting,
+		vz.VZVirtualMachineStateStopping,
+		vz.VZVirtualMachineStatePausing,
+		vz.VZVirtualMachineStateResuming,
+		vz.VZVirtualMachineStateSaving,
+		vz.VZVirtualMachineStateRestoring:
+		return "arrow.triangle.2.circlepath"
+	default:
+		return "desktopcomputer"
+	}
+}
+
+func (c *VMStatusItemController) isolationSummary() string {
+	if c.hc.VMDir == "" {
+		return "Sandboxed"
+	}
+	folders := LoadSharedFolders(c.hc.VMDir)
+	if len(folders) == 0 {
+		return "Sandboxed · no host shares"
+	}
+	var ro, rw int
+	for _, f := range folders {
+		if f.ReadOnly {
+			ro++
+		} else {
+			rw++
+		}
+	}
+	switch {
+	case ro > 0 && rw > 0:
+		return fmt.Sprintf("Sandboxed · VirtioFS %d :ro, %d :rw", ro, rw)
+	case ro > 0:
+		return fmt.Sprintf("Sandboxed · VirtioFS %d :ro", ro)
+	default:
+		return fmt.Sprintf("Sandboxed · VirtioFS %d :rw", rw)
+	}
+}
+
 func (c *VMStatusItemController) refreshStatusItem() {
 	if c.statusItem.ID == 0 {
 		return
 	}
 	state := c.currentState()
 	button := c.statusItem.Button()
+	img := newTemplateSFSymbol(statusItemSymbolName(state), c.name)
+	if img.ID == 0 {
+		img = newTemplateSFSymbol("desktopcomputer", c.name)
+	}
+	if img.ID != 0 {
+		button.SetImage(&img)
+		button.SetImagePosition(appkit.NSImageLeading)
+	} else {
+		button.SetImagePosition(appkit.NSNoImage)
+	}
 	button.SetTitle(c.buttonTitle())
 	button.SetToolTip(c.tooltipForState(state))
 	c.menu.SetTitle(c.menuTitle())
@@ -169,17 +227,34 @@ func (c *VMStatusItemController) handleMenuNeedsUpdate(_ objc.ID, _ objc.SEL, me
 	menu.SetTitle(c.menuTitle())
 	header := appkit.NewMenuItemWithTitleActionKeyEquivalent("VM: "+c.name, 0, "")
 	header.SetEnabled(false)
+	if img := newTemplateSFSymbol("desktopcomputer", c.name); img.ID != 0 {
+		header.SetImage(&img)
+	}
 	menu.AddItem(&header)
 
 	presentation := statusItemStatePresentation(state)
 	stateItem := appkit.NewMenuItemWithTitleActionKeyEquivalent("State: "+presentation.Label+" ("+c.presentationModeWithWindow(window)+")", 0, "")
 	stateItem.SetEnabled(false)
+	if img := newTemplateSFSymbol(statusItemSymbolName(state), presentation.Label); img.ID != 0 {
+		stateItem.SetImage(&img)
+	}
 	menu.AddItem(&stateItem)
+
+	isolationItem := appkit.NewMenuItemWithTitleActionKeyEquivalent("Isolation: "+c.isolationSummary(), 0, "")
+	isolationItem.SetEnabled(false)
+	if img := newTemplateSFSymbol("lock.shield", "Isolation"); img.ID != 0 {
+		isolationItem.SetImage(&img)
+	}
+	menu.AddItem(&isolationItem)
+
 	if provider, ok := c.screenshots.(interface{ clipboardStatus() clipboardSharingStatus }); ok {
 		status := provider.clipboardStatus()
 		item := appkit.NewMenuItemWithTitleActionKeyEquivalent("Clipboard: "+status.HostToGuestText+"; native "+status.Native, 0, "")
 		item.SetEnabled(false)
 		item.SetToolTip(status.Summary)
+		if img := newTemplateSFSymbol("doc.on.clipboard", "Clipboard"); img.ID != 0 {
+			item.SetImage(&img)
+		}
 		menu.AddItem(&item)
 	}
 

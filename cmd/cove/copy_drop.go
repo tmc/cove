@@ -8,9 +8,11 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/tmc/apple/appkit"
+	"github.com/tmc/apple/corefoundation"
 	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
 	"github.com/tmc/apple/objectivec"
@@ -86,6 +88,194 @@ func copyDropDestinations(folder string, paths []string) []string {
 	return dests
 }
 
+type copyDropHUD struct {
+	container   appkit.NSView
+	titleLabel  appkit.NSTextField
+	detailLabel appkit.NSTextField
+	spinner     appkit.NSProgressIndicator
+	cancelBtn   appkit.NSButton
+	dismissed   bool
+}
+
+var (
+	copyDropCancelMu    sync.Mutex
+	copyDropCancelFuncs = map[objc.ID]func(){}
+	copyDropCancelOnce  sync.Once
+	copyDropCancelObj   objc.ID
+)
+
+func copyDropCancelTarget() objc.ID {
+	copyDropCancelOnce.Do(func() {
+		cls, err := objc.RegisterClass(
+			"CoveCopyDropCancelDelegate",
+			objc.GetClass("NSObject"),
+			nil, nil,
+			[]objc.MethodDef{
+				{Cmd: objc.RegisterName("cancelCopyDrop:"), Fn: handleCopyDropCancel},
+			},
+		)
+		if err != nil {
+			return
+		}
+		copyDropCancelObj = objc.Send[objc.ID](objc.Send[objc.ID](objc.ID(cls), objc.Sel("alloc")), objc.Sel("init"))
+	})
+	return copyDropCancelObj
+}
+
+func handleCopyDropCancel(_ objc.ID, _ objc.SEL, sender objc.ID) {
+	copyDropCancelMu.Lock()
+	fn := copyDropCancelFuncs[sender]
+	delete(copyDropCancelFuncs, sender)
+	copyDropCancelMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func showCopyDropHUD(window appkit.NSWindow, title, detail string, onCancel func()) *copyDropHUD {
+	if window.ID == 0 {
+		return nil
+	}
+	contentViewID := objc.Send[objc.ID](window.ID, objc.Sel("contentView"))
+	if contentViewID == 0 {
+		return nil
+	}
+	contentView := appkit.NSViewFromID(contentViewID)
+	bounds := contentView.Bounds()
+
+	hudWidth := 360.0
+	if maxW := bounds.Size.Width - 32.0; maxW > 200.0 && hudWidth > maxW {
+		hudWidth = maxW
+	}
+	hudHeight := 68.0
+	margin := 18.0
+	hudFrame := corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{
+			X: bounds.Size.Width - hudWidth - margin,
+			Y: margin,
+		},
+		Size: corefoundation.CGSize{Width: hudWidth, Height: hudHeight},
+	}
+
+	container := appkit.NewViewWithFrame(hudFrame)
+	styleDeepHarborCard(container, coveColorSurfaceRaised.withAlpha(0.90), coveColorAccent.withAlpha(0.42), coveCornerRadiusCard, coveBorderWidthSubtle)
+	objc.Send[objc.ID](container.ID, objc.Sel("setAutoresizingMask:"), uint(1|8))
+
+	backdrop := newHUDVisualEffectView(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: 0, Y: 0},
+		Size:   hudFrame.Size,
+	})
+	objc.Send[objc.ID](backdrop.ID, objc.Sel("setAutoresizingMask:"), uint(2|16))
+	container.AddSubview(&backdrop.NSView)
+
+	spinner := newDeepHarborSpinner(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: 14, Y: (hudHeight - 16) / 2},
+		Size:   corefoundation.CGSize{Width: 16, Height: 16},
+	})
+	container.AddSubview(&spinner.NSView)
+
+	fontClass := appkit.GetNSFontClass()
+	textX := 40.0
+	cancelWidth := 62.0
+	textWidth := hudWidth - textX - cancelWidth - 16.0
+
+	titleLabel := appkit.NewTextFieldLabelWithString(title)
+	titleLabel.SetFont(fontClass.SystemFontOfSizeWeight(12.5, 0.25))
+	objc.Send[objc.ID](titleLabel.ID, objc.Sel("setTextColor:"), nsColorDisplayP3(coveColorContent.withAlpha(0.96)))
+	objc.Send[objc.ID](titleLabel.ID, objc.Sel("setBezeled:"), false)
+	objc.Send[objc.ID](titleLabel.ID, objc.Sel("setDrawsBackground:"), false)
+	objc.Send[objc.ID](titleLabel.ID, objc.Sel("setEditable:"), false)
+	objc.Send[objc.ID](titleLabel.ID, objc.Sel("setLineBreakMode:"), int(5))
+	titleLabel.SetFrame(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: textX, Y: 36},
+		Size:   corefoundation.CGSize{Width: textWidth, Height: 18},
+	})
+	container.AddSubview(&titleLabel.NSView)
+
+	detailLabel := appkit.NewTextFieldLabelWithString(detail)
+	detailLabel.SetFont(fontClass.SystemFontOfSizeWeight(11.5, 0.0))
+	objc.Send[objc.ID](detailLabel.ID, objc.Sel("setTextColor:"), nsColorDisplayP3(coveColorContentSecondary))
+	objc.Send[objc.ID](detailLabel.ID, objc.Sel("setBezeled:"), false)
+	objc.Send[objc.ID](detailLabel.ID, objc.Sel("setDrawsBackground:"), false)
+	objc.Send[objc.ID](detailLabel.ID, objc.Sel("setEditable:"), false)
+	objc.Send[objc.ID](detailLabel.ID, objc.Sel("setLineBreakMode:"), int(5))
+	detailLabel.SetFrame(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: textX, Y: 14},
+		Size:   corefoundation.CGSize{Width: textWidth, Height: 18},
+	})
+	container.AddSubview(&detailLabel.NSView)
+
+	var cancelBtn appkit.NSButton
+	if target := copyDropCancelTarget(); target != 0 && onCancel != nil {
+		cancelBtn = appkit.NewButtonWithTitleTargetAction("Cancel", objectivec.ObjectFromID(target), objc.Sel("cancelCopyDrop:"))
+		cancelBtn.SetFont(fontClass.SystemFontOfSizeWeight(11.5, 0.0))
+		cancelBtn.SetFrame(corefoundation.CGRect{
+			Origin: corefoundation.CGPoint{X: hudWidth - cancelWidth - 10, Y: (hudHeight - 24) / 2},
+			Size:   corefoundation.CGSize{Width: cancelWidth, Height: 24},
+		})
+		objc.Send[objc.ID](cancelBtn.ID, objc.Sel("setBezelStyle:"), int(1))
+		copyDropCancelMu.Lock()
+		copyDropCancelFuncs[cancelBtn.ID] = onCancel
+		copyDropCancelMu.Unlock()
+		container.AddSubview(&cancelBtn.NSView)
+	}
+
+	contentView.AddSubview(&container)
+	return &copyDropHUD{
+		container:   container,
+		titleLabel:  titleLabel,
+		detailLabel: detailLabel,
+		spinner:     spinner,
+		cancelBtn:   cancelBtn,
+	}
+}
+
+func (h *copyDropHUD) update(title, detail string) {
+	if h == nil || h.dismissed {
+		return
+	}
+	if title != "" {
+		objc.Send[objc.ID](h.titleLabel.ID, objc.Sel("setStringValue:"), objc.String(title))
+	}
+	if detail != "" {
+		objc.Send[objc.ID](h.detailLabel.ID, objc.Sel("setStringValue:"), objc.String(detail))
+	}
+}
+
+func (h *copyDropHUD) finish(title, detail string, border coveColor, dismissAfterSec float64) {
+	if h == nil || h.dismissed {
+		return
+	}
+	h.spinner.StopAnimation(nil)
+	if h.cancelBtn.ID != 0 {
+		copyDropCancelMu.Lock()
+		delete(copyDropCancelFuncs, h.cancelBtn.ID)
+		copyDropCancelMu.Unlock()
+		objc.Send[struct{}](h.cancelBtn.ID, objc.Sel("setHidden:"), true)
+	}
+	if layer := objc.Send[objc.ID](h.container.ID, objc.Sel("layer")); layer != 0 {
+		objc.Send[objc.ID](layer, objc.Sel("setBorderColor:"), cgColorDisplayP3(border))
+	}
+	h.update(title, detail)
+	foundation.GetTimerClass().ScheduledTimerWithTimeIntervalRepeatsBlock(dismissAfterSec, false, func(_ *foundation.NSTimer) {
+		h.dismiss()
+	})
+}
+
+func (h *copyDropHUD) dismiss() {
+	if h == nil || h.dismissed {
+		return
+	}
+	h.dismissed = true
+	h.spinner.StopAnimation(nil)
+	if h.cancelBtn.ID != 0 {
+		copyDropCancelMu.Lock()
+		delete(copyDropCancelFuncs, h.cancelBtn.ID)
+		copyDropCancelMu.Unlock()
+	}
+	objc.Send[struct{}](h.container.ID, objc.Sel("removeFromSuperview"))
+}
+
 func startCopyDrop(window appkit.NSWindow, vmDirectory string, paths []string, finished func()) {
 	var nonce [12]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -96,16 +286,18 @@ func startCopyDrop(window appkit.NSWindow, vmDirectory string, paths []string, f
 	folder := fmt.Sprintf("Cove-%x", nonce)
 	destinations := copyDropDestinations(folder, paths)
 	ctx, cancel := context.WithCancel(context.Background())
-	alert := appkit.NewNSAlert()
-	alert.SetMessageText("Copying to guest Downloads")
-	alert.SetInformativeText("Connecting to the signed-in guest user…")
-	alert.AddButtonWithTitle("Cancel")
-	var completed bool
-	alert.BeginSheetModalForWindowCompletionHandler(window, func(appkit.NSModalResponse) {
-		if !completed {
+
+	var hud *copyDropHUD
+	hud = showCopyDropHUD(
+		window,
+		"Copying to guest Downloads",
+		"Connecting to the signed-in guest user…",
+		func() {
 			cancel()
-		}
-	})
+			hud.dismiss()
+		},
+	)
+
 	go func() {
 		defer cancel()
 		client := NewControlClient(filepath.Join(vmDirectory, "control.sock"))
@@ -119,10 +311,10 @@ func startCopyDrop(window appkit.NSWindow, vmDirectory string, paths []string, f
 			req := &controlpb.ControlRequest{Type: "agent-cp-stream", Command: &controlpb.ControlRequest_AgentCp{AgentCp: &controlpb.AgentCopyCommand{HostPath: p, GuestPath: dest, ToGuest: true}}}
 			resp, err := client.SendRequestProgressCtx(ctx, req, func(status string) {
 				DispatchAsyncMain(func() {
-					if !completed {
-						alert.SetInformativeText(fmt.Sprintf("File %d of %d: %s\n%s", i+1, len(paths), filepath.Base(p), status))
-						alert.Layout()
-					}
+					hud.update(
+						fmt.Sprintf("Copying %d of %d — %s", i+1, len(paths), filepath.Base(p)),
+						status,
+					)
 				})
 			})
 			if err != nil {
@@ -135,22 +327,30 @@ func startCopyDrop(window appkit.NSWindow, vmDirectory string, paths []string, f
 			}
 		}
 		DispatchAsyncMain(func() {
-			completed = true
-			if alert.Window().SheetParent().GetID() == window.ID {
-				window.EndSheet(alert.Window())
-			}
 			finished()
 			if copyErr != nil {
-				if !errors.Is(copyErr, context.Canceled) {
-					reportGUIError(window, "Copy did not finish", fmt.Errorf("%w; completed files, if any, are in Downloads/%s", copyErr, folder))
+				if errors.Is(copyErr, context.Canceled) {
+					hud.dismiss()
+					return
 				}
+				hud.finish(
+					"Copy did not finish",
+					fmt.Sprintf("%v (Downloads/%s)", copyErr, folder),
+					coveColorDanger.withAlpha(0.75),
+					5.5,
+				)
 				return
 			}
-			done := appkit.NewNSAlert()
-			done.SetMessageText("Files copied")
-			done.SetInformativeText(fmt.Sprintf("%d files saved in the guest's Downloads/%s.", len(paths), folder))
-			done.AddButtonWithTitle("OK")
-			done.BeginSheetModalForWindowCompletionHandler(window, nil)
+			noun := "files"
+			if len(paths) == 1 {
+				noun = "file"
+			}
+			hud.finish(
+				"Files copied",
+				fmt.Sprintf("%d %s saved in Downloads/%s", len(paths), noun, folder),
+				coveColorSuccess.withAlpha(0.75),
+				3.2,
+			)
 		})
 	}()
 }

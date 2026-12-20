@@ -2829,78 +2829,91 @@ func createMessageOverlay(size corefoundation.CGSize, title, subtitle string, wh
 	}
 	overlay := appkit.NewViewWithFrame(frame)
 	objc.Send[objc.ID](overlay.ID, objc.Sel("setWantsLayer:"), true)
-	// Keep overlay synced to VM view size on live window resizes.
 	objc.Send[objc.ID](overlay.ID, objc.Sel("setAutoresizingMask:"), uint(2|16))
 
-	layer := objc.Send[objc.ID](overlay.ID, objc.Sel("layer"))
-	if layer != 0 {
-		bgColor := objc.Send[objc.ID](
-			objc.ID(objc.GetClass("NSColor")),
-			objc.Sel("colorWithWhite:alpha:"),
-			white, alpha,
-		)
-		cgColor := objc.Send[objc.ID](bgColor, objc.Sel("CGColor"))
-		objc.Send[objc.ID](layer, objc.Sel("setBackgroundColor:"), cgColor)
+	backdrop := newHUDVisualEffectView(frame)
+	objc.Send[objc.ID](backdrop.ID, objc.Sel("setAutoresizingMask:"), uint(2|16))
+	overlay.AddSubview(&backdrop.NSView)
+
+	tintAlpha := alpha
+	if tintAlpha <= 0 || tintAlpha > 0.85 {
+		tintAlpha = 0.72
+	}
+	if layer := objc.Send[objc.ID](overlay.ID, objc.Sel("layer")); layer != 0 {
+		objc.Send[objc.ID](layer, objc.Sel("setBackgroundColor:"), cgColorDisplayP3(coveColorCanvas.withAlpha(tintAlpha)))
 	}
 
 	if title == "" {
 		title = "Working..."
 	}
-	titleHeight := 34.0
-	subtitleHeight := 22.0
-	gap := 8.0
-	totalHeight := titleHeight
-	if subtitle != "" {
-		totalHeight += gap + subtitleHeight
-	}
-	y := (size.Height - totalHeight) / 2
 
-	label := appkit.NewTextFieldLabelWithString(title)
+	cardWidth := 420.0
+	if maxW := size.Width - 48.0; maxW > 180.0 && cardWidth > maxW {
+		cardWidth = maxW
+	}
+	titleHeight := 28.0
+	subtitleHeight := 20.0
+	spinnerSize := 16.0
+	cardHeight := 112.0
+	if subtitle != "" {
+		cardHeight = 138.0
+	}
+	cardFrame := corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{
+			X: (size.Width - cardWidth) / 2,
+			Y: (size.Height - cardHeight) / 2,
+		},
+		Size: corefoundation.CGSize{Width: cardWidth, Height: cardHeight},
+	}
+
+	card := appkit.NewViewWithFrame(cardFrame)
+	styleDeepHarborCard(card, coveColorSurfaceRaised.withAlpha(0.88), coveColorStrokeSubtle, coveCornerRadiusCard, coveBorderWidthSubtle)
+	objc.Send[objc.ID](card.ID, objc.Sel("setAutoresizingMask:"), uint(1|4|8|32))
+	overlay.AddSubview(&card)
+
+	spinnerY := cardHeight - 24.0 - spinnerSize
+	spinner := newDeepHarborSpinner(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: (cardWidth - spinnerSize) / 2, Y: spinnerY},
+		Size:   corefoundation.CGSize{Width: spinnerSize, Height: spinnerSize},
+	})
+	card.AddSubview(&spinner.NSView)
+
+	titleSize := fontSize
+	if titleSize <= 0 || titleSize > 20 {
+		titleSize = 18
+	}
 	fontClass := appkit.GetNSFontClass()
-	font := fontClass.SystemFontOfSizeWeight(fontSize, -0.4)
-	label.SetFont(font)
+	label := appkit.NewTextFieldLabelWithString(title)
+	label.SetFont(fontClass.SystemFontOfSizeWeight(titleSize, 0.2))
 	label.SetAlignment(appkit.NSTextAlignmentCenter)
-	whiteColor := objc.Send[objc.ID](
-		objc.ID(objc.GetClass("NSColor")),
-		objc.Sel("colorWithWhite:alpha:"),
-		1.0, 0.62,
-	)
-	objc.Send[objc.ID](label.ID, objc.Sel("setTextColor:"), whiteColor)
+	objc.Send[objc.ID](label.ID, objc.Sel("setTextColor:"), nsColorDisplayP3(coveColorContent.withAlpha(0.96)))
 	objc.Send[objc.ID](label.ID, objc.Sel("setBezeled:"), false)
 	objc.Send[objc.ID](label.ID, objc.Sel("setDrawsBackground:"), false)
 	objc.Send[objc.ID](label.ID, objc.Sel("setEditable:"), false)
+	titleY := spinnerY - 12.0 - titleHeight
 	label.SetFrame(corefoundation.CGRect{
-		Origin: corefoundation.CGPoint{X: 0, Y: y + totalHeight - titleHeight},
-		Size:   corefoundation.CGSize{Width: size.Width, Height: titleHeight},
+		Origin: corefoundation.CGPoint{X: 20, Y: titleY},
+		Size:   corefoundation.CGSize{Width: cardWidth - 40, Height: titleHeight},
 	})
-	objc.Send[objc.ID](label.ID, objc.Sel("setAutoresizingMask:"), uint(2|8|32))
 	objc.Send[objc.ID](label.ID, objc.Sel("setTag:"), messageOverlayTitleTag)
-	overlay.AddSubview(&label.NSView)
+	card.AddSubview(&label.NSView)
 
 	if subtitle != "" {
 		subtitleLabel := appkit.NewTextFieldLabelWithString(subtitle)
-		subtitleFont := fontClass.SystemFontOfSizeWeight(14, -0.2)
-		subtitleLabel.SetFont(subtitleFont)
+		subtitleLabel.SetFont(fontClass.SystemFontOfSizeWeight(13, 0.0))
 		subtitleLabel.SetAlignment(appkit.NSTextAlignmentCenter)
-		subtitleColor := objc.Send[objc.ID](
-			objc.ID(objc.GetClass("NSColor")),
-			objc.Sel("colorWithWhite:alpha:"),
-			1.0, 0.38,
-		)
-		objc.Send[objc.ID](subtitleLabel.ID, objc.Sel("setTextColor:"), subtitleColor)
+		objc.Send[objc.ID](subtitleLabel.ID, objc.Sel("setTextColor:"), nsColorDisplayP3(coveColorContentSecondary))
 		objc.Send[objc.ID](subtitleLabel.ID, objc.Sel("setBezeled:"), false)
 		objc.Send[objc.ID](subtitleLabel.ID, objc.Sel("setDrawsBackground:"), false)
 		objc.Send[objc.ID](subtitleLabel.ID, objc.Sel("setEditable:"), false)
 		subtitleLabel.SetFrame(corefoundation.CGRect{
-			Origin: corefoundation.CGPoint{X: 0, Y: y},
-			Size:   corefoundation.CGSize{Width: size.Width, Height: subtitleHeight},
+			Origin: corefoundation.CGPoint{X: 20, Y: titleY - 6.0 - subtitleHeight},
+			Size:   corefoundation.CGSize{Width: cardWidth - 40, Height: subtitleHeight},
 		})
-		objc.Send[objc.ID](subtitleLabel.ID, objc.Sel("setAutoresizingMask:"), uint(2|8|32))
-		// Tag the subtitle so the run loop can find it later (e.g. to start a
-		// pulse once the overlay is on screen, or to update its text in place).
 		objc.Send[objc.ID](subtitleLabel.ID, objc.Sel("setTag:"), messageOverlaySubtitleTag)
-		overlay.AddSubview(&subtitleLabel.NSView)
+		card.AddSubview(&subtitleLabel.NSView)
 	}
+
 	addMessageOverlayDismissButton(overlay, size)
 	return overlay
 }
@@ -3063,7 +3076,6 @@ func pauseOverlayLabel(state vz.VZVirtualMachineState) (string, bool) {
 	return "", false
 }
 
-// createPauseOverlay creates a semi-transparent overlay shown when the VM is paused or saving.
 func createPauseOverlay(size corefoundation.CGSize, state vz.VZVirtualMachineState) appkit.NSView {
 	frame := corefoundation.CGRect{
 		Origin: corefoundation.CGPoint{X: 0, Y: 0},
@@ -3071,48 +3083,47 @@ func createPauseOverlay(size corefoundation.CGSize, state vz.VZVirtualMachineSta
 	}
 	overlay := appkit.NewViewWithFrame(frame)
 	objc.Send[objc.ID](overlay.ID, objc.Sel("setWantsLayer:"), true)
-
-	// Make the overlay resize with its superview (WidthSizable | HeightSizable)
-	// NSViewWidthSizable = 2, NSViewHeightSizable = 16
 	objc.Send[objc.ID](overlay.ID, objc.Sel("setAutoresizingMask:"), 2|16)
 
-	// Semi-transparent dark background.
-	layer := objc.Send[objc.ID](overlay.ID, objc.Sel("layer"))
-	if layer != 0 {
-		bgColor := objc.Send[objc.ID](
-			objc.ID(objc.GetClass("NSColor")),
-			objc.Sel("colorWithWhite:alpha:"),
-			0.0, 0.45,
-		)
-		cgColor := objc.Send[objc.ID](bgColor, objc.Sel("CGColor"))
-		objc.Send[objc.ID](layer, objc.Sel("setBackgroundColor:"), cgColor)
+	backdrop := newHUDVisualEffectView(frame)
+	objc.Send[objc.ID](backdrop.ID, objc.Sel("setAutoresizingMask:"), uint(2|16))
+	objc.Send[objc.ID](backdrop.ID, objc.Sel("setAlphaValue:"), 0.72)
+	overlay.AddSubview(&backdrop.NSView)
+
+	if layer := objc.Send[objc.ID](overlay.ID, objc.Sel("layer")); layer != 0 {
+		objc.Send[objc.ID](layer, objc.Sel("setBackgroundColor:"), cgColorDisplayP3(coveColorCanvas.withAlpha(0.45)))
 	}
 
-	// Status label.
 	text, ok := pauseOverlayLabel(state)
 	if !ok {
 		text = "Paused"
 	}
+
+	cardWidth := 220.0
+	cardHeight := 64.0
+	card := appkit.NewViewWithFrame(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{
+			X: (size.Width - cardWidth) / 2,
+			Y: (size.Height - cardHeight) / 2,
+		},
+		Size: corefoundation.CGSize{Width: cardWidth, Height: cardHeight},
+	})
+	styleDeepHarborCard(card, coveColorSurfaceRaised.withAlpha(0.88), coveColorStrokeSubtle, coveCornerRadiusCard, coveBorderWidthSubtle)
+	objc.Send[objc.ID](card.ID, objc.Sel("setAutoresizingMask:"), uint(1|4|8|32))
+	overlay.AddSubview(&card)
+
 	label := appkit.NewTextFieldLabelWithString(text)
 	fontClass := appkit.GetNSFontClass()
-	font := fontClass.SystemFontOfSizeWeight(28, 0.3) // Medium weight
-	label.SetFont(font)
+	label.SetFont(fontClass.SystemFontOfSizeWeight(20, 0.25))
 	label.SetAlignment(appkit.NSTextAlignmentCenter)
-	whiteColor := objc.Send[objc.ID](
-		objc.ID(objc.GetClass("NSColor")),
-		objc.Sel("colorWithWhite:alpha:"),
-		1.0, 0.9,
-	)
-	objc.Send[objc.ID](label.ID, objc.Sel("setTextColor:"), whiteColor)
+	objc.Send[objc.ID](label.ID, objc.Sel("setTextColor:"), nsColorDisplayP3(coveColorContent.withAlpha(0.95)))
 	objc.Send[objc.ID](label.ID, objc.Sel("setBezeled:"), false)
 	objc.Send[objc.ID](label.ID, objc.Sel("setDrawsBackground:"), false)
 	objc.Send[objc.ID](label.ID, objc.Sel("setEditable:"), false)
 	label.SetFrame(corefoundation.CGRect{
-		Origin: corefoundation.CGPoint{X: 0, Y: (size.Height - 40) / 2},
-		Size:   corefoundation.CGSize{Width: size.Width, Height: 40},
+		Origin: corefoundation.CGPoint{X: 16, Y: (cardHeight - 28) / 2},
+		Size:   corefoundation.CGSize{Width: cardWidth - 32, Height: 28},
 	})
-	// Stretch label width and keep it vertically centered as the overlay grows.
-	objc.Send[objc.ID](label.ID, objc.Sel("setAutoresizingMask:"), uint(2|8|32))
-	overlay.AddSubview(&label.NSView)
+	card.AddSubview(&label.NSView)
 	return overlay
 }

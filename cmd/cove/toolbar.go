@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tmc/apple/appkit"
+	"github.com/tmc/apple/corefoundation"
 	"github.com/tmc/apple/dispatch"
 	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
@@ -121,6 +122,7 @@ const (
 	toolbarIDStartPause   = "startPause"
 	toolbarIDRestart      = "restart"
 	toolbarIDBootOptions  = "bootOptions"
+	toolbarIDStatusPill   = "statusPill"
 	toolbarIDCaptureInput = "captureInput"
 	toolbarIDScreenshot   = "screenshot"
 	toolbarIDSharedFolder = "sharedFolder"
@@ -155,8 +157,11 @@ type VMToolbar struct {
 	screenshots    vmScreenshotProvider
 	captureEnabled bool
 	installing     bool // true during installation (disables most VM controls)
-	mu             sync.Mutex
-	state          vz.VZVirtualMachineState
+	mu              sync.Mutex
+	state           vz.VZVirtualMachineState
+	statusPillView  appkit.NSView
+	statusPillDot   appkit.NSView
+	statusPillLabel appkit.NSTextField
 
 	applySharedFoldersFn func([]SharedFolderEntry) (int, error)
 	mountSharedFoldersFn func() error
@@ -240,6 +245,7 @@ func toolbarItemIDs() []string {
 		toolbarIDRestart,
 		toolbarIDBootOptions,
 		string(appkit.ToolbarFlexibleSpaceItemIdentifier),
+		toolbarIDStatusPill,
 		toolbarIDCaptureInput,
 		toolbarIDScreenshot,
 		toolbarIDSharedFolder,
@@ -277,6 +283,8 @@ func (t *VMToolbar) itemForIdentifier(_ objc.ID, _ objc.SEL, _ objc.ID, identifi
 		objc.Send[objc.ID](menuItem.ID, objc.Sel("retain"))
 		t.items[identifier] = menuItem.NSToolbarItem
 		return menuItem.ID
+	case toolbarIDStatusPill:
+		item = t.createStatusPillItem()
 	case toolbarIDCaptureInput:
 		item = t.createItem(toolbarIDCaptureInput, "keyboard", "Capture Input", "captureInput:")
 	case toolbarIDScreenshot:
@@ -312,6 +320,87 @@ func (t *VMToolbar) createItem(id, sfSymbol, label, action string) appkit.NSTool
 	item.SetAction(objc.Sel(action))
 
 	return item
+}
+
+func (t *VMToolbar) createStatusPillItem() appkit.NSToolbarItem {
+	item := appkit.NewToolbarItemWithItemIdentifier(appkit.NSToolbarItemIdentifier(toolbarIDStatusPill))
+	item.SetLabel("Isolation")
+	item.SetPaletteLabel("Isolation")
+	item.SetAutovalidates(false)
+
+	pillW, pillH := 148.0, 24.0
+	pill := appkit.NewViewWithFrame(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: 0, Y: 0},
+		Size:   corefoundation.CGSize{Width: pillW, Height: pillH},
+	})
+	styleDeepHarborCard(pill, coveColorSurfaceRaised.withAlpha(0.84), coveColorStrokeSubtle, coveCornerRadiusCompact, coveBorderWidthSubtle)
+
+	dot := appkit.NewViewWithFrame(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: 10, Y: (pillH - 7) / 2},
+		Size:   corefoundation.CGSize{Width: 7, Height: 7},
+	})
+	styleDeepHarborCard(dot, coveColorSuccess, coveColorSuccess.withAlpha(0.0), 3.5, 0)
+	pill.AddSubview(&dot)
+
+	label := appkit.NewTextFieldLabelWithString("Sandboxed")
+	label.SetFont(appkit.GetNSFontClass().SystemFontOfSizeWeight(11.5, 0.15))
+	objc.Send[objc.ID](label.ID, objc.Sel("setTextColor:"), nsColorDisplayP3(coveColorContent.withAlpha(0.92)))
+	objc.Send[objc.ID](label.ID, objc.Sel("setBezeled:"), false)
+	objc.Send[objc.ID](label.ID, objc.Sel("setDrawsBackground:"), false)
+	objc.Send[objc.ID](label.ID, objc.Sel("setEditable:"), false)
+	objc.Send[objc.ID](label.ID, objc.Sel("setLineBreakMode:"), int(5))
+	label.SetFrame(corefoundation.CGRect{
+		Origin: corefoundation.CGPoint{X: 23, Y: 4},
+		Size:   corefoundation.CGSize{Width: pillW - 31, Height: 16},
+	})
+	pill.AddSubview(&label.NSView)
+
+	t.statusPillView = pill
+	t.statusPillDot = dot
+	t.statusPillLabel = label
+	item.SetView(&pill)
+	t.updateStatusPill(t.currentState())
+	return item
+}
+
+func toolbarStatusPillPresentation(state vz.VZVirtualMachineState) (string, coveColor) {
+	switch state {
+	case vz.VZVirtualMachineStateRunning:
+		return "Sandboxed · Running", coveColorSuccess
+	case vz.VZVirtualMachineStatePaused:
+		return "Sandboxed · Paused", coveColorWarning
+	case vz.VZVirtualMachineStateStopped:
+		return "Sandboxed · Stopped", coveColorContentSecondary
+	case vz.VZVirtualMachineStateError:
+		return "Sandboxed · Error", coveColorDanger
+	default:
+		label := statusItemStatePresentation(state).Label
+		if label == "" {
+			label = "ready"
+		}
+		return "Sandboxed · " + strings.ToUpper(label[:1]) + label[1:], coveColorAccent
+	}
+}
+
+func (t *VMToolbar) updateStatusPill(state vz.VZVirtualMachineState) {
+	if t.statusPillLabel.ID == 0 {
+		return
+	}
+	text, accent := toolbarStatusPillPresentation(state)
+	objc.Send[objc.ID](t.statusPillLabel.ID, objc.Sel("setStringValue:"), objc.String(text))
+	if t.statusPillDot.ID != 0 {
+		if layer := objc.Send[objc.ID](t.statusPillDot.ID, objc.Sel("layer")); layer != 0 {
+			objc.Send[objc.ID](layer, objc.Sel("setBackgroundColor:"), cgColorDisplayP3(accent))
+		}
+	}
+	if t.statusPillView.ID != 0 {
+		if layer := objc.Send[objc.ID](t.statusPillView.ID, objc.Sel("layer")); layer != 0 {
+			objc.Send[objc.ID](layer, objc.Sel("setBorderColor:"), cgColorDisplayP3(accent.withAlpha(0.36)))
+		}
+	}
+	if item, ok := t.items[toolbarIDStatusPill]; ok {
+		item.SetToolTip(text)
+	}
 }
 
 // createMenuToolbarItem creates a dropdown menu toolbar item with an SF Symbol icon.
@@ -505,6 +594,7 @@ func (t *VMToolbar) UpdateState(state vz.VZVirtualMachineState) {
 	t.mu.Lock()
 	t.state = state
 	t.mu.Unlock()
+	t.updateStatusPill(state)
 
 	running := state == vz.VZVirtualMachineStateRunning
 	paused := state == vz.VZVirtualMachineStatePaused
