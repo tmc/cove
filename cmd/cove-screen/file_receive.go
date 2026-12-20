@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -123,6 +124,10 @@ func transferName(root *os.Root, path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("transfer path must be absolute")
 	}
+	// Rel cleans the path, hiding ambiguous components from validation.
+	if filepath.Clean(path) != filepath.FromSlash(path) {
+		return "", fmt.Errorf("ambiguous transfer path")
+	}
 	name, err := filepath.Rel(root.Name(), path)
 	if err != nil {
 		return "", fmt.Errorf("resolve transfer path: %w", err)
@@ -134,20 +139,27 @@ func transferName(root *os.Root, path string) (string, error) {
 }
 
 func validateTransferName(name string) error {
-	if !filepath.IsLocal(name) || filepath.Clean(name) == "." || strings.ContainsAny(name, ":\x00") {
+	if !filepath.IsLocal(name) || !utf8.ValidString(name) || strings.ContainsAny(name, `<>:"|?*`) {
 		return fmt.Errorf("invalid transfer path")
 	}
-	for _, part := range strings.FieldsFunc(name, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+	for part := range strings.SplitSeq(strings.ReplaceAll(name, `\`, "/"), "/") {
+		if strings.IndexFunc(part, func(r rune) bool { return r < 32 }) >= 0 {
+			return fmt.Errorf("invalid transfer path")
+		}
+		if part == "" || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
 			return fmt.Errorf("ambiguous transfer path")
 		}
-		base, _, _ := strings.Cut(strings.ToUpper(part), ".")
+		base, _, _ := strings.Cut(part, ".")
+		base = strings.ToUpper(strings.TrimRight(base, " "))
 		switch base {
 		case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$":
 			return fmt.Errorf("reserved transfer path")
 		}
-		if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
-			return fmt.Errorf("reserved transfer path")
+		if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
+			switch base[3:] {
+			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+				return fmt.Errorf("reserved transfer path")
+			}
 		}
 	}
 	return nil

@@ -19,7 +19,11 @@ func TestTransferNameValidation(t *testing.T) {
 		{"../escape", false}, {`sub\..\escape`, false}, {".", false},
 		{"document:stream", false}, {"name\x00", false}, {"document.", false}, {"document ", false},
 		{"NUL", false}, {"con.txt", false}, {"sub/COM1.dat", false}, {"LPT9", false},
-		{"CONIN$", false}, {"CONOUT$", false},
+		{"CONIN$", false}, {"CONOUT$", false}, {"CLOCK$.dat", false},
+		{"con .txt", false}, {"com¹.txt", false}, {"sub/LPT²", false}, {"COM³", false},
+		{"sub//file", false}, {`sub\\file`, false}, {"sub/./file", false}, {"sub/", false},
+		{"line\nbreak", false}, {"a?b", false}, {"a\xff", false},
+		{"COM10.txt", true}, {"sub/.hidden", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := validateTransferName(tt.name); (err == nil) != tt.valid {
@@ -35,7 +39,10 @@ func TestTransferRootPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	for _, path := range []string{filepath.Join(t.TempDir(), "outside"), "relative", root.Name()} {
+	for _, path := range []string{
+		filepath.Join(t.TempDir(), "outside"), "relative", root.Name(),
+		root.Name() + "/sub/../file", root.Name() + "/./file", root.Name() + "//file",
+	} {
 		if _, err := transferName(root, path); err == nil {
 			t.Fatalf("accepted %q", path)
 		}

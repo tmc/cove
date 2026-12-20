@@ -34,6 +34,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tmc/apple/appkit"
 	"github.com/tmc/apple/corefoundation"
@@ -624,19 +625,23 @@ func isAllowedGuestPath(guestPath, root string) bool {
 		if part == "" || part == "." || part == ".." {
 			return false
 		}
-		if strings.ContainsAny(part, ":\x00") {
+		if !utf8.ValidString(part) || strings.ContainsAny(part, `<>:"|?*`) || strings.IndexFunc(part, func(r rune) bool { return r < 32 }) >= 0 {
 			return false
 		}
 		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
 			return false
 		}
-		base, _, _ := strings.Cut(strings.ToUpper(part), ".")
+		base, _, _ := strings.Cut(part, ".")
+		base = strings.ToUpper(strings.TrimRight(base, " "))
 		switch base {
 		case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$":
 			return false
 		}
-		if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
-			return false
+		if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
+			switch base[3:] {
+			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+				return false
+			}
 		}
 	}
 	return true

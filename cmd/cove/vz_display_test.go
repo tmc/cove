@@ -1975,6 +1975,15 @@ func TestVZDisplayGuestPathHardening(t *testing.T) {
 		{"reserved COM1", `C:\Cove\COM1.log`, false},
 		{"reserved LPT9", `C:\Cove\sub\LPT9`, false},
 		{"reserved CONIN$", `C:\Cove\CONIN$`, false},
+		{"reserved spaced", `C:\Cove\con .txt`, false},
+		{"reserved superscript", `C:\Cove\com¹.txt`, false},
+		{"reserved nested", `C:\Cove\sub\LPT²`, false},
+		{"valid com10", `C:\Cove\COM10.txt`, true},
+		{"double separator", `C:\Cove\sub\\file`, false},
+		{"dot component", `C:\Cove\sub\.\file`, false},
+		{"control character", "C:/Cove/line\nbreak", false},
+		{"wildcard", `C:\Cove\a?b`, false},
+		{"invalid UTF-8", "C:/Cove/a\xff", false},
 		{"nul byte", "C:\\Cove\\a\x00b", false},
 	}
 	for _, tt := range tests {
