@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,8 +12,12 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/tmc/apple/corefoundation"
 	"github.com/tmc/apple/dispatch"
 	"github.com/tmc/apple/foundation"
+	"github.com/tmc/apple/objc"
+	pvz "github.com/tmc/apple/private/virtualization"
+	"github.com/tmc/apple/security"
 	vz "github.com/tmc/apple/virtualization"
 	configx "github.com/tmc/apple/x/vzkit/config"
 	displayx "github.com/tmc/apple/x/vzkit/display"
@@ -43,6 +48,31 @@ const (
 	windowsSerial16550  windowsSerial = "16550"
 )
 
+// windowsMediaTopology selects how many synthetic install/support devices the
+// Windows VM is built with. full attaches the autounattend and virtio driver
+// ISOs plus sound, balloon, and socket devices; minimal and probe drop them for
+// bring-up experiments.
+type windowsMediaTopology string
+
+const (
+	windowsMediaFull    windowsMediaTopology = "full"
+	windowsMediaMinimal windowsMediaTopology = "minimal"
+	windowsMediaProbe   windowsMediaTopology = "probe"
+)
+
+func parseWindowsMediaTopology(s string) (windowsMediaTopology, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", string(windowsMediaFull):
+		return windowsMediaFull, nil
+	case string(windowsMediaMinimal):
+		return windowsMediaMinimal, nil
+	case string(windowsMediaProbe):
+		return windowsMediaProbe, nil
+	default:
+		return "", fmt.Errorf("invalid COVE_WINDOWS_MEDIA_TOPOLOGY %q (must be full, minimal, or probe)", s)
+	}
+}
+
 func parseWindowsGraphicsMode(s string) (windowsGraphics, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", string(windowsGraphicsVirtio):
@@ -68,7 +98,7 @@ func parseWindowsSerialMode(s string) (windowsSerial, error) {
 }
 
 func buildWindowsVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, diskImagePath string) (vz.VZVirtualMachineConfiguration, error) {
-	config, err := buildWindowsBaseConfigurationWithConfig(rc, hc)
+	config, err := buildWindowsBaseConfigurationWithConfig(rc, hc, "run")
 	if err != nil {
 		return config, err
 	}
@@ -97,7 +127,7 @@ func buildWindowsVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConf
 }
 
 func buildWindowsInstallConfiguration(rc vmrun.RunConfig, hc vmrun.HostConfig, diskImagePath, windowsISO string) (vz.VZVirtualMachineConfiguration, error) {
-	config, err := buildWindowsBaseConfigurationWithConfig(rc, hc)
+	config, err := buildWindowsBaseConfigurationWithConfig(rc, hc, "install")
 	if err != nil {
 		return config, err
 	}
@@ -107,7 +137,10 @@ func buildWindowsInstallConfiguration(rc vmrun.RunConfig, hc vmrun.HostConfig, d
 		return config, err
 	}
 
-	bootImageReadOnly := os.Getenv("COVE_WINDOWS_BOOT_IMAGE_WRITABLE") == ""
+	bootImageReadOnly := false
+	if v := os.Getenv("COVE_WINDOWS_BOOT_IMAGE_WRITABLE"); v == "0" || strings.EqualFold(v, "false") {
+		bootImageReadOnly = true
+	}
 	var bootStorage vz.VZStorageDeviceConfiguration
 	switch strings.ToLower(os.Getenv("COVE_WINDOWS_BOOT_IMAGE_DEVICE")) {
 	case "", "usb":
@@ -128,42 +161,46 @@ func buildWindowsInstallConfiguration(rc vmrun.RunConfig, hc vmrun.HostConfig, d
 	if err != nil {
 		return config, err
 	}
-	isoStorage, err := windowsUSBStorageDevice(windowsISO, true)
-	if err != nil {
-		return config, fmt.Errorf("attach windows ISO: %w", err)
-	}
-	autounattendISO, err := winsetup.CreateAutounattendISO(hc.VMDir, winsetup.DefaultProvisionConfig())
-	if err != nil {
-		return config, fmt.Errorf("create windows autounattend ISO: %w", err)
-	}
-	autounattendStorage, err := windowsUSBStorageDevice(autounattendISO, true)
-	if err != nil {
-		return config, fmt.Errorf("attach windows autounattend ISO: %w", err)
-	}
-	virtioISO, err := winsetup.EnsureVirtIODriversISO("")
-	if err != nil {
-		return config, fmt.Errorf("ensure windows virtio drivers ISO: %w", err)
-	}
-	virtioStorage, err := windowsUSBStorageDevice(virtioISO, true)
-	if err != nil {
-		return config, fmt.Errorf("attach windows virtio drivers ISO: %w", err)
-	}
 
 	storageDevices := []vz.VZStorageDeviceConfiguration{
-		diskStorage,
 		bootStorage,
-		isoStorage,
+		diskStorage,
 	}
-	if strings.ToLower(os.Getenv("COVE_WINDOWS_MEDIA_TOPOLOGY")) == "minimal" {
-		fmt.Println("  Windows media topology: minimal")
-	} else {
-		storageDevices = append(storageDevices, virtioStorage, autounattendStorage)
+	if windowsISO != bootImage {
+		isoStorage, err := windowsUSBStorageDevice(windowsISO, true)
+		if err != nil {
+			return config, fmt.Errorf("attach windows ISO: %w", err)
+		}
+		storageDevices = append(storageDevices, isoStorage)
+		topology, err := parseWindowsMediaTopology(os.Getenv("COVE_WINDOWS_MEDIA_TOPOLOGY"))
+		if err != nil {
+			return config, err
+		}
+		if topology != windowsMediaMinimal {
+			autounattendISO, err := winsetup.CreateAutounattendISO(hc.VMDir, winsetup.DefaultProvisionConfig())
+			if err != nil {
+				return config, fmt.Errorf("create windows autounattend ISO: %w", err)
+			}
+			autounattendStorage, err := windowsUSBStorageDevice(autounattendISO, true)
+			if err != nil {
+				return config, fmt.Errorf("attach windows autounattend ISO: %w", err)
+			}
+			virtioISO, err := winsetup.EnsureVirtIODriversISO("")
+			if err != nil {
+				return config, fmt.Errorf("ensure windows virtio drivers ISO: %w", err)
+			}
+			virtioStorage, err := windowsUSBStorageDevice(virtioISO, true)
+			if err != nil {
+				return config, fmt.Errorf("attach windows virtio drivers ISO: %w", err)
+			}
+			storageDevices = append(storageDevices, virtioStorage, autounattendStorage)
+		}
 	}
 	config.SetStorageDevices(storageDevices)
 	return config, nil
 }
 
-func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig) (vz.VZVirtualMachineConfiguration, error) {
+func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, action string) (vz.VZVirtualMachineConfiguration, error) {
 	plan, err := guestplan.Windows(rc, hc)
 	if err != nil {
 		return vz.VZVirtualMachineConfiguration{}, err
@@ -175,6 +212,8 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 	builderNetwork := windowsconfig.Network{Config: netConfig}
 	if netConfig.Mode == NetworkModeFileHandle || netConfig.Mode == NetworkModeNone {
 		builderNetwork = windowsconfig.Network{}
+	} else if mac := loadOrCreateMACAddressForVM(hc.VMDir); mac.ID != 0 {
+		builderNetwork.MAC = &mac
 	}
 
 	graphicsMode, err := parseWindowsGraphicsMode(rc.WindowsGraphicsMode)
@@ -188,7 +227,12 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 			displayConfigs = append(displayConfigs, displayx.Config{Width: d.Width, Height: d.Height, PPI: d.PPI})
 		}
 	}
-	minimalTopology := strings.ToLower(os.Getenv("COVE_WINDOWS_MEDIA_TOPOLOGY")) == "minimal"
+	topology, err := parseWindowsMediaTopology(os.Getenv("COVE_WINDOWS_MEDIA_TOPOLOGY"))
+	if err != nil {
+		return vz.VZVirtualMachineConfiguration{}, err
+	}
+	minimalTopology := topology == windowsMediaMinimal
+	probeTopology := topology == windowsMediaProbe
 	config, err := windowsconfig.Build(windowsconfig.Config{
 		CPUCount:      plan.CPUCount,
 		MemoryGB:      plan.MemoryGB,
@@ -197,16 +241,19 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 		Keyboard:      true,
 		Pointing:      true,
 		Entropy:       true,
-		Sound:         !minimalTopology,
+		Sound:         !minimalTopology && !probeTopology,
 		USBController: true,
 		MemoryBalloon: !minimalTopology,
-		Socket:        !minimalTopology && sandboxAllowsVsock(),
+		Socket:        !minimalTopology && !probeTopology && sandboxAllowsVsock(),
 	})
 	if err != nil {
 		return config, fmt.Errorf("build windows device config: %w", err)
 	}
 
 	platformConfig := vz.NewVZGenericPlatformConfiguration()
+	if err := enableWindowsVZPMUEmulation(platformConfig, action, rc, hc); err != nil {
+		return config, err
+	}
 	machineID := loadOrCreateWindowsMachineIdentifier()
 	platformConfig.SetMachineIdentifier(&machineID)
 	config.SetPlatform(&platformConfig.VZPlatformConfiguration)
@@ -253,6 +300,28 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 		return config, err
 	}
 	return config, nil
+}
+
+func checkWindowsVZDevices(rc vmrun.RunConfig) error {
+	graphics, err := parseWindowsGraphicsMode(rc.WindowsGraphicsMode)
+	if err != nil {
+		return err
+	}
+	serial, err := parseWindowsSerialMode(rc.WindowsSerialMode)
+	if err != nil {
+		return err
+	}
+	if graphics != windowsGraphicsLinearFramebuffer && serial != windowsSerialPL011 {
+		return nil
+	}
+	ok, err := windowsVZEntitlementProbe("com.apple.private.virtualization")
+	if err != nil {
+		return fmt.Errorf("check com.apple.private.virtualization: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("PL011 and linear framebuffer require com.apple.private.virtualization; use -windows-serial virtio -windows-graphics virtio")
+	}
+	return nil
 }
 
 func createWindowsSerialConsoleConfigWithConfig(rc vmrun.RunConfig) (vz.VZSerialPortConfiguration, error) {
@@ -358,19 +427,132 @@ func loadOrCreateWindowsMachineIdentifier() vz.VZGenericMachineIdentifier {
 	return machineID
 }
 
-// warnWindowsVZBackend reports once per process that the vz Windows backend is
-// experimental. Windows expects a linear-framebuffer GOP, which
-// Virtualization.framework does not expose publicly, so the guest boots without
-// a usable display.
+// warnWindowsVZBackend reports the prerequisites once per process.
 func warnWindowsVZBackend(w io.Writer) {
 	windowsVZBackendWarning.Do(func() {
-		fmt.Fprintln(w, "windows-backend=vz is experimental: Windows needs a linear-framebuffer GOP that Virtualization.framework does not expose publicly; use -windows-backend qemu")
+		fmt.Fprintln(w, "windows-backend=vz is experimental: requires a qualified host, Windows GOP shim, and cove-screen guest agent for software display; native launch does not fall back to qemu")
 	})
 }
 
 var windowsVZBackendWarning sync.Once
 
+type windowsVZPMUCapability struct {
+	SelectorAvailable         bool
+	VirtualizationEntitlement bool
+	PrivateVirtualization     bool
+	EntitlementProbeErr       error
+}
+
+var windowsVZEntitlementProbe = currentProcessHasEntitlement
+
+var windowsVZPMUSelectorProbe = func(id objc.ID) bool {
+	p := pvz.VZGenericPlatformConfiguration{VZGenericPlatformConfiguration: vz.VZGenericPlatformConfigurationFromID(id)}
+	return id != 0 && p.CanSetPerformanceMonitoringUnitEmulationEnabled() && p.CanPerformanceMonitoringUnitEmulationEnabled()
+}
+
+func currentProcessHasEntitlement(key string) (bool, error) {
+	task := security.SecTaskCreateFromSelf(0)
+	if task == 0 {
+		return false, fmt.Errorf("create security task")
+	}
+	cfKey := foundation.NewStringWithString(key)
+	value := security.SecTaskCopyValueForEntitlement(task, corefoundation.CFStringRef(cfKey.ID), nil)
+	if value == nil {
+		return false, nil
+	}
+	defer corefoundation.CFRelease(value)
+	if corefoundation.CFGetTypeID(value) != corefoundation.CFBooleanGetTypeID() {
+		return false, nil
+	}
+	return corefoundation.CFBooleanGetValue(corefoundation.CFBooleanRef(uintptr(value))), nil
+}
+
+func probeWindowsVZPMUCapability(platform vz.VZGenericPlatformConfiguration) windowsVZPMUCapability {
+	cap := windowsVZPMUCapability{
+		SelectorAvailable: windowsVZPMUSelectorProbe(platform.ID),
+	}
+	vzEnt, err := windowsVZEntitlementProbe("com.apple.security.virtualization")
+	if err != nil {
+		cap.EntitlementProbeErr = err
+	} else {
+		cap.VirtualizationEntitlement = vzEnt
+	}
+	privEnt, err := windowsVZEntitlementProbe("com.apple.private.virtualization")
+	if err != nil && cap.EntitlementProbeErr == nil {
+		cap.EntitlementProbeErr = err
+	} else if err == nil {
+		cap.PrivateVirtualization = privEnt
+	}
+	return cap
+}
+
+func (c windowsVZPMUCapability) summary() string {
+	ent := fmt.Sprintf("com.apple.security.virtualization=%t, com.apple.private.virtualization=%t", c.VirtualizationEntitlement, c.PrivateVirtualization)
+	if c.EntitlementProbeErr != nil {
+		ent = fmt.Sprintf("entitlement probe failed (%v)", c.EntitlementProbeErr)
+	}
+	return fmt.Sprintf("pmu-selector=%t, %s", c.SelectorAvailable, ent)
+}
+
+func windowsQEMURerunHint(action string, rc vmrun.RunConfig, hc vmrun.HostConfig) string {
+	if action == "" {
+		action = "run"
+	}
+	parts := []string{"cove", action, "-windows", "-windows-backend", "qemu"}
+	if name := strings.TrimSpace(hc.VMName); name != "" {
+		parts = append(parts, "-vm", name)
+	}
+	if action == "install" || action == "up" {
+		if iso := strings.TrimSpace(rc.ISOPath); iso != "" {
+			parts = append(parts, "-iso", iso)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func enableWindowsVZPMUEmulation(platformConfig vz.VZGenericPlatformConfiguration, action string, rc vmrun.RunConfig, hc vmrun.HostConfig) error {
+	if err := checkWindowsVZDevices(rc); err != nil {
+		return err
+	}
+	cap := probeWindowsVZPMUCapability(platformConfig)
+	rerun := windowsQEMURerunHint(action, rc, hc)
+	if !cap.SelectorAvailable {
+		return fmt.Errorf("windows VZ capability preflight failed: private PMU selector unavailable (%s); native VZ does not fall back to qemu; rerun with: %s", cap.summary(), rerun)
+	}
+	if cap.EntitlementProbeErr == nil && !cap.VirtualizationEntitlement {
+		return fmt.Errorf("windows VZ capability preflight failed: missing com.apple.security.virtualization entitlement (%s); codesign with cmd/cove/vz.entitlements or rerun with: %s", cap.summary(), rerun)
+	}
+	platform := pvz.VZGenericPlatformConfiguration{VZGenericPlatformConfiguration: platformConfig}
+	if err := platform.SetPerformanceMonitoringUnitEmulationEnabled(true); err != nil {
+		return fmt.Errorf("windows VZ launch failed: enable PMU emulation: %w (preflight: %s); rerun with: %s", err, cap.summary(), rerun)
+	}
+	enabled, err := platform.PerformanceMonitoringUnitEmulationEnabled()
+	if err != nil {
+		return fmt.Errorf("windows VZ launch failed: read PMU emulation: %w (preflight: %s); rerun with: %s", err, cap.summary(), rerun)
+	}
+	if !enabled {
+		return fmt.Errorf("windows VZ launch failed: PMU emulation setting was not retained (preflight: %s); rerun with: %s", cap.summary(), rerun)
+	}
+	return nil
+}
+
 func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBundle, metrics runMetricRecorder) error {
+	if err := requireVMDirectory(hc.VMDir); err != nil {
+		return err
+	}
+
+	// The selector and cove up bypass the run lifecycle. Lock here for all three paths.
+	lock, err := acquireRuntimeRunLock(hc.VMDir, defaultRunHooks())
+	if err != nil {
+		return fmt.Errorf("cove run -windows: %w", err)
+	}
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: release run.lock: %v\n", releaseErr)
+		}
+	}()
+	noteVMRuntimePhase(hc.VMDir, "starting", "configuring")
+
 	if backend, err := resolveWindowsBackend(rc.WindowsBackendMode, hc.VMDir, windowsBackendExplicit); err != nil {
 		return err
 	} else if backend == windowsBackendQEMU {
@@ -378,13 +560,12 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 	}
 	warnWindowsVZBackend(os.Stderr)
 	fmt.Println("=== Windows VM Runner (vz, experimental) ===")
+	preflight := probeWindowsVZPMUCapability(vz.NewVZGenericPlatformConfiguration())
+	fmt.Printf("Windows VZ preflight: %s\n", preflight.summary())
 	if err := validateVMSettings(); err != nil {
 		return err
 	}
 
-	if err := requireVMDirectory(hc.VMDir); err != nil {
-		return err
-	}
 	saveHardwareConfig(hc.VMDir)
 
 	resolvedDiskPath := rc.DiskPath
@@ -407,7 +588,7 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 
 	fmt.Println("Validating configuration...")
 	if _, err := config.ValidateWithError(); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
+		return fmt.Errorf("windows VZ launch failed: validation: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("run", rc, hc))
 	}
 	fmt.Println("  Configuration valid")
 	updateSaveRestoreSupport(config)
@@ -416,12 +597,15 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 	fmt.Println("Creating virtual machine...")
 	vm := vz.NewVirtualMachineWithConfigurationQueue(&config, vmQueue)
 	if vm.ID == 0 {
-		return fmt.Errorf("failed to create virtual machine")
+		return fmt.Errorf("windows VZ launch failed: create virtual machine (preflight: %s); rerun with: %s", preflight.summary(), windowsQEMURerunHint("run", rc, hc))
 	}
 	vm.Retain()
 
 	fmt.Println("Starting virtual machine...")
-	return startVMWithQueueForRun(vm, vmQueue, bundle, metrics, rc, hc)
+	if err := startVMWithQueueForRun(vm, vmQueue, bundle, metrics, rc, hc); err != nil {
+		return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("run", rc, hc))
+	}
+	return nil
 }
 
 func installWindowsVM(quotaWarnings io.Writer) error {
@@ -434,6 +618,14 @@ func installWindowsVM(quotaWarnings io.Writer) error {
 	} else if backend == windowsBackendQEMU {
 		return installWindowsQEMUVMWithConfig(rc, hc, quotaWarnings)
 	}
+	return installWindowsVZVMWithConfig(rc, hc, quotaWarnings)
+}
+
+// installWindowsVZVMWithConfig acquires run.lock following the lock order rule
+// (mutationguard(coveRoot) -> run.lock(vmDir) -> release mutationguard) and
+// runs the Windows VZ installer. Callers that already hold run.lock must call
+// installWindowsVZVMWithConfigLocked.
+func installWindowsVZVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quotaWarnings io.Writer) error {
 	if err := validateVMSettings(); err != nil {
 		return err
 	}
@@ -443,33 +635,84 @@ func installWindowsVM(quotaWarnings io.Writer) error {
 		return err
 	}
 	defer lock.Release()
+	return installWindowsVZVMWithConfigLocked(rc, hc, quotaWarnings)
+}
+
+// A prior BootOrder can bypass BOOTAA64.EFI on a replacement disk.
+func archiveWindowsNVRAM(dir string) error {
+	path := filepath.Join(dir, "efi.nvram")
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	backup, err := os.MkdirTemp(dir, "previous-efi-")
+	if err != nil {
+		return err
+	}
+	return os.Rename(path, filepath.Join(backup, "efi.nvram"))
+}
+
+func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig, quotaWarnings io.Writer) error {
+	if err := validateVMSettings(); err != nil {
+		return err
+	}
 	warnWindowsVZBackend(os.Stderr)
 	fmt.Println("=== Windows VM Installer (vz, experimental) ===")
+	preflight := probeWindowsVZPMUCapability(vz.NewVZGenericPlatformConfiguration())
+	fmt.Printf("Windows VZ preflight: %s\n", preflight.summary())
+
+	resolvedDiskPath := rc.DiskPath
+	if resolvedDiskPath == "" {
+		resolvedDiskPath = filepath.Join(hc.VMDir, "windows-disk.img")
+	}
+	if err := checkWindowsInstallDisk(resolvedDiskPath); err != nil {
+		return err
+	}
+
+	if err := checkWindowsVZDevices(rc); err != nil {
+		return err
+	}
 	saveHardwareConfig(hc.VMDir)
 	persistInstallQuota(quotaWarnings, hc.VMDir)
 	if err := applyInstallDiskQuota(quotaWarnings, hc.VMDir); err != nil {
 		return err
 	}
 
-	windowsISO, err := ensureWindowsISO()
+	windowsMedia, err := ensureWindowsVZInstallerMedia(rc, hc)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Using Windows ISO: %s\n", windowsISO)
+	fmt.Printf("Using Windows installer media: %s\n", windowsMedia)
 
-	resolvedDiskPath := rc.DiskPath
-	if resolvedDiskPath == "" {
-		resolvedDiskPath = filepath.Join(hc.VMDir, "windows-disk.img")
+	// Ensure PUSH.URL is configured and synced into the installer media.
+	token, err := resolveVZDisplayToken(hc.VMDir, "")
+	if err != nil {
+		return fmt.Errorf("resolve installer token: %w", err)
 	}
-	if _, err := os.Stat(resolvedDiskPath); os.IsNotExist(err) {
-		fmt.Printf("Creating disk image: %s (%d GB)\n", resolvedDiskPath, rc.DiskSizeGB)
-		if err := createInstallDiskImage(resolvedDiskPath, rc.DiskSizeGB); err != nil {
-			return fmt.Errorf("create disk image: %w", err)
-		}
+	pushURL := fmt.Sprintf("http://%s/%s", vzDisplayDefault, token)
+	pushPath := filepath.Join(hc.VMDir, "PUSH.URL")
+	if err := os.WriteFile(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write installer endpoint: %w", err)
+	}
+	if err := syncInstallerMedia(windowsMedia, pushURL); err != nil {
+		return fmt.Errorf("synchronize installer media: %w", err)
+	}
+
+	if err := archiveWindowsNVRAM(hc.VMDir); err != nil {
+		return fmt.Errorf("archive previous EFI variable store: %w", err)
+	}
+	diskSizeGB := rc.DiskSizeGB
+	if diskSizeGB < 64 {
+		diskSizeGB = 64
+	}
+	fmt.Printf("Creating disk image: %s (%d GB)\n", resolvedDiskPath, diskSizeGB)
+	if err := createInstallDiskImage(resolvedDiskPath, diskSizeGB); err != nil {
+		return fmt.Errorf("create disk image: %w", err)
 	}
 
 	fmt.Printf("Configuring VM: %d CPUs, %d GB RAM\n", rc.CPUCount, rc.MemoryGB)
-	config, err := buildWindowsInstallConfiguration(rc, hc, resolvedDiskPath, windowsISO)
+	config, err := buildWindowsInstallConfiguration(rc, hc, resolvedDiskPath, windowsMedia)
 	if err != nil {
 		return fmt.Errorf("build configuration: %w", err)
 	}
@@ -477,7 +720,7 @@ func installWindowsVM(quotaWarnings io.Writer) error {
 
 	fmt.Println("Validating configuration...")
 	if _, err := config.ValidateWithError(); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
+		return fmt.Errorf("windows VZ launch failed: validation: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("install", rc, hc))
 	}
 	fmt.Println("  Configuration valid")
 
@@ -485,12 +728,134 @@ func installWindowsVM(quotaWarnings io.Writer) error {
 	fmt.Println("Creating virtual machine...")
 	vm := vz.NewVirtualMachineWithConfigurationQueue(&config, vmQueue)
 	if vm.ID == 0 {
-		return fmt.Errorf("failed to create virtual machine")
+		return fmt.Errorf("windows VZ launch failed: create virtual machine (preflight: %s); rerun with: %s", preflight.summary(), windowsQEMURerunHint("install", rc, hc))
 	}
 	vm.Retain()
 
 	fmt.Println("Starting Windows installer...")
-	return startVMWithQueueForRun(vm, vmQueue, nil, nil, rc, hc)
+	if err := startVMWithQueueForRun(vm, vmQueue, nil, nil, rc, hc); err != nil {
+		return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("install", rc, hc))
+	}
+	return nil
+}
+
+func isWindowsVZWritableDMG(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".dmg")
+}
+
+func selectWindowsVZInstallerMedia(selected, vmDir string) (string, error) {
+	absPath, err := filepath.Abs(selected)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("stat selected Windows media: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("selected Windows media is not a regular file: %s", absPath)
+	}
+	if isWindowsVZWritableDMG(absPath) {
+		return prepareVZInstallerMedia(absPath, vmDir)
+	}
+	return absPath, nil
+}
+
+func ensureWindowsVZInstallerMedia(rc vmrun.RunConfig, hc vmrun.HostConfig) (string, error) {
+	if rc.ISOPath != "" {
+		return selectWindowsVZInstallerMedia(rc.ISOPath, hc.VMDir)
+	}
+	if isoPath != "" {
+		return selectWindowsVZInstallerMedia(isoPath, hc.VMDir)
+	}
+
+	candidates := []string{
+		filepath.Join(hc.VMDir, "installer.dmg"),
+		filepath.Join(vmconfig.CacheDir(), "installer.dmg"),
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && info.Size() > 1*1024*1024*1024 {
+			return prepareVZInstallerMedia(c, hc.VMDir)
+		}
+	}
+
+	return ensureWindowsISO()
+}
+
+func prepareVZInstallerMedia(sourceMedia, vmDir string) (string, error) {
+	source, err := filepath.Abs(sourceMedia)
+	if err != nil {
+		return "", fmt.Errorf("resolve source media: %w", err)
+	}
+	if !isWindowsVZWritableDMG(source) {
+		return "", fmt.Errorf("prepare writable installer media: expected .dmg image, got %q", filepath.Base(source))
+	}
+	dir, err := filepath.Abs(vmDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve media directory: %w", err)
+	}
+	dest := filepath.Join(dir, "installer-working.dmg")
+	if source == dest {
+		return "", fmt.Errorf("working media cannot be used as source; select the original installer media")
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return "", fmt.Errorf("stat source media: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("source media is not a regular file")
+	}
+	staging, err := os.MkdirTemp(dir, ".installer-")
+	if err != nil {
+		return "", fmt.Errorf("create media staging directory: %w", err)
+	}
+	defer os.RemoveAll(staging)
+	temp := filepath.Join(staging, "installer.dmg")
+	if out, err := exec.Command("cp", "-c", source, temp).CombinedOutput(); err != nil {
+		if out2, err2 := exec.Command("cp", source, temp).CombinedOutput(); err2 != nil {
+			return "", fmt.Errorf("copy installer media: %w: %s / %s", err2, out, out2)
+		}
+	}
+	if err := os.Chmod(temp, 0o600); err != nil {
+		return "", fmt.Errorf("protect working media: %w", err)
+	}
+	if err := os.Rename(temp, dest); err != nil {
+		return "", fmt.Errorf("publish working media: %w", err)
+	}
+	return dest, nil
+}
+
+func syncInstallerMedia(mediaPath, pushURL string) (retErr error) {
+	if !isWindowsVZWritableDMG(mediaPath) {
+		return nil
+	}
+	out, err := exec.Command("hdiutil", "attach", mediaPath, "-nobrowse").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("attach installer media: %w: %s", err, out)
+	}
+	device, mount, err := parseHdiutilAttachOutput(string(out))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if out, err := exec.Command("hdiutil", "detach", device).CombinedOutput(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("detach installer media: %w: %s", err, out))
+		}
+	}()
+	return writeInstallerConfiguration(mount, pushURL)
+}
+
+func writeInstallerConfiguration(mount, pushURL string) error {
+	if err := os.WriteFile(filepath.Join(mount, "PUSH.URL"), []byte(pushURL+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write media endpoint: %w", err)
+	}
+	if err := os.Remove(filepath.Join(mount, "APPLIED.TAG")); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clear media completion tag: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(mount, "INSTALL.TAG"), []byte("cove unattended install\n"), 0o644); err != nil {
+		return fmt.Errorf("write media install tag: %w", err)
+	}
+	return nil
 }
 
 func ensureWindowsISO() (string, error) {
@@ -643,9 +1008,16 @@ func windowsISOLabel(esdPath string) string {
 }
 
 func ensureWindowsEFIBootImage(windowsISO string) (string, error) {
+	if strings.HasSuffix(strings.ToLower(windowsISO), ".dmg") {
+		return windowsISO, nil
+	}
 	bootImgPath := filepath.Join(vmDir, "efi-boot.img")
 	cacheKeyPath := bootImgPath + ".cachekey"
-	fresh, err := windowsEFIBootImageFresh(bootImgPath, cacheKeyPath, windowsISO, windowsGOPShimPath)
+	shimPath := windowsGOPShimPath
+	if shimPath == "" {
+		shimPath = defaultWindowsGOPShimPath()
+	}
+	fresh, err := windowsEFIBootImageFresh(bootImgPath, cacheKeyPath, windowsISO, shimPath)
 	if err != nil {
 		return "", err
 	}
@@ -709,7 +1081,7 @@ func ensureWindowsEFIBootImage(windowsISO string) (string, error) {
 		return "", fmt.Errorf("copy installer files: %w: %s", err, out)
 	}
 
-	if err := installWindowsEFIBootShim(dmgMount); err != nil {
+	if err := installWindowsEFIBootShim(dmgMount, shimPath); err != nil {
 		return "", err
 	}
 
@@ -719,7 +1091,7 @@ func ensureWindowsEFIBootImage(windowsISO string) (string, error) {
 	if err := os.Rename(dmgPath, bootImgPath); err != nil {
 		return "", fmt.Errorf("rename boot image: %w", err)
 	}
-	cacheKey, err := windowsEFIBootCacheKey(windowsGOPShimPath)
+	cacheKey, err := windowsEFIBootCacheKey(shimPath)
 	if err != nil {
 		return "", err
 	}
@@ -802,12 +1174,29 @@ func parseHdiutilAttachOutput(output string) (device, mount string, err error) {
 	return device, mount, nil
 }
 
-func installWindowsEFIBootShim(mount string) error {
-	if windowsGOPShimPath != "" {
-		return installWindowsGOPShim(mount, windowsGOPShimPath)
+func installWindowsEFIBootShim(mount, shimPath string) error {
+	if shimPath != "" {
+		return installWindowsGOPShim(mount, shimPath)
 	}
 	installUEFIShellShim(mount)
 	return nil
+}
+
+func defaultWindowsGOPShimPath() string {
+	if p := os.Getenv("COVE_WINDOWS_GOP_SHIM"); p != "" {
+		return p
+	}
+	candidates := []string{
+		filepath.Join(vmconfig.CacheDir(), "INSTALLED.EFI"),
+		filepath.Join(vmconfig.CacheDir(), "SHIM.EFI"),
+		filepath.Join(vmconfig.StateDir(), "windows-tools", "INSTALLED.EFI"),
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	return ""
 }
 
 func installWindowsGOPShim(mount, shimPath string) error {
@@ -842,8 +1231,28 @@ func installWindowsGOPShim(mount, shimPath string) error {
 	return nil
 }
 
+func defaultWindowsUEFIShellPath() string {
+	if p := strings.TrimSpace(os.Getenv("COVE_WINDOWS_UEFI_SHELL")); p != "" {
+		return p
+	}
+	candidates := []string{
+		filepath.Join(vmconfig.CacheDir(), "shellaa64.efi"),
+		filepath.Join(vmconfig.StateDir(), "windows-tools", "shellaa64.efi"),
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	return ""
+}
+
 func installUEFIShellShim(mount string) {
-	shellPath := "/tmp/shellaa64.efi"
+	shellPath := defaultWindowsUEFIShellPath()
+	if shellPath == "" {
+		fmt.Println("  UEFI Shell not configured; using Windows Boot Manager directly")
+		return
+	}
 	if _, err := os.Stat(shellPath); err != nil {
 		fmt.Printf("  UEFI Shell not found at %s; using Windows Boot Manager directly\n", shellPath)
 		return

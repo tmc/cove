@@ -307,3 +307,48 @@ func TestParseUpFlagsWindowsRejectsBadDisplaySize(t *testing.T) {
 		t.Fatalf("error = %v, want display-size rejection", err)
 	}
 }
+
+func TestWindowsVZUpDiskExists(t *testing.T) {
+	dir := t.TempDir()
+	if windowsVZUpDiskExists(dir) {
+		t.Fatalf("windowsVZUpDiskExists = true for empty dir")
+	}
+	path := filepath.Join(dir, "windows-disk.img")
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if windowsVZUpDiskExists(dir) {
+		t.Fatalf("windowsVZUpDiskExists = true for empty disk")
+	}
+	if err := os.WriteFile(path, []byte("disk"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !windowsVZUpDiskExists(dir) {
+		t.Fatalf("windowsVZUpDiskExists = false for populated disk")
+	}
+}
+
+func TestParseUpFlagsWindowsBackendVZ(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	restoreVMGlobals(t)
+
+	cfg, err := parseUpFlags(commandTestEnv(), []string{
+		"-windows",
+		"-windows-backend", "vz",
+		"-iso", filepath.Join(home, "Win11.iso"),
+		"-user", "cove",
+		"-password", "secret",
+		"-headless",
+	})
+	if err != nil {
+		t.Fatalf("parseUpFlags: %v", err)
+	}
+	backend, err := parseWindowsBackend(cfg.windowsBackend)
+	if err != nil {
+		t.Fatalf("parseWindowsBackend(%q): %v", cfg.windowsBackend, err)
+	}
+	if backend != windowsBackendVZ {
+		t.Fatalf("backend = %q, want %q", backend, windowsBackendVZ)
+	}
+}
