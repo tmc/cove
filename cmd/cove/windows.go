@@ -105,7 +105,7 @@ func buildWindowsVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConf
 		return config, err
 	}
 
-	storage, err := windowsNVMeStorageDevice(diskImagePath, false)
+	storage, err := windowsRunDisk(diskImagePath, rc.WindowsOverlayDir)
 	if err != nil {
 		return config, err
 	}
@@ -274,7 +274,11 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 	platformConfig.SetMachineIdentifier(&machineID)
 	config.SetPlatform(&platformConfig.VZPlatformConfiguration)
 
-	bootloader, err := createEFIBootLoader()
+	efiDir := hc.VMDir
+	if rc.WindowsOverlayDir != "" {
+		efiDir = rc.WindowsOverlayDir
+	}
+	bootloader, err := createEFIBootLoaderAt(filepath.Join(efiDir, "efi.nvram"))
 	if err != nil {
 		return config, err
 	}
@@ -398,6 +402,10 @@ func windowsNVMeStorageDevice(path string, readOnly bool) (vz.VZStorageDeviceCon
 	if err != nil {
 		return vz.VZStorageDeviceConfiguration{}, fmt.Errorf("create disk attachment: %w", err)
 	}
+	return windowsNVMeDevice(attachment)
+}
+
+func windowsNVMeDevice(attachment vz.VZStorageDeviceAttachment) (vz.VZStorageDeviceConfiguration, error) {
 	device, err := storagex.CreateNVMeDeviceWithAttachment(attachment)
 	if err != nil {
 		return vz.VZStorageDeviceConfiguration{}, err
@@ -588,6 +596,9 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 	if backend, err := resolveWindowsBackend(rc.WindowsBackendMode, hc.VMDir, windowsBackendExplicit); err != nil {
 		return err
 	} else if backend == windowsBackendQEMU {
+		if windowsDisposable {
+			return fmt.Errorf("-windows-disposable requires the VZ backend")
+		}
 		return runWindowsQEMUVMWithConfigLocked(rc, hc)
 	}
 	warnWindowsVZBackend(os.Stderr)
@@ -612,6 +623,19 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 	}
 
 	fmt.Printf("Configuring VM: %d CPUs, %d GB RAM\n", rc.CPUCount, rc.MemoryGB)
+	if windowsDisposable {
+		dir, err := os.MkdirTemp("", "cove-windows-")
+		if err != nil {
+			return fmt.Errorf("create disposable Windows directory: %w", err)
+		}
+		defer func() {
+			if err := os.RemoveAll(dir); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: remove disposable Windows state: %v\n", err)
+			}
+		}()
+		rc.WindowsOverlayDir = dir
+		fmt.Printf("  Disposable Windows disk and EFI variables: %s\n", dir)
+	}
 	config, err := buildWindowsVMConfigurationWithConfig(rc, hc, resolvedDiskPath)
 	if err != nil {
 		return fmt.Errorf("build configuration: %w", err)

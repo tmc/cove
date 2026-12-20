@@ -127,6 +127,7 @@ var (
 	windowsGraphicsMode string
 	// Windows VM backend.
 	windowsBackendMode string
+	windowsDisposable  bool
 	// windowsBackendExplicit records whether -windows-backend was given, so an
 	// existing VM directory can pick the backend when it was not.
 	windowsBackendExplicit bool
@@ -285,6 +286,7 @@ func init() {
 	flag.BoolVar(&enableRosetta, "rosetta", true, "enable Rosetta translation support when running Linux VMs")
 	// Clipboard sharing
 	flag.BoolVar(&enableClipboard, "clipboard", true, "enable host↔guest clipboard sharing via SPICE agent (requires spice-vdagent in guest; macOS 15+ for macOS guests)")
+	flag.BoolVar(&windowsDisposable, "windows-disposable", false, "run Windows VZ with temporary ASIF disk writes and fresh EFI variables (macOS 27 SDK)")
 	flag.StringVar(&windowsBackendMode, "windows-backend", "qemu", "Windows VM backend: qemu or vz")
 	flag.StringVar(&windowsDisplaySizeFlag, "windows-display-size", "", "Windows guest display size WxH (default 1280x800; overrides COVE_QEMU_DISPLAY_SIZE)")
 	flag.StringVar(&windowsSharedDirFlag, "windows-shared-dir", "", "host directory shared with the Windows guest over SMB (overrides COVE_QEMU_SMB_DIR)")
@@ -653,6 +655,9 @@ func parseLateSubcommandArgs(cmd string, args []string) error {
 		if guiExplicit {
 			return &usageError{errors.New("-gui and -headless are mutually exclusive")}
 		}
+	}
+	if windowsDisposable && (cmd != "run" || !windowsMode || windowsBackendMode != "vz") {
+		return &usageError{errors.New("-windows-disposable requires run -windows -windows-backend vz")}
 	}
 	if commandAcceptsPositionalVM(cmd) {
 		if flag.CommandLine.NArg() == 1 {
