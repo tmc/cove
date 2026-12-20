@@ -1529,7 +1529,7 @@ func runVMHeadless(vm vz.VZVirtualMachine, queue dispatch.Queue, bundle *RunBund
 		return err
 	}
 
-	if !rc.RecoveryMode {
+	if !rc.RecoveryMode && rc.OS != vmrun.GuestWindows {
 		go checkAgentAvailability(newControlServerAgentAvailabilityTarget(controlServer, target.Name))
 	}
 
@@ -2115,7 +2115,7 @@ func runVMWithGUI(vm vz.VZVirtualMachine, queue dispatch.Queue, bundle *RunBundl
 		return err
 	}
 
-	if !rc.RecoveryMode {
+	if !rc.RecoveryMode && rc.OS != vmrun.GuestWindows {
 		go checkAgentAvailability(newControlServerAgentAvailabilityTarget(controlServer, target.Name))
 	}
 
