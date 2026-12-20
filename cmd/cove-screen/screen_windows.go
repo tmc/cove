@@ -26,6 +26,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/tmc/cove/internal/winclipboard"
 )
 
 var (
@@ -38,29 +40,11 @@ var (
 	pressedKeys    [256]bool
 	pressedButtons mouseButtonState
 	transferRoot   *os.Root
-	clipboardMu    sync.Mutex
-
-	procOpenClipboard              = user.NewProc("OpenClipboard")
-	procCloseClipboard             = user.NewProc("CloseClipboard")
-	procEmptyClipboard             = user.NewProc("EmptyClipboard")
-	procGetClipboardData           = user.NewProc("GetClipboardData")
-	procSetClipboardData           = user.NewProc("SetClipboardData")
-	procIsClipboardFormat          = user.NewProc("IsClipboardFormatAvailable")
-	procGetClipboardSequenceNumber = user.NewProc("GetClipboardSequenceNumber")
-	procCreateWindowEx             = user.NewProc("CreateWindowExW")
-	procDestroyWindow              = user.NewProc("DestroyWindow")
-	procGlobalAlloc                = kernel.NewProc("GlobalAlloc")
-	procGlobalLock                 = kernel.NewProc("GlobalLock")
-	procGlobalUnlock               = kernel.NewProc("GlobalUnlock")
-	procGlobalFree                 = kernel.NewProc("GlobalFree")
-	procGlobalSize                 = kernel.NewProc("GlobalSize")
 )
 
 const (
 	tileSize      = 64
 	maxDirtyTiles = 96
-	cfUnicodeText = 13
-	gmemMoveable  = 0x0002
 )
 
 type bitmapInfoHeader struct {
@@ -634,7 +618,7 @@ func applyInput(ctx context.Context, client *http.Client, endpoint string, trans
 	case command == "release":
 		return releaseInput()
 	case command == "clipboard:copy":
-		text, err := getWindowsClipboardText()
+		text, err := winclipboard.Text()
 		if err != nil {
 			return err
 		}
@@ -651,7 +635,7 @@ func applyInput(ctx context.Context, client *http.Client, endpoint string, trans
 		if seq != want {
 			return fmt.Errorf("clipboard changed before paste")
 		}
-		if err := setWindowsClipboardText(text); err != nil {
+		if err := winclipboard.SetText(text); err != nil {
 			return err
 		}
 		if err := releaseInput(); err != nil {
@@ -670,7 +654,7 @@ func applyInput(ctx context.Context, client *http.Client, endpoint string, trans
 		b64 := strings.TrimPrefix(command, "clip:")
 		data, err := base64.StdEncoding.DecodeString(b64)
 		if err == nil {
-			_ = setWindowsClipboardText(string(data))
+			_ = winclipboard.SetText(string(data))
 		}
 		return nil
 	case strings.HasPrefix(command, "file:get:"):
@@ -743,118 +727,6 @@ func applyInput(ctx context.Context, client *http.Client, endpoint string, trans
 	return nil
 }
 
-func getWindowsClipboardSeq() uint32 {
-	r, _, _ := procGetClipboardSequenceNumber.Call()
-	return uint32(r)
-}
-
-func toUnsafePointer(p uintptr) unsafe.Pointer {
-	return *(*unsafe.Pointer)(unsafe.Pointer(&p))
-}
-
-func openClipboard(hwnd uintptr) error {
-	var err error
-	for i := 0; i < 10; i++ {
-		var ok uintptr
-		ok, _, err = procOpenClipboard.Call(hwnd)
-		if ok != 0 {
-			return nil
-		}
-		if i < 9 {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
-	return fmt.Errorf("open clipboard: %w", err)
-}
-
-func getWindowsClipboardText() (string, error) {
-	clipboardMu.Lock()
-	defer clipboardMu.Unlock()
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	if err := openClipboard(0); err != nil {
-		return "", err
-	}
-	defer procCloseClipboard.Call()
-	if ok, _, _ := procIsClipboardFormat.Call(cfUnicodeText); ok == 0 {
-		return "", nil
-	}
-
-	hMem, _, err := procGetClipboardData.Call(cfUnicodeText)
-	if hMem == 0 {
-		return "", fmt.Errorf("get clipboard data: %w", err)
-	}
-	ptr, _, err := procGlobalLock.Call(hMem)
-	if ptr == 0 {
-		return "", fmt.Errorf("global lock: %w", err)
-	}
-	defer procGlobalUnlock.Call(hMem)
-
-	sz, _, _ := procGlobalSize.Call(hMem)
-	if sz < 2 {
-		return "", nil
-	}
-	u16 := unsafe.Slice((*uint16)(toUnsafePointer(ptr)), sz/2)
-	for i, c := range u16 {
-		if c == 0 {
-			u16 = u16[:i]
-			break
-		}
-	}
-	return syscall.UTF16ToString(u16), nil
-}
-
-func setWindowsClipboardText(text string) error {
-	encoded, err := syscall.UTF16FromString(text)
-	if err != nil {
-		return fmt.Errorf("encode clipboard text: %w", err)
-	}
-	clipboardMu.Lock()
-	defer clipboardMu.Unlock()
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	// EmptyClipboard requires a window owner for SetClipboardData to succeed.
-	class := [...]uint16{'S', 'T', 'A', 'T', 'I', 'C', 0}
-	hwnd, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(&class[0])), 0, 0,
-		0, 0, 0, 0, ^uintptr(2), 0, 0, 0) // HWND_MESSAGE = -3
-	if hwnd == 0 {
-		return fmt.Errorf("create clipboard window: %w", err)
-	}
-	defer procDestroyWindow.Call(hwnd)
-
-	size := uintptr(len(encoded) * 2)
-	hMem, _, err := procGlobalAlloc.Call(gmemMoveable, size)
-	if hMem == 0 {
-		return fmt.Errorf("global alloc: %w", err)
-	}
-
-	ptr, _, err := procGlobalLock.Call(hMem)
-	if ptr == 0 {
-		procGlobalFree.Call(hMem)
-		return fmt.Errorf("global lock: %w", err)
-	}
-	copy(unsafe.Slice((*uint16)(toUnsafePointer(ptr)), len(encoded)), encoded)
-	procGlobalUnlock.Call(hMem)
-
-	if err := openClipboard(hwnd); err != nil {
-		procGlobalFree.Call(hMem)
-		return err
-	}
-	defer procCloseClipboard.Call()
-
-	if ok, _, err := procEmptyClipboard.Call(); ok == 0 {
-		procGlobalFree.Call(hMem)
-		return fmt.Errorf("empty clipboard: %w", err)
-	}
-	if ok, _, err := procSetClipboardData.Call(cfUnicodeText, hMem); ok == 0 {
-		procGlobalFree.Call(hMem)
-		return fmt.Errorf("set clipboard: %w", err)
-	}
-	return nil
-}
-
 func clipboardSyncLoop(ctx context.Context, client *http.Client, endpoint string) {
 	var lastWinSeq uint32
 	var lastHostSeq uint64
@@ -870,9 +742,9 @@ func clipboardSyncLoop(ctx context.Context, client *http.Client, endpoint string
 		case <-t.C:
 		}
 		// 1. Check if guest Windows clipboard changed
-		seq := getWindowsClipboardSeq()
+		seq := winclipboard.Sequence()
 		if seq != lastWinSeq {
-			text, err := getWindowsClipboardText()
+			text, err := winclipboard.Text()
 			if err == nil {
 				lastWinSeq = seq
 				if text != "" && text != lastSyncedText {
@@ -891,8 +763,8 @@ func clipboardSyncLoop(ctx context.Context, client *http.Client, endpoint string
 		if err == nil && hostSeq != lastHostSeq && hostText != lastSyncedText {
 			lastHostSeq = hostSeq
 			lastSyncedText = hostText
-			_ = setWindowsClipboardText(hostText)
-			lastWinSeq = getWindowsClipboardSeq()
+			_ = winclipboard.SetText(hostText)
+			lastWinSeq = winclipboard.Sequence()
 		}
 	}
 }

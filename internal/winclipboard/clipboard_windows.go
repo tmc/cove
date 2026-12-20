@@ -1,4 +1,4 @@
-package main
+package winclipboard
 
 import (
 	"fmt"
@@ -18,6 +18,7 @@ var (
 	clipboardMu           sync.Mutex
 	user32                = syscall.NewLazyDLL("user32.dll")
 	kernel32              = syscall.NewLazyDLL("kernel32.dll")
+	procSequence          = user32.NewProc("GetClipboardSequenceNumber")
 	procOpenClipboard     = user32.NewProc("OpenClipboard")
 	procCloseClipboard    = user32.NewProc("CloseClipboard")
 	procEmptyClipboard    = user32.NewProc("EmptyClipboard")
@@ -33,7 +34,8 @@ var (
 	procDestroyWindow     = user32.NewProc("DestroyWindow")
 )
 
-func clipboardGetText() (string, error) {
+// Text returns the Unicode clipboard text, or an empty string if absent.
+func Text() (string, error) {
 	clipboardMu.Lock()
 	defer clipboardMu.Unlock()
 	runtime.LockOSThread()
@@ -75,7 +77,8 @@ func windowsPointer(p uintptr) unsafe.Pointer {
 	return *(*unsafe.Pointer)(unsafe.Pointer(&p))
 }
 
-func clipboardSetText(text string) error {
+// SetText replaces the clipboard contents with text.
+func SetText(text string) error {
 	utf16, err := syscall.UTF16FromString(text)
 	if err != nil {
 		return fmt.Errorf("encode clipboard text: %w", err)
@@ -135,4 +138,10 @@ func openClipboard(hwnd uintptr) error {
 		}
 	}
 	return fmt.Errorf("open clipboard: %w", err)
+}
+
+// Sequence returns the current Windows clipboard sequence number.
+func Sequence() uint32 {
+	n, _, _ := procSequence.Call()
+	return uint32(n)
 }

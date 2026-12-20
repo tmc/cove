@@ -1,13 +1,13 @@
 //go:build !windows
 
-package main
+package winclipboard
 
 import "fmt"
 
-func clipboardGetText() (string, error) {
+func Text() (string, error) {
 	return "", fmt.Errorf("clipboard helper requires windows")
 }
 
-func clipboardSetText(string) error {
+func SetText(string) error {
 	return fmt.Errorf("clipboard helper requires windows")
 }

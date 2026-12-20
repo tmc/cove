@@ -256,3 +256,7 @@ func conPTYExecutable(path, dir string) (string, error) {
 	}
 	return resolved, nil
 }
+
+func windowsPointer(p uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&p))
+}

@@ -9,12 +9,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tmc/cove/internal/winclipboard"
 )
 
 func TestClipboardRejectsNUL(t *testing.T) {
 	for _, text := range []string{"\x00", "before\x00after"} {
-		if err := clipboardSetText(text); !errors.Is(err, syscall.EINVAL) {
-			t.Errorf("clipboardSetText(%q) = %v, want EINVAL", text, err)
+		if err := winclipboard.SetText(text); !errors.Is(err, syscall.EINVAL) {
+			t.Errorf("winclipboard.SetText(%q) = %v, want EINVAL", text, err)
 		}
 	}
 }
@@ -24,12 +26,12 @@ func TestClipboardRoundTrip(t *testing.T) {
 	if os.Getenv("COVE_TEST_WINDOWS_CLIPBOARD") != "1" {
 		t.Skip("set COVE_TEST_WINDOWS_CLIPBOARD=1 in a disposable Windows desktop")
 	}
-	old, err := clipboardGetText()
+	old, err := winclipboard.Text()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := clipboardSetText(old); err != nil {
+		if err := winclipboard.SetText(old); err != nil {
 			t.Errorf("restore clipboard text: %v", err)
 		}
 	})
@@ -44,10 +46,10 @@ func TestClipboardRoundTrip(t *testing.T) {
 		{"large", strings.Repeat("hello 🌍 ", 8192)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := clipboardSetText(tt.text); err != nil {
+			if err := winclipboard.SetText(tt.text); err != nil {
 				t.Fatal(err)
 			}
-			got, err := clipboardGetText()
+			got, err := winclipboard.Text()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -67,16 +69,16 @@ func TestClipboardCLIEmpty(t *testing.T) {
 	if os.Getenv("COVE_TEST_WINDOWS_CLIPBOARD") != "1" {
 		t.Skip("set COVE_TEST_WINDOWS_CLIPBOARD=1 in a disposable Windows desktop")
 	}
-	old, err := clipboardGetText()
+	old, err := winclipboard.Text()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := clipboardSetText(old); err != nil {
+		if err := winclipboard.SetText(old); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := clipboardSetText("clear this text"); err != nil {
+	if err := winclipboard.SetText("clear this text"); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -90,7 +92,7 @@ func TestClipboardCLIEmpty(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clipboard CLI: %v\n%s", err, out)
 	}
-	if got, err := clipboardGetText(); err != nil || got != "" {
+	if got, err := winclipboard.Text(); err != nil || got != "" {
 		t.Fatalf("clipboard = %q, %v; want empty text", got, err)
 	}
 }

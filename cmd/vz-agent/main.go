@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/tmc/cove/internal/winclipboard"
 )
 
 // relaySpecs collects -relay flags (vsockPort:tcpAddr).
@@ -74,7 +76,7 @@ func main() {
 		return
 	}
 	if *clipboardGet {
-		text, err := clipboardGetText()
+		text, err := winclipboard.Text()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -94,7 +96,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "decode clipboard text: %v\n", err)
 			os.Exit(1)
 		}
-		if err := clipboardSetText(string(data)); err != nil {
+		if err := winclipboard.SetText(string(data)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
