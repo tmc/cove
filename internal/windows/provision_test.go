@@ -167,6 +167,15 @@ func TestCreateAutounattendISORejectsInvalidVMDir(t *testing.T) {
 	}
 }
 
+func TestGuestToolsRequireAdmin(t *testing.T) {
+	cfg := DefaultProvisionConfig()
+	cfg.LocalAdmin = false
+	cfg.AgentExecutable = "vz-agent.exe"
+	if _, err := CreateAutounattendISO(t.TempDir(), cfg); err == nil || !strings.Contains(err.Error(), "administrator") {
+		t.Fatalf("got %v, want administrator error", err)
+	}
+}
+
 func TestCreateAutounattendISORejectsExistingDirectory(t *testing.T) {
 	dir := t.TempDir()
 	isoPath := filepath.Join(dir, "autounattend.iso")

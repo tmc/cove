@@ -207,6 +207,9 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 		return "", fmt.Errorf("vm dir is empty")
 	}
 	config = config.withDefaults()
+	if !config.LocalAdmin && (config.AgentExecutable != "" || config.SpiceGuestToolsExecutable != "") {
+		return "", fmt.Errorf("windows guest tools require an administrator at first logon")
+	}
 	if err := os.MkdirAll(vmDir, 0755); err != nil {
 		return "", fmt.Errorf("create vm dir: %w", err)
 	}
