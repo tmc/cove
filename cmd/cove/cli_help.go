@@ -147,6 +147,10 @@ func handleEarlyCLI(args []string) (handled bool, exitCode int) {
 			if subargs[0] == "verify" {
 				printDeprecatedAliasNotice(os.Stdout, "verify", "doctor")
 			}
+			if len(subargs) > 1 && subargs[1] == "windows-vz" {
+				printDoctorWindowsVZUsage(os.Stdout)
+				break
+			}
 			fs, _, _, _, _ := newVerifyFlagSet()
 			fs.SetOutput(os.Stdout)
 			fs.Usage()
@@ -166,6 +170,8 @@ func handleEarlyCLI(args []string) (handled bool, exitCode int) {
 			printPITUsageHelp(os.Stdout)
 		case "shared-folder", "shared-folders":
 			printSharedFolderUsage(os.Stdout)
+		case "vz-display":
+			printVZDisplayUsage(os.Stdout)
 		case "vzscript":
 			printVzscriptUsage(os.Stdout)
 		case "serve":
@@ -572,6 +578,11 @@ func handleEarlyCLI(args []string) (handled bool, exitCode int) {
 			printSharedFolderUsage(w)
 			return true, code
 		}
+	case "vz-display":
+		if len(subargs) > 0 && isHelpArg(subargs[0]) {
+			printVZDisplayUsage(os.Stdout)
+			return true, 0
+		}
 	case "vzscript":
 		if len(subargs) == 0 || isHelpArg(subargs[0]) {
 			w, code := usageWriterAndCode(subargs)
@@ -884,7 +895,7 @@ Commands:
 func printInstallUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: cove install [flags]
 
-Install a new VM. macOS by default; pass -linux for Linux.
+Install a new VM. macOS by default; pass -linux for Linux or -windows for Windows.
 
 Common flags:
   -ipsw <path>            macOS restore image (downloaded if omitted)
@@ -893,7 +904,9 @@ Common flags:
   -nixos                  install NixOS (implies -linux -distro nixos)
   -desktop                with -linux, install Ubuntu Desktop
   -nested                 with -linux, enable nested virtualization on supported hosts
-  -iso <path>             use a local ISO instead of auto-download
+  -windows                install Windows ARM64 instead of macOS
+  -windows-backend <name> Windows backend: qemu (default, Beta) or vz (research-only)
+  -iso <path>             use a local Linux or Windows ISO instead of auto-download
   -cpu N                  CPU count (default 2)
   -memory N               memory in GB (default 4)
   -disk-size N            disk size in GB (default 64)
@@ -908,7 +921,8 @@ Examples:
   cove install -ipsw ~/.cache/vz/restore.ipsw
   cove install -linux -distro alpine
   cove install -nixos
-  cove install -linux -provision-user me`)
+  cove install -linux -provision-user me
+  cove install -windows -iso ~/Win11_ARM64.iso -provision-user me`)
 }
 
 func printGUIUsage(w io.Writer) {
@@ -920,7 +934,8 @@ func printGUIUsage(w io.Writer) {
 Show or control the native VM display window.
 For Windows QEMU VMs launched with -vnc, gui open reopens the local VNC
 console and gui diagnose captures the current screen into the VM support
-directory. With no action, cove gui defaults to open.
+directory. For Windows-on-VZ VMs (-windows-backend vz), use 'cove vz-display'.
+With no action, cove gui defaults to open.
 
 Examples:
   cove run -gui
@@ -958,6 +973,8 @@ Boot the selected VM (resumes from suspend state if present).
 Common flags:
   -gui / -headless        show or hide the VM display window
   -linux                  run a Linux VM
+  -windows                run a Windows ARM64 VM
+  -windows-backend <name> Windows backend: qemu (default, Beta) or vz (research-only)
   -nested                 with -linux, enable nested virtualization on supported hosts
   -recovery               boot macOS into recovery mode
   -no-resume / -cold-boot discard saved suspend state and cold boot
@@ -998,6 +1015,7 @@ Hardened run (untrusted workloads):
 Examples:
   cove run -gui
   cove run -linux -gui -vol ~/code:code
+  cove run -windows -vnc :5901
   cove run -fork-from macos-runner:latest -ephemeral -headless
   cove run -vm base -hardened -from-disk-snapshot clean -headless
   cove fork base-vm scratch-1 && cove run -vm scratch-1 -gui`)

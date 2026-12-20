@@ -43,7 +43,7 @@ func TestHelpAdvancedIncludesFullInventory(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		"softreset", "run -gdb :1234", "first-run", "help advanced",
-		"storage", "pin", "pins", "unpin", "helper", "vnc", "9p", "secret", "support-bundle",
+		"storage", "pin", "pins", "unpin", "helper", "vnc", "vz-display", "doctor", "9p", "secret", "support-bundle",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("advanced usage missing %q:\n%s", want, out)
@@ -176,6 +176,7 @@ func TestHelpTopicsForDiscoveryCommands(t *testing.T) {
 		{"pin", "Usage: cove pin"},
 		{"pins", "Usage: cove pins"},
 		{"unpin", "Usage: cove unpin"},
+		{"vz-display", "Usage: cove vz-display"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.topic, func(t *testing.T) {
@@ -234,5 +235,67 @@ func TestDeleteVMNotFoundHint(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("delete missing error lacks %q:\n%s", want, err)
 		}
+	}
+}
+
+func TestUpHelpWindowsBackends(t *testing.T) {
+	fs, _, _ := newUpFlagSet(commandTestEnv().Stderr)
+
+	var buf bytes.Buffer
+	printUpUsage(&buf, fs)
+	out := buf.String()
+	if strings.Contains(out, "Windows uses the QEMU backend.") {
+		t.Fatalf("up help still has stale QEMU-only phrasing:\n%s", out)
+	}
+	for _, want := range []string{"QEMU/HVF backend (Beta, recommended)", "-windows-backend vz", "cove doctor windows-vz"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("up help missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestInstallAndRunHelpWindowsFlags(t *testing.T) {
+	var installBuf bytes.Buffer
+	printInstallUsage(&installBuf)
+	for _, want := range []string{"-windows", "-windows-backend", "-iso"} {
+		if !strings.Contains(installBuf.String(), want) {
+			t.Fatalf("install help missing %q:\n%s", want, installBuf.String())
+		}
+	}
+
+	var runBuf bytes.Buffer
+	printRunUsage(&runBuf)
+	for _, want := range []string{"-windows", "-windows-backend"} {
+		if !strings.Contains(runBuf.String(), want) {
+			t.Fatalf("run help missing %q:\n%s", want, runBuf.String())
+		}
+	}
+}
+
+func TestHelpDoctorWindowsVZ(t *testing.T) {
+	out := captureStdout(t, func() error {
+		handled, code := handleEarlyCLI([]string{"help", "doctor", "windows-vz"})
+		if !handled || code != 0 {
+			t.Fatalf("handleEarlyCLI(help doctor windows-vz) = %v, %d", handled, code)
+		}
+		return nil
+	})
+	if !strings.Contains(out, "Usage: cove doctor windows-vz [-json]") {
+		t.Fatalf("help doctor windows-vz missing usage header:\n%s", out)
+	}
+}
+
+func TestShellUsageAndAttachErrorHint(t *testing.T) {
+	var buf bytes.Buffer
+	printShellUsage(&buf)
+	for _, want := range []string{"Windows QEMU routing:", "-interactive", "cove agent-upgrade -vm <vm>"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("shell help missing %q:\n%s", want, buf.String())
+		}
+	}
+
+	err := mapAttachError("win", "exec attach: rpc error: code = Unimplemented")
+	if err == nil || !strings.Contains(err.Error(), "cove agent-upgrade -vm win") {
+		t.Fatalf("mapAttachError(Unimplemented) = %v, want agent-upgrade hint", err)
 	}
 }

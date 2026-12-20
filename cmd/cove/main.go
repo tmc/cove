@@ -289,7 +289,7 @@ func init() {
 	flag.StringVar(&windowsDisplaySizeFlag, "windows-display-size", "", "Windows guest display size WxH (default 1280x800; overrides COVE_QEMU_DISPLAY_SIZE)")
 	flag.StringVar(&windowsSharedDirFlag, "windows-shared-dir", "", "host directory shared with the Windows guest over SMB (overrides COVE_QEMU_SMB_DIR)")
 	flag.StringVar(&windowsGraphicsMode, "windows-graphics", "virtio", "Windows graphics mode: virtio or linear-framebuffer")
-	flag.StringVar(&windowsSerialMode, "windows-serial", "virtio", "Windows serial port: virtio, pl011, or 16550")
+	flag.StringVar(&windowsSerialMode, "windows-serial", "virtio", "Windows serial port: virtio, pl011, or 16550 (pl011 requires com.apple.private.virtualization)")
 	flag.StringVar(&windowsEFIRomPath, "windows-efi-rom", "", "Windows EFI ROM image for private VZEFIBootLoader experiment")
 	flag.StringVar(&windowsGOPShimPath, "windows-gop-shim", "", "experimental Windows GOP shim EFI application to install as BOOTAA64.EFI")
 	flag.BoolVar(&skipResume, "no-resume", false, "discard saved suspend state and perform a cold boot")
@@ -875,6 +875,24 @@ func resolveRunTarget() error {
 	if strings.TrimSpace(ephemeralForkParent) != "" {
 		return nil
 	}
+	if flagWasProvided(flag.CommandLine, "vm-dir") {
+		if strings.TrimSpace(vmDir) == "" {
+			return fmt.Errorf("run: vm-dir must not be empty")
+		}
+		if diskPath != "" && (windowsMode || linuxMode) {
+			info, err := os.Stat(resolvePath(diskPath))
+			if err != nil {
+				return fmt.Errorf("run: stat disk: %w", err)
+			}
+			if !info.Mode().IsRegular() || info.Size() == 0 {
+				return fmt.Errorf("run: disk must be a nonempty regular file")
+			}
+		} else if !vmconfig.Validate(vmDir) {
+			return fmt.Errorf("run: no VM found in explicit directory %s", vmDir)
+		}
+		vmName = filepath.Base(filepath.Clean(vmDir))
+		return nil
+	}
 	if vmDir != "" && vmconfig.Validate(vmDir) {
 		if vmName == "" {
 			vmName = filepath.Base(vmDir)
@@ -999,8 +1017,8 @@ Quick Start:
   up              Install + provision + boot in one command (cove up -user me)
 
 Lifecycle:
-  install         Install OS (macOS from IPSW, -linux for Ubuntu)
-  run             Run a VM (macOS by default, -linux for Linux)
+  install         Install OS (macOS from IPSW, -linux for Linux, -windows for Windows)
+  run             Run a VM (macOS by default, -linux for Linux, -windows for Windows)
   list            List available VMs and templates
   clean           Remove VM files (disk, aux, hw.model, machine.id)
 
@@ -1008,6 +1026,7 @@ Provisioning:
   provision       Write provisioning files into VM disk (self-contained)
   provision-agent Provision vz-agent daemon (idempotent; uses running-VM vsock when possible)
   agent-upgrade   Live-upgrade vz-agent in a running VM (build, copy, restart)
+  doctor          Diagnose host, VM, QEMU, or Windows-on-VZ readiness (doctor host|qemu|windows-vz)
   verify          Verify provisioning files in VM disk (alias: doctor)
   sip             SIP management (enable/disable/status + recovery automation)
   helper          Manage the privileged helper (install/uninstall/status)
@@ -1083,6 +1102,7 @@ Runtime Control:
   agent-sandbox   Run a computer-use provider loop in a fresh VM fork
   vzscript        Run guest-agent and UI automation scripts (rsc.io/script + txtar)
   gui             Control VM GUI window state (status/open/close/diagnose)
+  vz-display      Open the Windows-on-VZ display viewer (research-only)
   vnc             Inspect private VNC server state (cove vnc [status|open])
   support         Create support diagnostics bundles
   support-bundle  Create a redacted support bundle (alias: cove support bundle)
