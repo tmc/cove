@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/tmc/apple/appkit"
 	"github.com/tmc/apple/corefoundation"
@@ -1707,7 +1708,7 @@ func (s *vzDisplayServer) enqueueCommand(command string, replaceableMove bool) {
 
 // snapshot returns the latest decoded frame and the running frame count, used
 // by the viewer to update the window only when a new frame has arrived.
-func (s *vzDisplayServer) snapshot(after int64) (image.Image, int64) {
+func (s *vzDisplayServer) snapshot(after int64) (*image.RGBA, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.latestRGBA == nil || s.frames == after {
@@ -2137,6 +2138,7 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		setDockBadgeLabel(app, name)
 		rect := imageContentRect(first)
 		view = newVZDisplayImageView(corefoundation.CGRect{Size: rect.Size}, input)
+		view.NSView.SetWantsLayer(true)
 		view.SetImageScaling(appkit.NSImageScaleAxesIndependently)
 		view.NSView.SetAutoresizingMask(appkit.NSViewWidthSizable | appkit.NSViewHeightSizable)
 		view.SetImage(nsImageFromImage(first))
@@ -2212,10 +2214,16 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		}
 	})
 
-	go vzDisplayRefreshLoop(ctx, server, refresh, &closed, func(img image.Image) {
+	go vzDisplayRefreshLoop(ctx, server, refresh, &closed, func(img *image.RGBA) {
 		runOnUIThreadSync(func() {
-			view.SetImage(nsImageFromImage(img))
-			view.NSView.SetNeedsDisplay(true)
+			if closed.Load() || ctx.Err() != nil {
+				return
+			}
+			frame := vzDisplayImage(img)
+			if frame.ID != 0 {
+				view.SetImage(frame)
+				frame.Release()
+			}
 		})
 	})
 	go func() {
@@ -2254,9 +2262,37 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 	return nil
 }
 
+// vzDisplayImage copies the snapshot into AppKit-owned storage. Re-encoding
+// the entire desktop as JPEG on the main thread also blurs small tile updates.
+func vzDisplayImage(img *image.RGBA) appkit.NSImage {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if w == 0 || h == 0 {
+		return appkit.NSImage{}
+	}
+	rep := appkit.NewBitmapImageRepWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+		nil, w, h, 8, 4, true, false, appkit.DeviceRGBColorSpace, 4*w, 32)
+	if rep.ID == 0 {
+		return appkit.NSImage{}
+	}
+	defer rep.Release()
+	var planes [5]*byte
+	rep.GetBitmapDataPlanes(&planes[0])
+	if planes[0] == nil {
+		return appkit.NSImage{}
+	}
+	stride := rep.BytesPerRow()
+	pixels := unsafe.Slice(planes[0], stride*h)
+	for y := range h {
+		copy(pixels[y*stride:][:4*w], img.Pix[y*img.Stride:][:4*w])
+	}
+	frame := appkit.NewImageWithSize(corefoundation.CGSize{Width: float64(w), Height: float64(h)})
+	frame.AddRepresentation(&rep.NSImageRep)
+	return frame
+}
+
 // vzDisplayRefreshLoop pushes each newly arrived frame into the window. It runs
 // off the UI thread and only marshals a frame when the count advances.
-func vzDisplayRefreshLoop(ctx context.Context, server *vzDisplayServer, refresh time.Duration, closed *atomic.Bool, update func(image.Image)) {
+func vzDisplayRefreshLoop(ctx context.Context, server *vzDisplayServer, refresh time.Duration, closed *atomic.Bool, update func(*image.RGBA)) {
 	if refresh <= 0 || refresh > 16*time.Millisecond {
 		refresh = 16 * time.Millisecond
 	}
