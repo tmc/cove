@@ -2,13 +2,23 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
+
+	agentpb "github.com/tmc/cove/proto/agentpb"
+	"github.com/tmc/cove/proto/agentpbconnect"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
@@ -128,4 +138,112 @@ func qemuControlContainsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+type testBearerQEMUAgent struct {
+	agentpbconnect.UnimplementedAgentHandler
+	agentpbconnect.UnimplementedUserAgentHandler
+}
+
+func (testBearerQEMUAgent) Ping(_ context.Context, _ *connect.Request[agentpb.PingRequest]) (*connect.Response[agentpb.PingResponse], error) {
+	return connect.NewResponse(&agentpb.PingResponse{Version: "win-auth-1"}), nil
+}
+
+func (testBearerQEMUAgent) Exec(_ context.Context, _ *connect.Request[agentpb.ExecRequest]) (*connect.Response[agentpb.ExecResponse], error) {
+	return connect.NewResponse(&agentpb.ExecResponse{Stdout: []byte("daemon-ok")}), nil
+}
+
+func (testBearerQEMUAgent) UserExec(_ context.Context, _ *connect.Request[agentpb.ExecRequest]) (*connect.Response[agentpb.ExecResponse], error) {
+	return connect.NewResponse(&agentpb.ExecResponse{Stdout: []byte("user-ok")}), nil
+}
+
+func startTestBearerAgentServer(t *testing.T, token string) (string, int) {
+	t.Helper()
+	mux := http.NewServeMux()
+	p1, h1 := agentpbconnect.NewAgentHandler(testBearerQEMUAgent{})
+	mux.Handle(p1, h1)
+	p2, h2 := agentpbconnect.NewUserAgentHandler(testBearerQEMUAgent{})
+	mux.Handle(p2, h2)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, got, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h2c.NewHandler(h, &http2.Server{})}
+	go srv.Serve(lis)
+	t.Cleanup(func() { srv.Close() })
+	host, portStr, err := net.SplitHostPort(lis.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host, port
+}
+
+func TestWindowsQEMUControlServerAgentBearerAuth(t *testing.T) {
+	dir := t.TempDir()
+	daemonToken, userToken, err := ensureWindowsQEMUAgentTokens(dir)
+	if err != nil {
+		t.Fatalf("ensureWindowsQEMUAgentTokens: %v", err)
+	}
+	daemonHost, daemonPort := startTestBearerAgentServer(t, daemonToken)
+	userHost, userPort := startTestBearerAgentServer(t, userToken)
+
+	meta := windowsQEMUMetadata{
+		Backend:              "qemu-hvf",
+		AgentHostAddress:     daemonHost,
+		AgentHostPort:        daemonPort,
+		AgentGuestPort:       1024,
+		UserAgentHostAddress: userHost,
+		UserAgentHostPort:    userPort,
+		UserAgentGuestPort:   1025,
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "qemu", "metadata.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := &windowsQEMUControlHandler{vmDir: dir}
+	if resp := handler.Handle(&controlpb.ControlRequest{Type: "agent-ping"}); !resp.Success || resp.GetAgentPing().GetVersion() != "win-auth-1" {
+		t.Fatalf("agent-ping = %#v, want win-auth-1", resp)
+	}
+	if resp := handler.Handle(&controlpb.ControlRequest{
+		Type:    "agent-exec",
+		Command: &controlpb.ControlRequest_AgentExec{AgentExec: &controlpb.AgentExecCommand{Args: []string{"echo"}}},
+	}); !resp.Success || resp.GetAgentExecResult().GetStdout() != "daemon-ok" {
+		t.Fatalf("agent-exec = %#v, want daemon-ok", resp)
+	}
+	if resp := handler.Handle(&controlpb.ControlRequest{
+		Type:    "agent-user-exec",
+		Command: &controlpb.ControlRequest_AgentExec{AgentExec: &controlpb.AgentExecCommand{Args: []string{"echo"}}},
+	}); !resp.Success || resp.GetAgentExecResult().GetStdout() != "user-ok" {
+		t.Fatalf("agent-user-exec = %#v, want user-ok", resp)
+	}
+
+	// Corrupting the daemon token must break daemon RPCs while user RPCs remain isolated and working.
+	if err := os.WriteFile(windowsQEMUAgentDaemonTokenPath(dir), []byte("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if resp := handler.Handle(&controlpb.ControlRequest{Type: "agent-ping"}); resp.Success {
+		t.Fatalf("agent-ping succeeded with wrong daemon token: %#v", resp)
+	}
+	if resp := handler.Handle(&controlpb.ControlRequest{
+		Type:    "agent-user-exec",
+		Command: &controlpb.ControlRequest_AgentExec{AgentExec: &controlpb.AgentExecCommand{Args: []string{"echo"}}},
+	}); !resp.Success || resp.GetAgentExecResult().GetStdout() != "user-ok" {
+		t.Fatalf("agent-user-exec after daemon token mismatch = %#v, want user-ok", resp)
+	}
 }

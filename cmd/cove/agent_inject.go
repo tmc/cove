@@ -1077,8 +1077,31 @@ func upgradeWindowsQEMUAgent(vmDir string) error {
 	}
 	fmt.Println("Copied.")
 
+	meta := qemuMetadataForVMDir(vmDir)
+	daemonPort := meta.AgentGuestPort
+	if daemonPort == 0 {
+		daemonPort = agentstate.DaemonPort
+	}
+	userPort := meta.UserAgentGuestPort
+	if userPort == 0 {
+		userPort = agentstate.UserPort
+	}
+	daemonToken, userToken, err := ensureWindowsQEMUAgentTokens(vmDir)
+	if err != nil {
+		return fmt.Errorf("ensure windows agent auth tokens: %w", err)
+	}
+	daemonTokenTmpPath := `C:\ProgramData\cove\agent-daemon.token.new`
+	userTokenTmpPath := `C:\ProgramData\cove\agent-user.token.new`
+	if err := qemuAgentWriteFile(address, daemonTokenTmpPath, []byte(daemonToken+"\n"), 0600); err != nil {
+		return fmt.Errorf("write daemon auth token: %w", err)
+	}
+	if err := qemuAgentWriteFile(address, userTokenTmpPath, []byte(userToken+"\n"), 0600); err != nil {
+		return fmt.Errorf("write user auth token: %w", err)
+	}
+
 	scriptPath := `C:\ProgramData\cove\upgrade-vz-agent.ps1`
-	if err := qemuAgentWriteFile(address, scriptPath, []byte(windowsAgentUpgradeScript(guestTmpPath)), 0644); err != nil {
+	upgradeScript := windowsAgentUpgradeScript(guestTmpPath, daemonTokenTmpPath, userTokenTmpPath, daemonPort, userPort)
+	if err := qemuAgentWriteFile(address, scriptPath, []byte(upgradeScript), 0644); err != nil {
 		return fmt.Errorf("write upgrade script: %w", err)
 	}
 	fmt.Println("Installing and restarting Windows agent scheduled tasks...")
@@ -1275,11 +1298,21 @@ func windowsStartPowerShellScriptCommand(scriptPath string) []string {
 	return []string{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script}
 }
 
-func windowsAgentUpgradeScript(newPath string) string {
+func windowsAgentUpgradeScript(newPath, daemonTokenNewPath, userTokenNewPath string, daemonPort, userPort int) string {
+	if daemonPort == 0 {
+		daemonPort = agentstate.DaemonPort
+	}
+	if userPort == 0 {
+		userPort = agentstate.UserPort
+	}
 	return fmt.Sprintf(`$ErrorActionPreference = 'Continue'
 $Root = 'C:\ProgramData\cove'
 $Agent = Join-Path $Root 'vz-agent.exe'
 $New = '%s'
+$DaemonTokenNew = '%s'
+$UserTokenNew = '%s'
+$DaemonToken = Join-Path $Root 'agent-daemon.token'
+$UserToken = Join-Path $Root 'agent-user.token'
 $Log = Join-Path $Root 'upgrade-vz-agent.log'
 try { Start-Transcript -Path $Log -Force | Out-Null } catch {}
 Start-Sleep -Seconds 2
@@ -1301,24 +1334,51 @@ for ($i = 0; $i -lt 20; $i++) {
 if (-not $Installed) {
   throw "failed to install $Agent from $New"
 }
+if (Test-Path $DaemonTokenNew) {
+  Move-Item -Force $DaemonTokenNew $DaemonToken
+}
+& icacls.exe $DaemonToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+$TaskUser = $null
+try { $TaskUser = (Get-ScheduledTask -TaskName 'cove-vz-agent-user' -ErrorAction Stop).Principal.UserId } catch {}
+if (-not $TaskUser) {
+  try { $TaskUser = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName } catch {}
+}
+if (Test-Path $UserTokenNew) {
+  Move-Item -Force $UserTokenNew $UserToken
+}
+if ($TaskUser) {
+  & icacls.exe $UserToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${TaskUser}:(R)" | Out-Null
+} else {
+  & icacls.exe $UserToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+}
+$DaemonArg = '-mode daemon -tcp-listen 0.0.0.0:%d -auth-token-file "' + $DaemonToken + '"'
+$UserArg = '-mode agent -tcp-listen 0.0.0.0:%d -auth-token-file "' + $UserToken + '"'
 try {
-  New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1024,1025 -Profile Any -ErrorAction SilentlyContinue | Out-Null
+  $Action = New-ScheduledTaskAction -Execute $Agent -Argument $DaemonArg
+  Set-ScheduledTask -TaskName 'cove-vz-agent' -Action $Action -ErrorAction Stop | Out-Null
+} catch {}
+try {
+  $UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
+  Set-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction -ErrorAction Stop | Out-Null
+} catch {}
+try {
+  New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Protocol TCP -LocalPort %d,%d -Profile Any -ErrorAction SilentlyContinue | Out-Null
   New-NetFirewallRule -DisplayName 'Cove vz-agent executable' -Direction Inbound -Action Allow -Program $Agent -Profile Any -ErrorAction SilentlyContinue | Out-Null
 } catch {}
 try { Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False -ErrorAction SilentlyContinue | Out-Null } catch {}
 try {
   Start-ScheduledTask -TaskName 'cove-vz-agent' -ErrorAction Stop | Out-Null
 } catch {
-  Start-Process -FilePath $Agent -ArgumentList '-mode daemon -tcp-listen 0.0.0.0:1024' -WindowStyle Hidden
+  Start-Process -FilePath $Agent -ArgumentList $DaemonArg -WindowStyle Hidden
 }
 Start-Sleep -Seconds 2
 try {
   Start-ScheduledTask -TaskName 'cove-vz-agent-user' -ErrorAction Stop | Out-Null
 } catch {
-  Start-Process -FilePath $Agent -ArgumentList '-mode agent -tcp-listen 0.0.0.0:1025' -WindowStyle Hidden
+  Start-Process -FilePath $Agent -ArgumentList $UserArg -WindowStyle Hidden
 }
 try { Stop-Transcript | Out-Null } catch {}
-`, psSingleQuote(newPath))
+`, psSingleQuote(newPath), psSingleQuote(daemonTokenNewPath), psSingleQuote(userTokenNewPath), daemonPort, userPort, daemonPort, userPort)
 }
 
 func psSingleQuote(s string) string {

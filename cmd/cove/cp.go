@@ -295,8 +295,8 @@ func (a qemuWindowsCpAgent) CopyToGuest(ctx context.Context, hostPath, guestPath
 	if err != nil {
 		return fmt.Errorf("cp publish: %w", err)
 	}
-	if result.ExitCode != 0 {
-		return fmt.Errorf("cp publish: %s", strings.TrimSpace(string(result.Stderr)))
+	if err := windowsCopyPublishError(guestPath, overwrite, int(result.ExitCode), result.Stderr); err != nil {
+		return err
 	}
 	return nil
 }

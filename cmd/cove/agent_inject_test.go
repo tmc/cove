@@ -299,17 +299,31 @@ func TestAgentBuildTargetOS(t *testing.T) {
 }
 
 func TestWindowsAgentUpgradeScript(t *testing.T) {
-	script := windowsAgentUpgradeScript(`C:\ProgramData\cove\vz-agent-upgrade.exe`)
+	script := windowsAgentUpgradeScript(
+		`C:\ProgramData\cove\vz-agent-upgrade.exe`,
+		`C:\ProgramData\cove\agent-daemon.token.new`,
+		`C:\ProgramData\cove\agent-user.token.new`,
+		1024,
+		1025,
+	)
 	for _, want := range []string{
 		"Stop-ScheduledTask -TaskName 'cove-vz-agent-user'",
 		"Stop-ScheduledTask -TaskName 'cove-vz-agent'",
 		"Move-Item -Force $New $Agent",
+		"Move-Item -Force $DaemonTokenNew $DaemonToken",
+		"Move-Item -Force $UserTokenNew $UserToken",
+		"& icacls.exe $DaemonToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)'",
+		"& icacls.exe $UserToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' \"${TaskUser}:(R)\"",
+		"Set-ScheduledTask -TaskName 'cove-vz-agent' -Action $Action",
+		"Set-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction",
+		"-mode daemon -tcp-listen 0.0.0.0:1024 -auth-token-file",
+		"-mode agent -tcp-listen 0.0.0.0:1025 -auth-token-file",
 		"New-NetFirewallRule -DisplayName 'Cove vz-agent executable'",
 		"Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False",
 		"Start-ScheduledTask -TaskName 'cove-vz-agent' -ErrorAction Stop",
-		"Start-Process -FilePath $Agent -ArgumentList '-mode daemon -tcp-listen 0.0.0.0:1024'",
+		"Start-Process -FilePath $Agent -ArgumentList $DaemonArg -WindowStyle Hidden",
 		"Start-ScheduledTask -TaskName 'cove-vz-agent-user' -ErrorAction Stop",
-		"Start-Process -FilePath $Agent -ArgumentList '-mode agent -tcp-listen 0.0.0.0:1025'",
+		"Start-Process -FilePath $Agent -ArgumentList $UserArg -WindowStyle Hidden",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script missing %q:\n%s", want, script)

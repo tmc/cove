@@ -47,7 +47,7 @@ type shellSessionOptions struct {
 
 // shellCommand is the entry point for the `cove shell` subcommand.
 //
-// Usage: cove shell <vm> [-- cmd args...]
+// Usage: cove shell [-interactive] <vm> [-- cmd args...]
 //
 // Returns the guest exit code on a clean exit (0 propagated as nil) so
 // main.go can os.Exit(N) for non-zero results.
@@ -59,6 +59,7 @@ func shellCommand(args []string) error {
 	var vmFlag string
 	fs.StringVar(&vmFlag, "vm", "", "VM name")
 	var envFlag, secretEnvFlagVar secretEnvFlag
+	interactive := fs.Bool("interactive", false, "attach an explicit Windows QEMU command to the daemon agent ConPTY terminal")
 	fs.Var(&envFlag, "env", "guest env NAME=value (repeatable; not redacted)")
 	fs.Var(&secretEnvFlagVar, "secret-env", "guest env NAME=value|env://VAR|file:///path (repeatable; redacted in run logs)")
 	if err := fs.Parse(args); err != nil {
@@ -93,19 +94,19 @@ func shellCommand(args []string) error {
 	if len(cmd) > 0 && cmd[0] == "--" {
 		cmd = cmd[1:]
 	}
-	explicitCommand := len(cmd) != 0
+	if dir, err := requireExistingVMForControl(vmArg); err == nil && windowsQEMUCTLVM(dir) {
+		if len(cmd) != 0 && !*interactive {
+			if len(envFlag) != 0 || len(secretEnvFlagVar) != 0 {
+				return fmt.Errorf("qemu windows shell one-shot commands do not support --env or --secret-env; pass -interactive before the VM name for a daemon ConPTY terminal")
+			}
+			return ctlWindowsQEMUUserAgentExec(dir, cmd, 0, 30*time.Second, false)
+		}
+		if len(cmd) == 0 {
+			cmd = []string{"cmd.exe"}
+		}
+	}
 	if len(cmd) == 0 {
 		cmd = append([]string{}, shellDefaultCommand...)
-	}
-
-	if dir, err := requireExistingVMForControl(vmArg); err == nil && windowsQEMUCTLVM(dir) {
-		if !explicitCommand {
-			return fmt.Errorf("qemu windows shell does not support interactive sessions yet; use `cove -vm %s exec powershell.exe` or `cove gui -vm %s open`", vmArg, vmArg)
-		}
-		if len(envFlag) != 0 || len(secretEnvFlagVar) != 0 {
-			return fmt.Errorf("qemu windows shell one-shot commands do not support --env or --secret-env; use cove exec without environment flags")
-		}
-		return ctlWindowsQEMUUserAgentExec(dir, cmd, 0, 30*time.Second, false)
 	}
 
 	sock, err := resolveShellSocket(vmArg)
@@ -565,28 +566,40 @@ func mapAttachError(vmName, raw string) error {
 		return fmt.Errorf("control token mismatch (delete %s and retry, or pass the right -token)", filepath.Join(vmconfig.BaseDir(), vmName, controlTokenFileName))
 	case strings.Contains(low, "agent not ready"), strings.Contains(low, "agent unavailable"), strings.Contains(low, "no agent"):
 		return fmt.Errorf("guest agent not responding (still booting?): %s", raw)
+	case strings.Contains(low, "unimplemented"), strings.Contains(low, "execattach"):
+		return fmt.Errorf("guest agent does not support interactive ExecAttach; install an updated agent with 'cove agent-upgrade -vm %s': %s", vmName, raw)
 	default:
 		return fmt.Errorf("attach: %s", raw)
 	}
 }
 
 func printShellUsage(w io.Writer) {
-	fmt.Fprintln(w, `Usage: cove shell <vm> [-- cmd args...]
+	fmt.Fprintln(w, `Usage: cove shell [-interactive] [-env K=V] [-secret-env K=V] <vm> [-- cmd args...]
        cove -vm <vm> shell -- cmd args...
 
 Open a Docker-shaped exec session against a running VM through its
 control socket. The VM-owning cove process brokers the session to the
-in-guest agent over vsock.
-For Windows QEMU VMs, one-shot commands are routed through the forwarded
-user-session agent; interactive shell sessions are not supported yet.
+in-guest agent.
+
+Windows QEMU routing:
+  - No command: starts cmd.exe in the daemon agent's ConPTY terminal.
+  - Explicit command without -interactive: runs one-shot via the
+    user-session agent (-env and -secret-env are unsupported).
+  - Explicit command with -interactive (placed before <vm>): attaches
+    to the daemon agent's ConPTY terminal (supports -env/-secret-env).
+  - Interactive terminals run as the daemon identity; user switching
+    is unsupported. ConPTY requires Windows 10 version 1809 or later.
 
 Examples:
   cove shell my-vm                       # bash -l interactive (default)
   cove shell my-vm -- ls /tmp            # one-shot command, prints output
-  cove -vm windows-qemu shell -- whoami
+  cove shell windows-qemu                # interactive cmd.exe (daemon ConPTY)
+  cove shell -interactive windows-qemu -- powershell.exe -NoLogo
+  cove -vm windows-qemu shell -- whoami  # user-session one-shot
   cove shell my-vm -- /bin/sh -c 'echo'
 
 The VM must be running with vz-agent reachable on its control socket.
 If the guest agent predates ExecAttach, cove falls back to the v0.2
-read-only stdin path and prints a warning.`)
+read-only stdin path and prints a warning. Install an updated agent with:
+  cove agent-upgrade -vm <vm>`)
 }
