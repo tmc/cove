@@ -1,6 +1,6 @@
 module github.com/tmc/cove
 
-go 1.25.5
+go 1.27.0
 
 require (
 	connectrpc.com/connect v1.19.1
@@ -14,6 +14,7 @@ require (
 	github.com/pierrec/lz4/v4 v4.1.26
 	github.com/tmc/apple v0.6.21
 	github.com/tmc/macgo v0.1.4-0.20260527192223-4bb97879961e
+	github.com/tmc/swiftui v0.0.0-00010101000000-000000000000
 	golang.org/x/crypto v0.49.0
 	golang.org/x/net v0.52.0
 	golang.org/x/sys v0.45.0
@@ -33,7 +34,10 @@ require (
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
+	github.com/tmc/swiftgo v0.2.0 // indirect
 	golang.org/x/image v0.38.0 // indirect
 	golang.org/x/sync v0.20.0 // indirect
 	golang.org/x/text v0.35.0 // indirect
 )
+
+replace github.com/tmc/swiftui => ../swiftui
