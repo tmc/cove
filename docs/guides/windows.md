@@ -1,25 +1,28 @@
 ---
 title: Windows
-description: Run Windows 11 ARM64 guests on the direct QEMU/HVF backend, with install media, display modes, input, clipboard, and automation.
+description: Run Windows 11 ARM64 guests on the QEMU/HVF backend (Beta, recommended) or the experimental Apple VZ backend, with install media, display modes, input, clipboard, and automation.
 icon: compass
 ---
 # Windows
 
-Windows 11 ARM64 runs on cove through a direct QEMU/HVF backend rather than
-Virtualization.framework. The backend installs Windows unattended, connects the
-guest agent, and supports exec, file copy, screenshots, OCR, clipboard, a
-Cove-owned display window, and support bundles.
+Windows 11 ARM64 runs on cove through two backends with very different maturity
+and host requirements:
 
-Windows support is Beta. Suspend and resume, snapshots, clone, fork, and the
-image store do not cover Windows VMs. There is no audio device, and no TPM
-device: the unattended install bypasses the Windows TPM 2.0 requirement instead.
+| Backend | Status | Host requirements | Display & viewer | Guest agent & automation |
+|---|---|---|---|---|
+| **QEMU/HVF (`-windows-backend qemu`, default)** | **QEMU/HVF: Beta, recommended** | Apple Silicon Mac with `qemu` installed; works with standard public entitlements and SIP enabled | Localhost VNC (`-vnc :5901`) + Cove window (`cove gui open`) or QEMU Cocoa | Full `vz-agent` (daemon + user session) over localhost TCP forwards: `exec`, `shell` (ConPTY), `cp`, screenshots, OCR, SPICE clipboard, SMB share, support bundles |
+| **Apple VZ (`-windows-backend vz`)** | **Apple VZ: experimental** | Apple Silicon, public virtualization entitlement, PMU selector and guest GOP shim (check with `cove doctor windows-vz`) | In-guest `cove-screen` capture agent + host AppKit viewer (`cove vz-display`) over VZ NAT (`192.168.64.1:49191`) | Capture, input, opt-in clipboard, and isolated file transfer (`<out>/files`) via `cove-screen` (no remote `exec:`) |
 
-`-windows-backend` defaults to `qemu`. The `vz` backend is selectable but
-experimental, and prints a warning saying Windows needs a linear-framebuffer GOP
-that Virtualization.framework does not expose publicly. `cove up -windows`
-supports the QEMU backend only.
+`-windows-backend` defaults to `qemu`. `cove up -windows` supports both `qemu`
+and `vz`.
+
+On both backends, suspend and resume, snapshots, clone, fork, and the image
+store do not cover Windows VMs. There is no audio device, and no TPM device:
+the unattended install bypasses the Windows TPM 2.0 requirement instead.
 
 ## Prerequisites
+
+### QEMU/HVF (Beta, recommended)
 
 An Apple Silicon Mac, since the backend runs QEMU with the `hvf` accelerator,
 and QEMU on `PATH`:
@@ -28,7 +31,7 @@ and QEMU on `PATH`:
 brew install qemu
 ```
 
-Check the backend prerequisites:
+Check the QEMU backend prerequisites:
 
 ```bash
 cove doctor qemu
@@ -38,14 +41,50 @@ cove doctor qemu -json
 The check covers the host, `qemu-system-aarch64` and its version, `qemu-img`,
 the AArch64 EFI pflash code image and vars template, the display-device and
 screenshot/text backend overrides, the SPICE vdagent chardev used for clipboard
-transport, the console session the Cove display window needs, and the cached
-VirtIO driver ISO.
+transport, the console session the Cove display window needs, an advisory check
+for an `esd2iso` converter, and the cached VirtIO driver ISO.
 
 `cove doctor host` runs these same QEMU checks itself when this host already has
 a Windows VM, or when the invocation asks for Windows; `cove doctor qemu` is the
 focused form.
 
-## Install media
+### Apple VZ (experimental)
+
+Before experimenting with `-windows-backend vz`, run:
+
+```bash
+cove doctor windows-vz
+cove doctor windows-vz -json
+```
+
+On macOS 27.2.1 (26B131), Windows 11 ARM64 booted with the public
+`com.apple.security.virtualization` entitlement. Cove enables PMU emulation
+through a private selector. Keep VirtIO graphics and serial selected.
+PL011 and the linear framebuffer require `com.apple.private.virtualization`.
+Its absence is informational in `doctor`. See the
+[entitlement test results](../research/windows-vz-entitlements.md).
+
+For a prepared Windows VZ disk, put the GOP shim (`INSTALLED.EFI`) at
+`\EFI\BOOT\BOOTAA64.EFI` in the guest EFI system partition. Start with a
+fresh `efi.nvram`. When importing an existing disk, stop the VM and move
+any stale store aside before the first boot. Cove archives the old store
+under `previous-efi-*` during installation and reuses the new store on
+subsequent boots.
+
+For ISO installation, set `COVE_WINDOWS_GOP_SHIM` to the shim file before
+running `doctor` and `up`. Cove uses it on the EFI boot image and leaves
+the ISO read-only. For prepared DMG media, include the shim in the image.
+Cove writes the endpoint to a working copy. A missing host shim produces
+a warning because the guest disk may already contain one.
+
+With the [guest agent and endpoint](#apple-vz-display-cove-vz-display-and-cove-screen)
+configured, start an installed VM and its viewer together.
+
+```bash
+cove up -windows -windows-backend vz -vm windows -gui
+```
+
+## QEMU install media
 
 Pass an ISO explicitly:
 
@@ -62,7 +101,7 @@ ISO. The conversion needs an esd2iso implementation: `esd2iso.sh` or
 `COVE_ESD2ISO`. When no converter is found, cove reports where the ESD was
 downloaded so you can convert it yourself and rerun.
 
-## First boot
+## QEMU first boot
 
 ```bash
 cove up -windows -iso ~/Win11_ARM64.iso -user me
@@ -78,7 +117,8 @@ After install, `up` runs the `windows-install` vzscript, plus
 choose recipes instead, and `-no-shutdown` to leave the VM running when the
 scripts finish.
 
-Boot an installed VM again with:
+Installation refuses to overwrite an existing disk. Use a new disk for a fresh
+installation, or boot the installed VM again with:
 
 ```bash
 cove run -windows
@@ -100,14 +140,26 @@ cove run -windows -vnc :5901
 cove -vnc :5901 up -windows -iso ~/Win11_ARM64.iso -user me
 ```
 
-The port must be 5900 or higher, and the listener is bound to `127.0.0.1`.
+The port must be 5900 or higher, and QEMU binds the VNC listener to `127.0.0.1`
+only. Note that `-vnc-password` applies to the native Virtualization.framework
+VNC server (macOS/Linux VMs) and is not wired to QEMU's localhost VNC endpoint;
+keep the QEMU VNC listener local to `127.0.0.1`.
 
 ```bash
 cove gui -vm windows status     # backend, display mode, input mode, VNC URL
-cove gui -vm windows open       # open, or focus an already-open window
+cove gui -vm windows open       # open, or focus an already-open QEMU Cove window
 cove gui -vm windows close      # close the Cove window, leave QEMU running
 cove gui -vm windows diagnose   # screenshot plus detected screen state
 ```
+
+`cove gui` manages QEMU/HVF (`qemu-vnc-cove`) and native VZ macOS/Linux
+windows; for Apple VZ Windows VMs (`-windows-backend vz`), use `cove vz-display`
+below instead of `cove gui open`.
+
+Launch the viewer from a logged-in graphical session. From an SSH or otherwise
+non-Aqua context the AppKit viewer cannot attach to the window server; start it
+through the console session (`launchctl asuser <uid> cove gui -vm <name> open`
+for QEMU/HVF) if you need to open it from headless tooling.
 
 `gui status` reports one of three display modes:
 
@@ -120,12 +172,70 @@ cove gui -vm windows diagnose   # screenshot plus detected screen state
 See [GUI & Display](../features/gui-display.md) for how these relate to the
 native Virtualization.framework window.
 
-Launch the viewer from a logged-in graphical session. From an SSH or otherwise
-non-Aqua context the AppKit viewer cannot attach to the window server; start it
-through the console session (`launchctl asuser <uid> cove gui -vm <name> open`)
-if you need to open it from headless tooling.
+### Apple VZ Display (`cove vz-display` and `cove-screen`)
 
-## Display size
+When running under `-windows-backend vz` (experimental),
+Apple VZ does not expose a public linear GOP scanout. Cove pairs an in-guest
+capture agent (`cmd/cove-screen`) with a host AppKit viewer (`cove vz-display`)
+over the hypervisor NAT gateway (`192.168.64.1:49191`). Do not use
+`cove gui open` for Apple VZ Windows VMs; use `cove vz-display` (or let
+`cove up -windows -windows-backend vz` launch it automatically when `-gui` is
+enabled).
+
+- **Transport**: The guest capture agent diffs 64x64 tiles and streams binary
+  `COVERECT` dirty-tile frames to the host receiver (zero frame traffic while
+  static).
+- **Input & Clipboard**: Adaptive long-polling on `/control` delivers pointer,
+  keyboard, file transfer, and opt-in clipboard actions
+  (`-clipboard-guest-to-host`, disabled by default).
+- **Security boundaries**: Remote command execution (`exec:`) was removed from
+  `cove-screen`. File transfers are strictly isolated under `<out>/files` via
+  `os.Root` with validated relative paths so transfers cannot read or overwrite
+  `PUSH.URL` or escape the transfer directory.
+- **Agent State**: While waiting for the guest agent to connect, the viewer
+  shows an `Agent: not installed / waiting for guest...` overlay and window
+  title state.
+- **Host viewer flags (`cove vz-display`)**:
+  ```bash
+  cove vz-display -vm windows
+  cove vz-display -vm windows -listen 192.168.64.1:49191 -clipboard-guest-to-host
+  ```
+  Key flags: `-vm <name>` or `-vm-dir <dir>`, `-token <token>` (defaults to
+  `<vmDir>/token`), `-listen <addr>` (default `192.168.64.1:49191`), `-refresh`
+  (default `16ms`), `-export-dir <dir>` (default `<vmDir>/export`),
+  `-guest-root <path>` (default `C:\Cove\files`), `-clipboard-guest-to-host`
+  (default `false`), and `-agent-file` / `-agent-version` / `-agent-sha256` to
+  serve a verified `cove-screen.exe` artifact for guest staging.
+
+  From a non-Aqua context (such as SSH), start the viewer in the logged-in
+  console session with `launchctl asuser <uid> cove vz-display -vm <name>`.
+
+- **Guest capture agent (`cove-screen`) build and setup**:
+  Cross-compile the ARM64 Windows binary on macOS:
+  ```bash
+  GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o cove-screen.exe ./cmd/cove-screen
+  ```
+  Copy the viewer's `<vmDir>/PUSH.URL` to `C:\Cove\PUSH.URL` in the guest.
+  The URL is `http://192.168.64.1:49191/<token>`. Use the same token on
+  both sides, with at least 32 hexadecimal characters. The viewer creates
+  a random token in `<vmDir>/token` by default. Replace legacy short tokens
+  on both sides. Keep the URL private and use a trusted NAT network because
+  the transport is plaintext HTTP. For `C:\Cove`, transfer paths must be
+  under `C:\Cove\files`.
+
+  Choose a guest capture mode.
+
+  - Foreground capture: `cove-screen.exe [--stop-event <name>] <out-dir>`
+  - Register Windows service (Administrator):
+    `cove-screen.exe --install-service <data-dir> <sha256>` (copies the
+    hash-verified binary into a protected `Program Files\CoveScreen-<sha256>`
+    directory, registers the manual-start `CoveScreen` service running
+    `--service <data-dir>`, and hardens the service DACL and `PUSH.URL` ACL)
+  - Service worker (invoked by SCM): `cove-screen.exe --service <data-dir>`
+  - Stage a hash-verified update from `cove vz-display`:
+    `cove-screen.exe --stage-agent <dir> <version> <sha256>`
+
+## QEMU display size
 
 The guest display geometry is set with `-windows-display-size WxH`. The value is
 persisted in the VM's `qemu/metadata.json`, so it applies to later runs of the
@@ -176,6 +286,11 @@ cove ctl -vm windows clipboard-sync-to-guest
 cove ctl -vm windows clipboard-sync-from-guest
 ```
 
+The agent clipboard helpers must run in the logged-in user's desktop session;
+the service session has a separate clipboard. Text is transferred as Unicode,
+including empty text. Direct helper invocation can clear the clipboard with
+`vz-agent.exe -clipboard-set-base64=`.
+
 ## Shared directory
 
 QEMU Windows VMs do not use VirtioFS. `-windows-shared-dir PATH` exports a host
@@ -224,9 +339,57 @@ cove cp ./app.log windows:/C:/Users/me/Desktop/app.log
 cove cp windows:/C:/Users/me/out.txt ./out.txt
 ```
 
-Interactive `cove shell` sessions are not supported for QEMU Windows VMs yet;
-use `cove exec -vm windows powershell.exe` or the display window. Guest paths
-are written as `vm:/C:/path`.
+Commands execute directly, without an implicit shell. For shell syntax, pass
+`cmd.exe /d /c` or a PowerShell command explicitly:
+
+```bash
+cove exec -vm windows cmd.exe /d /c "echo hello & whoami"
+cove exec -vm windows powershell.exe -NoProfile -Command 'Get-NetIPConfiguration'
+```
+
+Guest paths are written as `vm:/C:/path`. Agent exec requests inherit the agent
+environment and apply requested overrides in both service and user modes.
+Guest time synchronization through the agent remains unsupported.
+
+## Interactive terminal
+
+The Windows daemon agent implements the existing bidirectional terminal protocol
+using ConPTY. Update the guest agent first with `cove agent-upgrade -vm windows`
+before using it:
+
+```bash
+cove shell windows
+cove shell -interactive windows -- powershell.exe -NoLogo
+cove shell -interactive -env DEMO=value windows -- cmd.exe
+```
+
+With no command, `shell` starts `cmd.exe`. An explicit command without
+`-interactive` keeps the existing one-shot user-agent behavior. Interactive
+terminals run under the daemon agent's identity, often SYSTEM; they do not run
+as the logged-in desktop user, and user switching is unsupported.
+
+ConPTY requires Windows 10 version 1809 or later (including Windows 11).
+Older systems return an explicit unsupported error. Terminal output combines
+stdout and stderr as UTF-8 with terminal escape sequences. Input, resize, and
+exit status use the existing agent protocol; dimensions start at 80 columns
+and 24 rows and accept resize values from 1 through 32767.
+
+Ctrl+C is sent as terminal input. Signal 9 terminates the terminal job, including
+its child processes; signal RPC values 2 and 15 are unsupported. Disconnecting,
+canceling the RPC, or closing terminal stdin ends the terminal session. Unlike
+pipe execution, terminal stdin closure does not leave the process running with
+output open. Piped interactive input therefore ends the session at EOF; use
+one-shot execution for batch commands. Descendants are also terminated when
+the initial command exits.
+For non-PTY exec, signal 9 still terminates only the tracked process.
+
+The user-agent service has no bidirectional attach RPC. ConPTY does not add
+interactive user-session execution, GUI application hosting, or support for
+Windows drive-relative executable paths such as `C:tool.exe`. Use a full path
+or a command found on the agent's PATH.
+
+The host routing and transport tests run on macOS. The Windows ConPTY tests
+cross-compile for ARM64 and AMD64; live guest execution is not yet verified.
 
 ## Shutdown
 
@@ -240,8 +403,9 @@ and `cove ctl -vm windows agent-shutdown force` forces it.
 
 ## Troubleshooting
 
-- Run `cove doctor qemu` first: it names the missing tool, firmware image, or
-  invalid override.
+- Run `cove doctor qemu` first (or `cove doctor windows-vz` when experimenting
+  with `-windows-backend vz`): it names the missing tool, firmware image,
+  entitlement/selector gap, or invalid override.
 - No window, and `gui status` shows `qemu-cocoa-or-headless`: the VM was started
   without `-vnc`. Restart it with `-vnc :5901`.
 - `gui open` prints a VNC fallback URL: the Cove viewer exited during startup.
@@ -250,11 +414,50 @@ and `cove ctl -vm windows agent-shutdown force` forces it.
   the `input:` line in `gui status`. `COVE_QEMU_LEGACY_MONITORS=1` restores the
   older global-event path, which needs Accessibility permission and forwards
   events while unfocused.
-- Agent commands time out while Windows is running: the guest firewall may be
-  blocking the QEMU host-forwarded agent ports.
+- Agent commands time out while Windows is running: confirm NAT networking,
+  that the daemon and user agent are running, and that the guest firewall allows
+  their TCP listeners (ports 1024 and 1025 by default). A user agent requires a
+  logged-in user. `-network none` disables both host forwards.
+- The Windows agent listens on TCP, using `-tcp-listen` or
+  `VZ_AGENT_TCP_LISTEN` to override its address. A guest loopback-only bind cannot
+  receive QEMU NAT forwards. Repeat custom `COVE_QEMU_AGENT_GUEST_PORT` and
+  `COVE_QEMU_USER_AGENT_GUEST_PORT` overrides on each run; saved metadata does
+  not restore them. Keep the guest listeners configured to match.
+  The TCP transport is plaintext HTTP protected by a per-VM Bearer token;
+  restrict access to the host's loopback forwards and a trusted guest network.
+- Agent `-relay`, `-udp-relay`, and reverse relay options require vsock and are
+  unsupported on Windows. Use QEMU networking or SMB for guest connectivity.
 - QEMU monitor unavailable: the VM is not running, or has exited. Serial output
   is written to `<vm>/qemu/serial.log` unless `-serial` says otherwise.
 - Collect everything at once with `cove support bundle -vm <name>`.
+
+## Guest integration tests
+
+On Windows with Go installed, run the agent tests from a checkout:
+
+```powershell
+go test ./cmd/vz-agent
+```
+
+These cover TCP RPC transport with HTTP/1.1 and HTTP/2, command output and exit
+status, disk capacity, process termination, and shutdown command arguments.
+ConPTY tests additionally exercise input, output, resize, cancellation, child
+process cleanup, startup failure cleanup, and handle closure:
+
+```powershell
+go test ./cmd/vz-agent -run 'ConPTY' -count=1 -timeout=2m
+```
+
+Shutdown tests do not shut down the machine. Clipboard roundtrip tests are
+opt-in because they replace all clipboard formats; run them in a disposable
+logged-in desktop:
+
+```powershell
+$env:COVE_TEST_WINDOWS_CLIPBOARD = '1'
+go test ./cmd/vz-agent -run Clipboard
+```
+
+Cross-compiling these tests on macOS checks compilation only.
 
 ## Diagnostic environment variables
 
