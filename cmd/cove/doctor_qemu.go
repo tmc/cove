@@ -163,6 +163,7 @@ Checks:
   qemu-vdagent     QEMU SPICE vdagent chardev for clipboard transport
   aqua-session     console session for the Cove display window
   virtio-drivers   cached ARM64 VirtIO driver ISO, if present
+  esd2iso          optional ESD-to-ISO conversion toolchain (esd2iso.sh, wimlib-imagex, mkisofs)
 
 Flags:
   -json            emit machine-readable JSON`)
@@ -188,6 +189,7 @@ func collectQEMUDoctorReport() qemuDoctorReport {
 		qemuDoctorVDAgentCheck(),
 		qemuDoctorAquaSessionCheck(),
 		qemuDoctorVirtIODriversCheck(),
+		qemuDoctorESD2ISOCheck(),
 	}
 
 	status := "pass"
@@ -343,6 +345,27 @@ func qemuDoctorVirtIODriversCheck() qemuDoctorCheck {
 		}
 	}
 	return qemuDoctorCheck{"virtio-drivers", "info", fmt.Sprintf("not cached under %s; first Windows install downloads ARM64 VirtIO drivers", cacheDir)}
+}
+
+var doctorFindESD2ISO = findESD2ISO
+
+// qemuDoctorESD2ISOCheck reports whether the optional Windows ESD-to-ISO
+// conversion toolchain is available. Passing -iso directly does not need it,
+// so a missing toolchain is informational rather than a failure.
+func qemuDoctorESD2ISOCheck() qemuDoctorCheck {
+	script, err := doctorFindESD2ISO()
+	if err != nil {
+		return qemuDoctorCheck{
+			Name:    "esd2iso",
+			Status:  "info",
+			Message: fmt.Sprintf("%v; optional unless auto-downloading Windows ESD (install CrystalFetch or brew install wimlib cdrtools)", err),
+		}
+	}
+	return qemuDoctorCheck{
+		Name:    "esd2iso",
+		Status:  "pass",
+		Message: fmt.Sprintf("%s (wimlib-imagex and mkisofs available)", script),
+	}
 }
 
 // minQEMUVersion is the oldest QEMU cove's Windows backend is tested against.

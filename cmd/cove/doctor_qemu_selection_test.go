@@ -84,7 +84,12 @@ func TestHostDoctorSkipsQEMUChecks(t *testing.T) {
 	// assembled without executing a real qemu binary.
 	t.Setenv("COVE_QEMU_SYSTEM_AARCH64", filepath.Join(dir, "absent-qemu"))
 	t.Setenv("COVE_QEMU_IMG", filepath.Join(dir, "absent-qemu-img"))
-	t.Cleanup(func() { windowsMode, windowsBackendMode = false, "vz" })
+	saveWindowsMode := windowsMode
+	saveWindowsBackend := windowsBackendMode
+	t.Cleanup(func() {
+		windowsMode = saveWindowsMode
+		windowsBackendMode = saveWindowsBackend
+	})
 
 	session := qemuDoctorSessionName
 	qemuDoctorSessionName = func() (string, error) { return "Aqua", nil }
