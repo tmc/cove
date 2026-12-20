@@ -344,3 +344,20 @@ printf iso >"$out"
 		t.Fatalf("iso path = %q, want autounattend.iso in vm dir", got)
 	}
 }
+
+func TestGenerateAutounattendXMLAppliedImage(t *testing.T) {
+	cfg := DefaultProvisionConfig()
+	cfg.AppliedImage = true
+	cfg.Password = "test&pass"
+	got := GenerateAutounattendXML(cfg)
+	for _, want := range []string{`<settings pass="oobeSystem">`, "<AutoLogon>", "<Value>test&amp;pass</Value>", "<Group>Administrators</Group>"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, unexpected := range []string{"windowsPE", "WillWipeDisk", "FirstLogonCommands", "specialize", "%!"} {
+		if strings.Contains(got, unexpected) {
+			t.Errorf("unexpected %q", unexpected)
+		}
+	}
+}

@@ -32,6 +32,8 @@ type ProvisionConfig struct {
 	AutoLogon                 bool
 	LocalAdmin                bool
 	MarkerPath                string
+	// AppliedImage generates only OOBE settings for an image deployed with DISM.
+	AppliedImage bool
 }
 
 // Config is an alias for ProvisionConfig.
@@ -62,9 +64,10 @@ func GenerateAutounattendXML(config ProvisionConfig) string {
 		accountGroup = "Administrators"
 	}
 
-	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+	const header = `<?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
-  <settings pass="offlineServicing">
+`
+	const setup = `  <settings pass="offlineServicing">
     <component name="Microsoft-Windows-PnpCustomizationsNonWinPE" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <DriverPaths>
 %[12]s
@@ -171,7 +174,8 @@ func GenerateAutounattendXML(config ProvisionConfig) string {
 %[13]s
     </component>
   </settings>
-  <settings pass="oobeSystem">
+`
+	const oobe = `  <settings pass="oobeSystem">
     <component name="Microsoft-Windows-International-Core" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <InputLocale>%[1]s</InputLocale>
       <SystemLocale>%[1]s</SystemLocale>
@@ -198,7 +202,11 @@ func GenerateAutounattendXML(config ProvisionConfig) string {
     </component>
   </settings>
 </unattend>
-`, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), xmlText(config.Hostname), xmlText(config.TimeZone), oobeXML(config), xmlText(accountGroup), autoLogonXML(config), firstLogonCommandsXML(config), xmlText(config.ProductKey), labConfigRunSynchronousXML(), offlineServicingDriverPathsXML(), specializeRunSynchronousXML(config))
+`
+	if config.AppliedImage {
+		return fmt.Sprintf(header+oobe, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), "", "", oobeXML(config), xmlText(accountGroup), autoLogonXML(config), "")
+	}
+	return fmt.Sprintf(header+setup+oobe, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), xmlText(config.Hostname), xmlText(config.TimeZone), oobeXML(config), xmlText(accountGroup), autoLogonXML(config), firstLogonCommandsXML(config), xmlText(config.ProductKey), labConfigRunSynchronousXML(), offlineServicingDriverPathsXML(), specializeRunSynchronousXML(config))
 }
 
 // CreateAutounattendISO writes autounattend.xml and packages it as OEMDRV.
