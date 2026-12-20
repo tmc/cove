@@ -24,7 +24,6 @@ func TestGenerateAutounattendXMLDefaults(t *testing.T) {
 		{name: "secure boot bypass", want: `BypassSecureBootCheck`},
 		{name: "netkvm driver", want: `NetKVM\w11\ARM64`},
 		{name: "vioserial driver", want: `vioserial\w11\ARM64`},
-		{name: "firewall rule", want: `Cove vz-agent`},
 		{name: "generic install key", want: `<Key>YTMG3-N6DKC-DKB77-7M9GH-8HVX7</Key>`},
 		{name: "hide product key ui", want: `<WillShowUI>Never</WillShowUI>`},
 		{name: "local admin", want: `<Group>Administrators</Group>`},
@@ -95,6 +94,7 @@ func TestGenerateAutounattendXMLInstallsAgentWhenProvided(t *testing.T) {
 
 	for _, want := range []string{
 		`Install cove vz-agent`,
+		`stage-cove.ps1`,
 		`install-vz-agent.ps1`,
 		`Disable display sleep`,
 		`powercfg /change monitor-timeout-ac 0`,
@@ -181,8 +181,8 @@ func TestCreateAutounattendISORejectsExistingDirectory(t *testing.T) {
 	if err == nil {
 		t.Fatal("CreateAutounattendISO succeeded, want error")
 	}
-	if !strings.Contains(err.Error(), "remove existing autounattend iso") {
-		t.Fatalf("error = %q, want remove existing autounattend iso", err.Error())
+	if !strings.Contains(err.Error(), "publish autounattend iso") {
+		t.Fatalf("error = %q, want publish autounattend iso", err.Error())
 	}
 }
 
@@ -284,11 +284,11 @@ test -f "$last/install-spice-guest-tools.ps1"
 		grep -q -- '-tcp-listen 0.0.0.0:2025 -auth-token-file' "$last/install-vz-agent.ps1"
 		grep -q -- "icacls.exe \$DaemonToken /inheritance:r /grant:r '\*S-1-5-18:(F)' '\*S-1-5-32-544:(F)'" "$last/install-vz-agent.ps1"
 		grep -q -- 'icacls.exe $UserToken /inheritance:r /grant:r' "$last/install-vz-agent.ps1"
-		grep -q -- 'Cove vz-agent executable' "$last/install-vz-agent.ps1"
-		grep -q -- '-Program $Agent' "$last/install-vz-agent.ps1"
-		grep -q -- 'Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False' "$last/install-vz-agent.ps1"
-		grep -q -- 'cove-vz-agent-user' "$last/install-vz-agent.ps1"
-grep -q -- 'CoveVZAgentUser' "$last/install-vz-agent.ps1"
+grep -q -- '-Program $Agent -Protocol TCP -LocalPort 2024,2025' "$last/install-vz-agent.ps1"
+grep -q -- '-LogonType Interactive -RunLevel Limited' "$last/install-vz-agent.ps1"
+grep -q -- 'InvokeVerb' "$last/stage-cove.ps1"
+grep -q -- 'icacls.exe $Setup' "$last/stage-cove.ps1"
+if grep -Eq 'Set-NetFirewallProfile|Start-Process|Get-PSDrive' "$last/install-vz-agent.ps1"; then exit 1; fi
 grep -q -- 'Register-ScheduledTask' "$last/install-vz-agent.ps1"
 grep -q -- 'spice-guest-tools.exe' "$last/install-spice-guest-tools.ps1"
 grep -q -- 'cove-spice-guest-tools' "$last/install-spice-guest-tools.ps1"
@@ -323,6 +323,13 @@ printf iso >"$out"
 	})
 	if err != nil {
 		t.Fatalf("CreateAutounattendISO: %v", err)
+	}
+	info, err := os.Stat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("iso mode = %v", info.Mode())
 	}
 	if got != filepath.Join(dir, "autounattend.iso") {
 		t.Fatalf("iso path = %q, want autounattend.iso in vm dir", got)

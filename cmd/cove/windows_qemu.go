@@ -200,6 +200,7 @@ func installWindowsQEMUVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quo
 	if err != nil {
 		return fmt.Errorf("create windows autounattend ISO: %w", err)
 	}
+	defer os.Remove(autounattendISO)
 	virtioISO, err := winsetup.EnsureVirtIODriversISO("")
 	if err != nil {
 		return fmt.Errorf("ensure windows virtio drivers ISO: %w", err)

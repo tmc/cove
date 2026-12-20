@@ -198,7 +198,7 @@ func GenerateAutounattendXML(config ProvisionConfig) string {
     </component>
   </settings>
 </unattend>
-`, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), xmlText(config.Hostname), xmlText(config.TimeZone), oobeXML(config), xmlText(accountGroup), autoLogonXML(config), firstLogonCommandsXML(config), xmlText(config.ProductKey), labConfigRunSynchronousXML(), offlineServicingDriverPathsXML(), specializeRunSynchronousXML())
+`, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), xmlText(config.Hostname), xmlText(config.TimeZone), oobeXML(config), xmlText(accountGroup), autoLogonXML(config), firstLogonCommandsXML(config), xmlText(config.ProductKey), labConfigRunSynchronousXML(), offlineServicingDriverPathsXML(), specializeRunSynchronousXML(config))
 }
 
 // CreateAutounattendISO writes autounattend.xml and packages it as OEMDRV.
@@ -260,11 +260,17 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 		}
 	}
 
-	isoPath := filepath.Join(vmDir, "autounattend.iso")
-	if err := os.Remove(isoPath); err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("remove existing autounattend iso: %w", err)
+	if config.AgentExecutable != "" || config.SpiceGuestToolsExecutable != "" {
+		if err := os.WriteFile(filepath.Join(tmp, "stage-cove.ps1"), []byte(stageCove), 0600); err != nil {
+			return "", fmt.Errorf("write setup script: %w", err)
+		}
 	}
-
+	outputDir, err := os.MkdirTemp(vmDir, "oemdrv-")
+	if err != nil {
+		return "", fmt.Errorf("create iso directory: %w", err)
+	}
+	defer os.RemoveAll(outputDir)
+	isoPath := filepath.Join(outputDir, "autounattend.iso")
 	cmd := exec.Command("hdiutil", "makehybrid",
 		"-o", isoPath,
 		"-hfs",
@@ -279,7 +285,14 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("create autounattend iso: %w: %s", err, bytes.TrimSpace(output))
 	}
-	return isoPath, nil
+	if err := os.Chmod(isoPath, 0600); err != nil {
+		return "", fmt.Errorf("protect autounattend iso: %w", err)
+	}
+	dst := filepath.Join(vmDir, "autounattend.iso")
+	if err := os.Rename(isoPath, dst); err != nil {
+		return "", fmt.Errorf("publish autounattend iso: %w", err)
+	}
+	return dst, nil
 }
 
 func (c ProvisionConfig) withDefaults() ProvisionConfig {
@@ -373,23 +386,42 @@ func offlineServicingDriverPathsXML() string {
 	return b.String()
 }
 
-func specializeRunSynchronousXML() string {
-	commands := []string{
-		`cmd.exe /c netsh advfirewall firewall add rule name="Cove vz-agent" dir=in action=allow protocol=TCP localport=1024 profile=any & exit /b 0`,
+func specializeRunSynchronousXML(config ProvisionConfig) string {
+	if config.AgentExecutable == "" && config.SpiceGuestToolsExecutable == "" {
+		return ""
 	}
-	var b strings.Builder
-	b.WriteString(`      <RunSynchronous>`)
-	for i, command := range commands {
-		fmt.Fprintf(&b, `
+	const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $cd = @(Get-CimInstance Win32_CDROMDrive | Where-Object VolumeName -eq 'OEMDRV'); if ($cd.Count -ne 1) { throw 'expected one OEMDRV disc' }; & ($cd[0].Drive + '\stage-cove.ps1')"`
+	return fmt.Sprintf(`      <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
-          <Order>%d</Order>
+          <Order>1</Order>
           <Path>%s</Path>
-        </RunSynchronousCommand>`, i+1, xmlText(command))
-	}
-	b.WriteString(`
-      </RunSynchronous>`)
-	return b.String()
+        </RunSynchronousCommand>
+      </RunSynchronous>`, xmlText(command))
 }
+
+// Stage setup files as SYSTEM and remove the readable copy of the tokens
+// before Windows allows an interactive logon.
+const stageCove = `$ErrorActionPreference = 'Stop'
+$Setup = 'C:\ProgramData\cove\setup'
+New-Item -ItemType Directory -Force (Split-Path $Setup) | Out-Null
+New-Item -ItemType Directory -Path $Setup | Out-Null
+& icacls.exe $Setup /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'cannot protect setup files' }
+foreach ($Name in 'vz-agent.exe','agent-daemon.token','agent-user.token','install-vz-agent.ps1','spice-guest-tools.exe','install-spice-guest-tools.ps1') {
+  $Source = Join-Path $PSScriptRoot $Name
+  if (Test-Path $Source) { Copy-Item $Source $Setup }
+}
+$Drive = $PSScriptRoot.Substring(0, 2)
+(New-Object -ComObject Shell.Application).Namespace(17).ParseName($Drive).InvokeVerb('Eject')
+for ($i = 0; $i -lt 30; $i++) {
+  if (-not (Test-Path ($PSScriptRoot + '\stage-cove.ps1')) -and -not (Get-CimInstance Win32_CDROMDrive | Where-Object VolumeName -eq 'OEMDRV')) {
+    New-Item -ItemType File (Join-Path $Setup 'ready') | Out-Null
+    exit 0
+  }
+  Start-Sleep -Seconds 1
+}
+throw 'cannot eject OEMDRV'
+`
 
 func autoLogonXML(config ProvisionConfig) string {
 	if !config.AutoLogon {
@@ -442,7 +474,7 @@ func firstLogonCommandsXML(config ProvisionConfig) string {
 			line        string
 		}{
 			description: "Install cove vz-agent",
-			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'install-vz-agent.ps1' } | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $p) { throw 'install-vz-agent.ps1 not found' }; & $p"`,
+			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\cove\setup\install-vz-agent.ps1`,
 		})
 	}
 	if config.SpiceGuestToolsExecutable != "" {
@@ -451,7 +483,7 @@ func firstLogonCommandsXML(config ProvisionConfig) string {
 			line        string
 		}{
 			description: "Install SPICE guest tools",
-			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'install-spice-guest-tools.ps1' } | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $p) { throw 'install-spice-guest-tools.ps1 not found' }; & $p"`,
+			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\cove\setup\install-spice-guest-tools.ps1`,
 		})
 	}
 	commands = append(commands, struct {
@@ -496,28 +528,19 @@ func windowsAgentInstallScript(port, userPort int) string {
 $Root = 'C:\ProgramData\cove'
 New-Item -ItemType Directory -Force $Root | Out-Null
 try { Start-Transcript -Path (Join-Path $Root 'install-vz-agent.log') -Force | Out-Null } catch {}
-$Source = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'vz-agent.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $Source) { throw 'vz-agent.exe not found on attached media' }
+if (-not (Test-Path (Join-Path $PSScriptRoot 'ready'))) { throw 'setup media still attached' }
 $Agent = Join-Path $Root 'vz-agent.exe'
-Copy-Item -Force $Source $Agent
-$DaemonTokenSource = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'agent-daemon.token' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $DaemonTokenSource) { throw 'agent-daemon.token not found on attached media' }
+Copy-Item -Force (Join-Path $PSScriptRoot 'vz-agent.exe') $Agent
 $DaemonToken = Join-Path $Root 'agent-daemon.token'
-Copy-Item -Force $DaemonTokenSource $DaemonToken
-& icacls.exe $DaemonToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "failed to set ACL on $DaemonToken" }
-$UserTokenSource = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'agent-user.token' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $UserTokenSource) { throw 'agent-user.token not found on attached media' }
 $UserToken = Join-Path $Root 'agent-user.token'
 $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-Copy-Item -Force $UserTokenSource $UserToken
+Move-Item (Join-Path $PSScriptRoot 'agent-daemon.token') $DaemonToken
+Move-Item (Join-Path $PSScriptRoot 'agent-user.token') $UserToken
+& icacls.exe $DaemonToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "failed to set ACL on $DaemonToken" }
 & icacls.exe $UserToken /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${CurrentUser}:(R)" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "failed to set ACL on $UserToken" }
-try {
-  New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Protocol TCP -LocalPort %d,%d -Profile Any -ErrorAction SilentlyContinue | Out-Null
-  New-NetFirewallRule -DisplayName 'Cove vz-agent executable' -Direction Inbound -Action Allow -Program $Agent -Profile Any -ErrorAction SilentlyContinue | Out-Null
-} catch {}
-try { Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False -ErrorAction SilentlyContinue | Out-Null } catch {}
+New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Program $Agent -Protocol TCP -LocalPort %d,%d -Profile Any | Out-Null
 try { Unregister-ScheduledTask -TaskName 'cove-vz-agent' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 try { Unregister-ScheduledTask -TaskName 'cove-vz-agent-user' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 & sc.exe stop cove-vz-agent | Out-Null
@@ -528,18 +551,11 @@ $Principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest
 Register-ScheduledTask -TaskName 'cove-vz-agent' -Action $Action -Trigger $Trigger -Principal $Principal -Force | Out-Null
 Start-ScheduledTask -TaskName 'cove-vz-agent'
 $UserArg = '-mode agent -tcp-listen 0.0.0.0:%d -auth-token-file "' + $UserToken + '"'
-$RunValue = '"' + $Agent + '" ' + $UserArg
-try {
-  New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Force | Out-Null
-  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CoveVZAgentUser' -Value $RunValue -PropertyType String -Force | Out-Null
-} catch {}
-try {
-  $UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
-  $UserTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
-  $UserPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest
-  Register-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction -Trigger $UserTrigger -Principal $UserPrincipal -Force | Out-Null
-} catch {}
-Start-Process -FilePath $Agent -ArgumentList $UserArg -WindowStyle Hidden
+$UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
+$UserTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+$UserPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction -Trigger $UserTrigger -Principal $UserPrincipal -Force | Out-Null
+Start-ScheduledTask -TaskName 'cove-vz-agent-user'
 Start-Sleep -Seconds 3
 $Process = Get-CimInstance Win32_Process -Filter "Name = 'vz-agent.exe'" | Where-Object { $_.CommandLine -like '*-tcp-listen*:%d*' } | Select-Object -First 1
 if (-not $Process) { throw 'vz-agent scheduled task did not start vz-agent.exe' }
@@ -554,8 +570,7 @@ func windowsSpiceGuestToolsInstallScript() string {
 $Root = 'C:\ProgramData\cove'
 New-Item -ItemType Directory -Force $Root | Out-Null
 try { Start-Transcript -Path (Join-Path $Root 'install-spice-guest-tools.log') -Force | Out-Null } catch {}
-$Source = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'spice-guest-tools.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $Source) { throw 'spice-guest-tools.exe not found on attached media' }
+$Source = Join-Path $PSScriptRoot 'spice-guest-tools.exe'
 $Installer = Join-Path $Root 'spice-guest-tools.exe'
 Copy-Item -Force $Source $Installer
 $Runner = Join-Path $Root 'install-spice-guest-tools-run.ps1'
