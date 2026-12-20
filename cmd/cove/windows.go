@@ -128,13 +128,8 @@ func buildWindowsVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConf
 	return config, nil
 }
 
-func buildWindowsInstallConfiguration(rc vmrun.RunConfig, hc vmrun.HostConfig, diskImagePath, windowsISO string) (vz.VZVirtualMachineConfiguration, error) {
+func buildWindowsInstallConfiguration(rc vmrun.RunConfig, hc vmrun.HostConfig, diskImagePath, windowsISO, bootImage string) (vz.VZVirtualMachineConfiguration, error) {
 	config, err := buildWindowsBaseConfigurationWithConfig(rc, hc, "install")
-	if err != nil {
-		return config, err
-	}
-
-	bootImage, err := ensureWindowsEFIBootImage(windowsISO)
 	if err != nil {
 		return config, err
 	}
@@ -748,8 +743,32 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	}
 	pushURL := fmt.Sprintf("http://%s/%s", vzDisplayDefault, token)
 	pushPath := filepath.Join(hc.VMDir, "PUSH.URL")
-	if err := os.WriteFile(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
+	if err := atomicWriteFileCleanup(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write installer endpoint: %w", err)
+	}
+	screen := os.Getenv("COVE_WINDOWS_SCREEN")
+	if screen != "" {
+		if mode := os.Getenv("COVE_WINDOWS_BOOT_IMAGE_DEVICE"); mode != "" && !strings.EqualFold(mode, "usb") {
+			return fmt.Errorf("desktop installer requires a USB boot image")
+		}
+		if mode := os.Getenv("COVE_WINDOWS_BOOT_IMAGE_WRITABLE"); mode == "0" || strings.EqualFold(mode, "false") {
+			return fmt.Errorf("desktop installer requires writable boot media")
+		}
+		work, err := os.MkdirTemp(hc.VMDir, ".winpe-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(work)
+		windowsMedia, err = prepareWindowsDesktopInstaller(work, windowsMedia, screen)
+		if err != nil {
+			return fmt.Errorf("prepare Windows desktop installer: %w", err)
+		}
+	} else if strings.EqualFold(filepath.Ext(windowsMedia), ".esd") {
+		return fmt.Errorf("direct ESD installation requires COVE_WINDOWS_SCREEN")
+	}
+	bootImage, err := ensureWindowsEFIBootImage(windowsMedia)
+	if err != nil {
+		return err
 	}
 	if err := syncInstallerMedia(windowsMedia, pushURL); err != nil {
 		return fmt.Errorf("synchronize installer media: %w", err)
@@ -768,7 +787,7 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	}
 
 	fmt.Printf("Configuring VM: %d CPUs, %d GB RAM\n", rc.CPUCount, rc.MemoryGB)
-	config, err := buildWindowsInstallConfiguration(rc, hc, resolvedDiskPath, windowsMedia)
+	config, err := buildWindowsInstallConfiguration(rc, hc, resolvedDiskPath, windowsMedia, bootImage)
 	if err != nil {
 		return fmt.Errorf("build configuration: %w", err)
 	}
@@ -791,6 +810,12 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	fmt.Println("Starting Windows installer...")
 	if err := startVMWithQueueForRun(vm, vmQueue, nil, nil, rc, hc); err != nil {
 		return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("install", rc, hc))
+	}
+	if screen != "" {
+		if err := checkWindowsDesktopInstall(windowsMedia, hc.VMDir); err != nil {
+			return err
+		}
+		return archiveWindowsNVRAM(hc.VMDir)
 	}
 	return nil
 }
@@ -1129,14 +1154,9 @@ func ensureWindowsEFIBootImage(windowsISO string) (string, error) {
 	}
 	defer exec.Command("hdiutil", "detach", dmgDevice).Run()
 
-	if out, err := exec.Command("rsync", "-rlt", "--no-perms", "--chmod=ugo=rwX",
-		"--exclude", "install.wim",
-		"--exclude", "boot.catalog",
-		isoMount+"/", dmgMount+"/",
-	).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("copy installer files: %w: %s", err, out)
+	if err := copyWindowsBootFiles(isoMount, dmgMount); err != nil {
+		return "", err
 	}
-
 	if err := installWindowsEFIBootShim(dmgMount, shimPath); err != nil {
 		return "", err
 	}
@@ -1155,6 +1175,20 @@ func ensureWindowsEFIBootImage(windowsISO string) (string, error) {
 		return "", fmt.Errorf("write EFI boot image cache key: %w", err)
 	}
 	return bootImgPath, nil
+}
+
+func copyWindowsBootFiles(isoMount, dmgMount string) error {
+	if out, err := exec.Command("rsync", "-rlt", "--no-perms", "--chmod=ugo=rwX",
+		"--exclude", "[Ii][Nn][Ss][Tt][Aa][Ll][Ll].[Ww][Ii][Mm]",
+		"--exclude", "[Ii][Nn][Ss][Tt][Aa][Ll][Ll].[Ee][Ss][Dd]",
+		"--exclude", "[Ii][Nn][Ss][Tt][Aa][Ll][Ll]*.[Ss][Ww][Mm]",
+		"--exclude", "boot.catalog",
+		isoMount+"/", dmgMount+"/",
+	).CombinedOutput(); err != nil {
+		return fmt.Errorf("copy installer files: %w: %s", err, out)
+	}
+
+	return nil
 }
 
 func windowsEFIBootImageFresh(bootImgPath, cacheKeyPath, windowsISO, shimPath string) (bool, error) {
@@ -1256,34 +1290,43 @@ func defaultWindowsGOPShimPath() string {
 }
 
 func installWindowsGOPShim(mount, shimPath string) error {
-	var bootPath string
-	for _, p := range []string{
-		filepath.Join(mount, "efi/boot/bootaa64.efi"),
-		filepath.Join(mount, "EFI/Boot/bootaa64.efi"),
-		filepath.Join(mount, "EFI/Boot/BOOTAA64.EFI"),
-	} {
-		if _, err := os.Stat(p); err == nil {
-			bootPath = p
-			break
-		}
-	}
-	if bootPath == "" {
-		return fmt.Errorf("Windows EFI boot path not found")
-	}
-	if _, err := os.Stat(filepath.Join(mount, "EFI", "Microsoft", "Boot", "bootmgfw.efi")); err != nil {
-		if _, err := os.Stat(filepath.Join(mount, "efi", "microsoft", "boot", "bootmgfw.efi")); err != nil {
-			return fmt.Errorf("EFI/Microsoft/Boot/bootmgfw.efi not found")
-		}
-	}
-	data, err := os.ReadFile(shimPath)
+	shim, err := os.ReadFile(shimPath)
 	if err != nil {
 		return fmt.Errorf("read Windows GOP shim: %w", err)
 	}
-	if err := os.WriteFile(bootPath, data, 0644); err != nil {
+	if len(shim) == 0 {
+		return fmt.Errorf("empty Windows GOP shim")
+	}
+	boot := filepath.Join(mount, "EFI", "Boot", "BOOTAA64.EFI")
+	if _, err := os.Stat(boot); err != nil {
+		return fmt.Errorf("find Windows EFI loader: %w", err)
+	}
+	// Retail media can ship the Microsoft loader only at BOOTAA64.EFI.
+	// Preserve it under the names used by both builds of the shim.
+	dir := filepath.Join(mount, "EFI", "Microsoft", "Boot")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	loader := boot
+	for _, name := range []string{"bootmgfw.efi", "bootmgfw-real.efi"} {
+		dst := filepath.Join(dir, name)
+		if _, err := os.Stat(dst); os.IsNotExist(err) {
+			data, err := os.ReadFile(loader)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(dst, data, 0644); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		loader = dst
+	}
+	if err := os.WriteFile(boot, shim, 0644); err != nil {
 		return fmt.Errorf("install Windows GOP shim: %w", err)
 	}
-	fmt.Printf("  Installed experimental Windows GOP shim as %s\n", filepath.Base(bootPath))
-	fmt.Printf("  GOP shim chainloads \\\\EFI\\\\Microsoft\\\\Boot\\\\bootmgfw.efi\n")
+	fmt.Printf("  Installed Windows GOP shim as %s\n", filepath.Base(boot))
 	return nil
 }
 
