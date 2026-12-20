@@ -12,7 +12,7 @@ require (
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/pierrec/lz4/v4 v4.1.26
-	github.com/tmc/apple v0.6.21
+	github.com/tmc/apple v0.7.7-0.20261219084407-308378b14062
 	github.com/tmc/macgo v0.1.4-0.20260527192223-4bb97879961e
 	github.com/tmc/swiftui v0.0.0-00010101000000-000000000000
 	golang.org/x/crypto v0.49.0
