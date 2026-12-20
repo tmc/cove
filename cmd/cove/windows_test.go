@@ -740,6 +740,9 @@ func TestRunWindowsVZUpPipelineForceContinuousLock(t *testing.T) {
 		}
 		windowsVZUpBoot = func(upConfig, vmSelection) error {
 			bootRan = true
+			if isoPath != "" {
+				t.Errorf("boot still has installer %q", isoPath)
+			}
 			probe, err := AcquireRunLock(dir)
 			if err != nil {
 				t.Fatalf("run.lock still held at boot step: %v", err)
@@ -748,8 +751,14 @@ func TestRunWindowsVZUpPipelineForceContinuousLock(t *testing.T) {
 			return nil
 		}
 
+		savedISO := isoPath
+		defer func() { isoPath = savedISO }()
+		isoPath = "windows.esd"
 		if err := runWindowsVZUpPipeline(upConfig{force: true}); err != nil {
 			t.Fatalf("runWindowsVZUpPipeline(-force): %v", err)
+		}
+		if isoPath != "windows.esd" {
+			t.Error("installer flag not restored")
 		}
 		if !installRan || !bootRan {
 			t.Fatalf("installRan=%v bootRan=%v, want both true", installRan, bootRan)

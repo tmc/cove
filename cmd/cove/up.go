@@ -746,6 +746,9 @@ func runWindowsVZUpPipeline(cfg upConfig) error {
 
 	fmt.Println()
 	fmt.Println("=== Step 2/2: Booting Windows (Apple VZ) ===")
+	savedISO := isoPath
+	isoPath = ""
+	defer func() { isoPath = savedISO }()
 	return windowsVZUpBoot(cfg, target)
 }
 
