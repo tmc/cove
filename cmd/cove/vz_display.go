@@ -1954,48 +1954,9 @@ func vzParsePeerIP(remoteAddr string) (netip.Addr, bool) {
 	return addr.Unmap(), true
 }
 
-func vzActiveNATPrefixes() []netip.Prefix {
-	iface, err := net.InterfaceByName("bridge100")
-	if err != nil {
-		return nil
-	}
-	addrs, err := iface.Addrs()
-	if err != nil {
-		return nil
-	}
-	var prefixes []netip.Prefix
-	for _, a := range addrs {
-		ipNet, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		addr, ok := netip.AddrFromSlice(ipNet.IP)
-		if !ok {
-			continue
-		}
-		ones, _ := ipNet.Mask.Size()
-		p := netip.PrefixFrom(addr.Unmap(), ones).Masked()
-		if p.IsValid() {
-			prefixes = append(prefixes, p)
-		}
-	}
-	return prefixes
-}
-
 func vzAllowedPeerIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	if !ip.IsValid() {
-		return false
-	}
-	if ip.IsLoopback() || vzDefaultNATPrefix.Contains(ip) {
-		return true
-	}
-	for _, p := range vzActiveNATPrefixes() {
-		if p.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return ip.IsLoopback() || vzDefaultNATPrefix.Contains(ip)
 }
 
 func isAllowedPeerRequest(r *http.Request) bool {

@@ -1471,6 +1471,8 @@ func TestVZDisplayPeerPolicy(t *testing.T) {
 		{"vz guest", "192.168.64.2:1234", true},
 		{"vz subnet end", "192.168.64.254:1234", true},
 		{"mapped vz guest", "[::ffff:192.168.64.2]:1234", true},
+		{"adjacent subnet", "192.168.65.1:1234", false},
+		{"link local", "[fe80::1]:1234", false},
 		{"lan peer", "192.168.1.50:1234", false},
 		{"rfc1918 other", "10.0.0.5:1234", false},
 		{"public ip", "8.8.8.8:1234", false},
