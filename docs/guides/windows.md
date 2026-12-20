@@ -24,8 +24,15 @@ The full VZ configuration includes a VirtIO sound output stream and, when
 `-clipboard` is enabled, a SPICE console port. Audio needs a compatible
 Windows ARM64 sound driver. SPICE needs a VirtIO serial driver and a
 running SPICE guest agent. Check Device Manager for missing drivers if
-these devices appear with Code 28. The viewer's clipboard actions use
-`cove-screen` over NAT and work independently of SPICE.
+these devices appear with Code 28. The [driver probe](../research/windows-vz-entitlements.md#virtio-serial)
+verified two-way SPICE text exchange with the viewer stopped.
+
+**Clipboard privacy.** The VM defaults to `-clipboard=true`. Once the
+guest has a working SPICE agent it can exchange clipboard text with
+macOS independently of `cove vz-display`. Start the VM with
+`-clipboard=false` to disable SPICE sharing. The viewer's clipboard
+actions use `cove-screen` over NAT. Leave `-clipboard-guest-to-host`
+off to prevent that path from updating the host clipboard.
 
 ## Prerequisites
 

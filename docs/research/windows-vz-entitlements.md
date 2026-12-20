@@ -66,8 +66,8 @@ successful readback alone cannot establish boot support.
 
 Windows enumerated the sound and console devices but reported Code 28 for
 both. The VirtIO Ethernet adapter worked. The tested clipboard path used
-the desktop capture agent. Audio playback and SPICE clipboard exchange
-remain unverified.
+the desktop capture agent. The later driver probe below verified SPICE text exchange.
+Audio playback remains unverified.
 
 ## Capture agent checks
 
@@ -91,3 +91,101 @@ capture, clipboard, ConPTY, child shutdown, owner loss and job termination.
 One subsequent boot of a modified clone produced no frames within two
 minutes. The same signed host build reached the desktop on a fresh clone
 of the source disk. The cause of the missed boot is unknown.
+
+## Disposable Windows boot and driver probe
+
+On macOS 27.2.1, a local build of Cove at `328aefd0` used a Swift
+DiskImageKit adapter for the NVMe attachment. The build used the public
+virtualization entitlement. This was a research build. The regular CLI
+does not create ASIF overlays for Windows.
+
+The probe made an APFS clone of the prepared 64 GiB raw disk, changed
+the clone's display token, then opened the clone read-only. It used a
+new machine identifier and EFI store. The viewer received five frames
+at 1920×1080 by the 25-second check. The guest already had the GOP shim
+and capture agent.
+
+The adapter follows [UTM's disk attachment code](https://github.com/utmapp/UTM/blob/3d4b8d8cb1ce93a8b1a9610695c12487685f0c15/Services/UTMAppleDiskImage.swift#L251-L264).
+Keep the layer and EFI store in the disposable run directory. Never
+reuse an existing layer path or modify the base while a layer depends on it.
+
+```swift
+let disk = try DiskImageKit.DiskImage(opening: .open(url: base, mode: .readOnly))
+let stack = try disk.appending(ASIFCreationConfiguration.layer(url: layer, type: .overlay))
+let attachment = try VZDiskImageStorageDeviceAttachment(
+    diskImage: stack, cachingMode: .automatic, synchronizationMode: .full)
+```
+
+After stopping the first VM, the probe booted the same read-only base
+with a second empty layer and a fresh EFI store. The viewer received
+six 1920×1080 frames by 20 seconds. Windows reported both serial devices
+back at Code 28. Neither the VirtioSerial nor vdservice service existed,
+and the driver test transcript was absent. The base's file size, block
+count and modification time were unchanged. The first layer occupied
+about 3.9 GiB on disk when stopped.
+
+### Read-only recovery media
+
+The existing runtime USB commands work on the Windows VZ configuration.
+For a running VM with a free XHCI controller, put the recovery files in a
+directory named `tools`. On the test host the following produced a disk
+Windows mounted as `D:`. Check the volume label in the guest before
+assuming a drive letter.
+
+```sh
+mkdir mount
+hdiutil create -size 512m -fs 'MS-DOS FAT32' -layout GPTSPUD -volname COVELAB recovery.dmg
+hdiutil attach -mountpoint "$PWD/mount" -nobrowse recovery.dmg
+cp -R tools/. mount/
+hdiutil detach "$PWD/mount"
+hdiutil convert recovery.dmg -format UDTO -o recovery
+cove ctl -socket "$vm/control.sock" usb attach-storage "$PWD/recovery.cdr:ro"
+cove ctl -socket "$vm/control.sock" usb list
+```
+
+Windows reported a RAW disk for an ISO attached this way. A 128 MiB
+MBR/FAT32 trial also yielded no drive letter. The GPT/FAT32 trial
+returned the expected SHA-256 for `cove-screen.exe` and rejected a write
+with a media write-protection error. After closing guest handles, use
+`cove ctl -socket "$vm/control.sock" usb detach 0` if the list shows the
+tools device at index 0 on controller 0. Use the device index for detach. The guest still needs a way to launch the tools.
+
+### VirtIO serial
+
+The Windows 11 ARM64 driver from virtio-win 0.1.285 lists subsystem
+`11001AF4` and a compatible ID of `PCI\VEN_1AF4&DEV_1043`. VZ exposed
+subsystem `00431AF4` and the same compatible ID. Windows verified the
+catalog and accepted the unmodified package. Run in elevated PowerShell
+with the original INF, SYS and CAT files together.
+
+```powershell
+$dir = 'D:\vioserial\w11\ARM64'
+Get-AuthenticodeSignature "$dir\vioser.cat"
+pnputil /add-driver "$dir\vioser.inf" /install
+Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'PCI\VEN_1AF4&DEV_1043*'
+sc.exe query VirtioSerial
+```
+
+Both present controllers changed from Code 28 to Code 0 and the
+VirtioSerial service was running. The audio device (`DEV_1059`) still
+reported Code 28.
+
+### SPICE clipboard
+
+The [UTM 0.1.276 guest tools image](https://github.com/utmapp/viogpu-wddm/releases/tag/v0.6)
+matched the release SHA-256
+`3acf5b779f8bffd2e6e783bb6c7a33eca359b9eb264c8480412192d2184c817f`.
+The probe extracted `ARM64/vdservice.exe` and `ARM64/vdagent.exe` from
+`utm-guest-tools.exe` with 7-Zip. Both were ARM64 PE images. The test
+used only those two executables from UTM. It did not install the UTM
+graphics driver or change the Windows boot files.
+
+With `-clipboard=true`, the guest ran `vdservice` as a manual Windows
+service in session 0 and `vdagent` in the interactive session. After
+detaching the USB image and stopping the display receiver, the test
+confirmed that port 49191 had no listener. The host then copied a new
+marker. A delayed guest PowerShell command checked for that exact marker
+and wrote a second one to the clipboard only on a match. The host read
+the second marker. This verifies two-way text exchange on this host.
+Images, file transfer through SPICE and persistence across logons were
+not tested.
