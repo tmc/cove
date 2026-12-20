@@ -66,15 +66,9 @@ func TestWindowsQEMULiveLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	userPort, err := pickFreeLocalTCPPort()
+	userPort, err := pickDistinctLocalTCPPort(daemonPort)
 	if err != nil {
 		t.Fatal(err)
-	}
-	for userPort == daemonPort {
-		userPort, err = pickFreeLocalTCPPort()
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 	windowsNetworkFlags = windowsNetworkOverrides{NetworkSet: true, AgentHostPort: fmt.Sprint(daemonPort), UserAgentHostPort: fmt.Sprint(userPort), AgentGuestPort: os.Getenv("COVE_WINDOWS_SMOKE_AGENT_GUEST_PORT"), UserAgentGuestPort: os.Getenv("COVE_WINDOWS_SMOKE_USER_AGENT_GUEST_PORT")}
 	timeout := 2 * time.Minute
