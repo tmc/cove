@@ -32,6 +32,11 @@ func TestScript(t *testing.T) {
 		t.Fatalf("build cove binary for script tests: %v\n%s", err, out)
 	}
 
+	sign := exec.Command("codesign", "-s", "-", "-f", "--entitlements", "vz.entitlements", bin)
+	if out, err := sign.CombinedOutput(); err != nil {
+		t.Fatalf("sign cove for script tests: %v\n%s", err, out)
+	}
+
 	cmds := script.DefaultCmds()
 	cmds["cove"] = script.Program(bin, nil, 15*time.Second)
 	cmds["cove-any-exit"] = script.Command(script.CmdUsage{
