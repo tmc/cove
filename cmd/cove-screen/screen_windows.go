@@ -7,11 +7,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"image"
 	"image/jpeg"
 	"io"
 	"net/http"
@@ -42,11 +40,6 @@ var (
 	transferRoot   *os.Root
 )
 
-const (
-	tileSize      = 64
-	maxDirtyTiles = 96
-)
-
 type bitmapInfoHeader struct {
 	Size                   uint32
 	Width, Height          int32
@@ -57,16 +50,13 @@ type bitmapInfoHeader struct {
 }
 
 type gdiCapture struct {
-	screenDC   uintptr
-	memDC      uintptr
-	bitmap     uintptr
-	oldBitmap  uintptr
-	width      int
-	height     int
-	curPixels  []byte
-	prevPixels []byte
-	header     bitmapInfoHeader
-	isDIB      bool
+	screenDC  uintptr
+	memDC     uintptr
+	bitmap    uintptr
+	oldBitmap uintptr
+	screenFrame
+	header bitmapInfoHeader
+	isDIB  bool
 }
 
 func screenDimensions() (int, int, error) {
@@ -131,16 +121,18 @@ func newGDICapture() (*gdiCapture, error) {
 	oldBitmap, _, _ := gdi.NewProc("SelectObject").Call(memDC, bitmap)
 
 	c := &gdiCapture{
-		screenDC:   screenDC,
-		memDC:      memDC,
-		bitmap:     bitmap,
-		oldBitmap:  oldBitmap,
-		width:      int(w),
-		height:     int(h),
-		curPixels:  curPixels,
-		prevPixels: make([]byte, int(w*h*4)),
-		header:     hdr,
-		isDIB:      isDIB,
+		screenDC:  screenDC,
+		memDC:     memDC,
+		bitmap:    bitmap,
+		oldBitmap: oldBitmap,
+		screenFrame: screenFrame{
+			width:      int(w),
+			height:     int(h),
+			curPixels:  curPixels,
+			prevPixels: make([]byte, int(w*h*4)),
+		},
+		header: hdr,
+		isDIB:  isDIB,
 	}
 	return c, nil
 }
@@ -177,87 +169,6 @@ func (c *gdiCapture) close() {
 	if c.screenDC != 0 {
 		user.NewProc("ReleaseDC").Call(0, c.screenDC)
 	}
-}
-
-type rect struct {
-	x, y, w, h int
-}
-
-func (c *gdiCapture) findDirtyTiles() []rect {
-	var dirty []rect
-	w, h := c.width, c.height
-	cols := (w + tileSize - 1) / tileSize
-	rows := (h + tileSize - 1) / tileSize
-
-	for r := 0; r < rows; r++ {
-		y0 := r * tileSize
-		y1 := y0 + tileSize
-		if y1 > h {
-			y1 = h
-		}
-		for col := 0; col < cols; col++ {
-			x0 := col * tileSize
-			x1 := x0 + tileSize
-			if x1 > w {
-				x1 = w
-			}
-
-			tileDirty := false
-			for y := y0; y < y1; y++ {
-				rowStart := (y*w + x0) * 4
-				rowEnd := (y*w + x1) * 4
-				p := rowStart
-				for ; p+8 <= rowEnd; p += 8 {
-					if *(*uint64)(unsafe.Pointer(&c.curPixels[p])) != *(*uint64)(unsafe.Pointer(&c.prevPixels[p])) {
-						tileDirty = true
-						break
-					}
-				}
-				if tileDirty {
-					break
-				}
-				for ; p < rowEnd; p++ {
-					if c.curPixels[p] != c.prevPixels[p] {
-						tileDirty = true
-						break
-					}
-				}
-				if tileDirty {
-					break
-				}
-			}
-
-			if tileDirty {
-				dirty = append(dirty, rect{x: x0, y: y0, w: x1 - x0, h: y1 - y0})
-			}
-		}
-	}
-	return dirty
-}
-
-func (c *gdiCapture) commitTile(r rect) {
-	w := c.width
-	for y := r.y; y < r.y+r.h; y++ {
-		start := (y*w + r.x) * 4
-		end := start + r.w*4
-		copy(c.prevPixels[start:end], c.curPixels[start:end])
-	}
-}
-
-func (c *gdiCapture) commitAll() {
-	copy(c.prevPixels, c.curPixels)
-}
-
-func (c *gdiCapture) toRGBAImage() *image.RGBA {
-	w, h := c.width, c.height
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for i := 0; i < len(c.curPixels); i += 4 {
-		img.Pix[i] = c.curPixels[i+2]
-		img.Pix[i+1] = c.curPixels[i+1]
-		img.Pix[i+2] = c.curPixels[i]
-		img.Pix[i+3] = 0xff
-	}
-	return img
 }
 
 func main() {
@@ -509,7 +420,7 @@ func main() {
 
 		if len(dirty) <= maxDirtyTiles {
 			// Send dirty tiles via COVERECT binary protocol
-			payload := buildCoverectPayload(captureSession, dirty)
+			payload := captureSession.buildCoverectPayload(dirty)
 			needKeyframe, err := uploadFrameContext(ctx, client, endpoint, session, payload, "application/x-cove-rect")
 			if err == nil {
 				for _, r := range dirty {
@@ -533,36 +444,6 @@ func main() {
 			}
 		}
 	}
-}
-
-func buildCoverectPayload(c *gdiCapture, dirty []rect) []byte {
-	var buf bytes.Buffer
-	buf.WriteString("COVERECT")
-	var hdr [6]byte
-	binary.BigEndian.PutUint16(hdr[0:2], uint16(c.width))
-	binary.BigEndian.PutUint16(hdr[2:4], uint16(c.height))
-	binary.BigEndian.PutUint16(hdr[4:6], uint16(len(dirty)))
-	buf.Write(hdr[:])
-
-	w := c.width
-	for _, r := range dirty {
-		var rHdr [13]byte
-		binary.BigEndian.PutUint16(rHdr[0:2], uint16(r.x))
-		binary.BigEndian.PutUint16(rHdr[2:4], uint16(r.y))
-		binary.BigEndian.PutUint16(rHdr[4:6], uint16(r.w))
-		binary.BigEndian.PutUint16(rHdr[6:8], uint16(r.h))
-		rHdr[8] = 3 // format 3 = raw BGRA
-		tileLen := uint32(r.w * r.h * 4)
-		binary.BigEndian.PutUint32(rHdr[9:13], tileLen)
-		buf.Write(rHdr[:])
-
-		for y := r.y; y < r.y+r.h; y++ {
-			rowStart := (y*w + r.x) * 4
-			rowEnd := rowStart + r.w*4
-			buf.Write(c.curPixels[rowStart:rowEnd])
-		}
-	}
-	return buf.Bytes()
 }
 
 func pollInput(ctx context.Context, endpoint string, commands chan<- string) {
