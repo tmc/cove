@@ -47,6 +47,9 @@ func handleVerifyWithOutput(args []string, w io.Writer) error {
 	if len(args) > 0 && args[0] == "qemu" {
 		return handleDoctorQEMU(args[1:], w)
 	}
+	if len(args) > 0 && args[0] == "windows" {
+		return handleDoctorWindows(args[1:], w)
+	}
 	if len(args) > 0 && args[0] == "windows-vz" {
 		return handleDoctorWindowsVZ(args[1:], w)
 	}
