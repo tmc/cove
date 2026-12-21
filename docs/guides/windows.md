@@ -102,6 +102,109 @@ configured, start an installed VM and its viewer together.
 cove up -windows -windows-backend vz -vm windows -gui
 ```
 
+### Install a Windows VZ desktop from Microsoft media
+
+Use a new VM directory on an Apple Silicon Mac. This unattended path
+applies Windows 11 Pro ARM64, accepts the setup terms and enables automatic
+sign-in for three logons. Use it only if you accept Microsoft's terms and
+have usage rights. Protect the VM directory. The installer stores the
+generated local password in `windows-password` with mode 0600 and embeds
+credentials in the temporary setup image.
+
+Install the Xcode command line tools, Homebrew `lld` and `wimlib`. From
+the Cove source tree, with a public-entitlement-signed `cove` on PATH,
+run the following. Use a local Microsoft ARM64 consumer ESD with media,
+WinPE and Setup at indexes 1–3, or a retail ARM64 ISO containing
+`sources/install.wim` or `sources/install.esd`. Both need a Windows 11 Pro
+image. The ESD path was tested end to end.
+
+```bash
+vm="$HOME/.vz/windows-lab"
+mkdir -m 700 "$vm"
+bash tools/windows-gop/build.sh "$vm/efi"
+GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o "$vm/cove-screen.exe" ./cmd/cove-screen
+COVE_WINDOWS_SCREEN="$vm/cove-screen.exe" \
+COVE_WINDOWS_GOP_SHIM="$vm/efi/INSTALLED.EFI" \
+COVE_WINDOWS_MEDIA_TOPOLOGY=probe \
+cove install -windows -windows-backend vz -headless -vm-dir "$vm" \
+  -iso "$HOME/Downloads/windows.esd" -disk-format asif -cpu 4 -memory 8 -network nat
+```
+
+Cove prepares writable WinPE media, applies the image to a new NVMe
+disk, installs NetKVM and puts the shim at both EFI boot paths. Check
+`windows-install.log` after WinPE shuts down. Start the receiver in one
+terminal and the guest in another with the same `vm` setting.
+
+```bash
+cove vz-display -vm-dir "$vm"
+```
+
+```bash
+cove run -windows -windows-backend vz -headless -vm-dir "$vm" \
+  -disk-format asif -cpu 4 -memory 8 -network nat -display 1920x1080 -clipboard=false
+```
+
+On the test Mac, updates and first sign-in took about 11 minutes.
+The viewer waits through Windows setup until the Startup folder launches
+`C:\Cove\screen.exe`. Keep the host token and guest `PUSH.URL` private.
+Use a trusted NAT network. The display protocol carries credentials over HTTP.
+
+### Disposable boots and recovery media
+
+Add `-windows-disposable` to the run command for a temporary ASIF write
+layer and fresh EFI variables. The helper needs Swift and the macOS 27
+SDK. Normal shutdown discards the layer and EFI changes. Attached writable
+devices, network effects and host VM metadata persist.
+
+To build a recovery image from local driver ISOs, install 7-Zip (`7z`)
+and use the [tested driver versions](../research/windows-vz-entitlements.md#virtio-serial).
+
+```bash
+GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o "$vm/cove-audio.exe" ./cmd/cove-audio
+go run ./cmd/cove-windows-tools \
+  -virtio-iso "$HOME/.vz/windows-drivers/virtio-win-0.1.285.iso" \
+  -utm-iso "$HOME/Downloads/utm-guest-tools-0.1.276.iso" \
+  -screen "$vm/cove-screen.exe" -audio "$vm/cove-audio.exe" -o recovery.cdr
+cove ctl -socket "$vm/control.sock" usb attach-storage "$PWD/recovery.cdr:ro"
+cove ctl -socket "$vm/control.sock" usb list
+```
+
+In elevated Windows PowerShell on the mounted drive, run
+`.\install.ps1` for VirtIO serial. Add `-Clipboard` to install and start
+the manual SPICE service. Boot with `-clipboard=true` for SPICE. Copy
+optional executables separately. Detach with
+`cove ctl -socket "$vm/control.sock" usb detach 0` using the listed index.
+
+### Optional native VirtIO display
+
+When building with `-virtio-iso`, the recovery image also includes the
+ARM64 Red Hat display-only driver. From elevated Windows PowerShell on
+the mounted drive, run `.\install.ps1 -Display` to install it alongside
+VirtIO serial. The driver can change which monitor Windows uses. Test it
+on a disposable boot first.
+
+On the test VM, Windows extended the desktop to the VirtIO monitor.
+`DisplaySwitch.exe /internal` selected VirtIO alone. After shutdown and
+restart, `cove ctl -socket "$vm/control.sock" screenshot -o desktop.jpg`
+showed sign-in and the desktop without a running display receiver.
+The native screenshots had red and blue reversed. Windows offered
+1024×768 and 1024×800 on this monitor. For the 1920×1080 capture path,
+use the basic display. With both adapters present,
+`DisplaySwitch.exe /external` selected it in this test. Check the monitor
+assignments in Windows before switching. This driver supplies no 3D
+acceleration.
+
+### Optional audio over NAT
+
+Install [VB-CABLE](https://vb-audio.com/Cable/) separately in Windows
+under its own license and reboot. Select **CABLE Input** as the playback
+device. With `ffplay` on the host PATH, start the receiver with
+`cove vz-display -vm-dir "$vm" -audio`. In Windows, run
+`cove-audio.exe --list` and then
+`cove-audio.exe --url-file C:\Cove\PUSH.URL`. This sends the virtual
+cable's stereo output to the host at 48 kHz over the display connection.
+Stop the sender with Ctrl+C. The VirtIO sound device can remain unconfigured.
+
 ## QEMU install media
 
 Pass an ISO explicitly:

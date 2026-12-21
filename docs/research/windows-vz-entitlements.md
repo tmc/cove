@@ -96,8 +96,10 @@ of the source disk. The cause of the missed boot is unknown.
 
 On macOS 27.2.1, a local build of Cove at `328aefd0` used a Swift
 DiskImageKit adapter for the NVMe attachment. The build used the public
-virtualization entitlement. This was a research build. The regular CLI
-does not create ASIF overlays for Windows.
+virtualization entitlement. The CLI now provides the adapter through
+`cove run -windows -windows-backend vz -windows-disposable`. A subsequent
+test booted the prepared disk with this flag and verified layer cleanup
+after shutdown. See the [recovery and audio instructions](../guides/windows.md#disposable-boots-and-recovery-media).
 
 The probe made an APFS clone of the prepared 64 GiB raw disk, changed
 the clone's display token, then opened the clone read-only. It used a
@@ -189,3 +191,63 @@ and wrote a second one to the clipboard only on a match. The host read
 the second marker. This verifies two-way text exchange on this host.
 Images, file transfer through SPICE and persistence across logons were
 not tested.
+
+### Audio and display measurements
+
+A disposable guest with VB-CABLE Pack 46 played a stereo test signal.
+`cove-audio` captured CABLE Output and sent signed 16-bit PCM at 48 kHz to
+`vz-display -audio`. Host playback was muted. A one-second interval of
+the received samples gave the following sinusoid amplitudes, in PCM units.
+
+| Channel | 997 Hz | 1501 Hz |
+|---|---:|---:|
+| Left | 7999.36 | 0.01 |
+| Right | 0.00 | 7999.35 |
+
+This checks channel separation up to the player input. Physical speaker
+output and a Windows VirtIO sound driver remain unverified.
+
+On an M4 Pro, `BenchmarkVZDisplayImage` with a black 1920×1080 frame took
+11.51 ms with JPEG encoding and 0.565 ms with the AppKit bitmap copy
+(200 ms benchmark duration). This measures host image construction.
+Network transport, compositing and guest graphics acceleration are
+outside the benchmark.
+
+## Clean Windows 11 Pro ARM64 installation
+
+The [desktop installer](../guides/windows.md#install-a-windows-vz-desktop-from-microsoft-media)
+ran on macOS 27.2.1 (26B131) with public virtualization signing and
+custom SIP settings. The Microsoft ESD matched the catalog size
+4,527,171,158 bytes and SHA-1 `c78fd344e845d3b17cb91c40bf4a856459da1b6c`.
+WinPE applied Windows 11 Pro to a new ASIF disk, installed NetKVM and
+created both EFI entries. The first boot used a fresh EFI store.
+Windows installed two updates. The first 1920×1080 frame arrived by
+670 seconds from starting the installed disk. A subsequent cold boot
+reached the same resolution by 61 seconds. These times exclude media
+preparation and image application.
+
+Keyboard input opened a command prompt showing build 26100.4349. Its
+IPv4 address matched the lease for the test VM's MAC address. A 49-byte
+file sent to `C:\Cove\files` appeared in the command prompt and returned
+byte for byte. DxDiag identified Microsoft Basic Display. Both VirtIO
+video (1050) and sound (1059) initially reported Code 28.
+
+### VirtIO graphics without the display receiver
+
+The Windows 11 ARM64 `viogpudo.inf` from virtio-win 0.1.285 includes
+a compatible ID for `PCI\VEN_1AF4&DEV_1050`. Windows verified the
+catalog signature. After `pnputil /add-driver D:\viogpudo.inf /install`
+from read-only USB media, the Red Hat VirtIO GPU DOD controller started.
+DxDiag reported WDDM 1.3, 1024×768 and no device problem. The basic
+display was still active at 1920×1080.
+
+After `DisplaySwitch.exe /internal`, the test stopped both `screen.exe`
+and `vz-display`, verified that TCP port 49191 had no listener and
+typed a new marker with `cove ctl text`. A native VZ screenshot showed
+the marker. On the next cold boot, without a receiver, native screenshots
+showed sign-in by 21 seconds and the desktop by 39 seconds. These are
+observation times from a single run. The native images showed swapped
+red and blue channels. EnumDisplaySettings offered 640×480, 1024×768
+and 1024×800 at 32 bits per pixel despite a 1920×1080 VZ configuration.
+This verifies display output only. It does not establish hardware 3D
+acceleration, native 1080p or stock SIP compatibility.
