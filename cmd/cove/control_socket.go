@@ -354,7 +354,7 @@ func (s *ControlServer) Start() error {
 		Verbose:       verbose,
 		AuthTokenPath: GetControlTokenPathForVM(s.effectiveVMDir()),
 		Handler:       s,
-		HealthMonitor: s.agentHealthMonitor,
+		HealthMonitor: func() { s.agentHealthMonitor(lifecycleCtx) },
 		AcceptError: func(err error) {
 			fmt.Printf("Accept error: %v\n", err)
 		},

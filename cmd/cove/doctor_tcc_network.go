@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -83,11 +84,10 @@ func runTCCNetworkVolumes(args []string) error {
 	return nil
 }
 
-func (s *ControlServer) monitorNetworkVolumeApproval() {
+func (s *ControlServer) monitorNetworkVolumeApproval(ctx context.Context) {
 	if agentstate.Platform(s.vmDir) != agentstate.PlatformMacOS {
 		return
 	}
-	ctx := s.lifecycleContext()
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	pending, failedLogged := false, false

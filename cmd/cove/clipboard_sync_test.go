@@ -235,7 +235,7 @@ func TestClipboardMonitorDisabled(t *testing.T) {
 			server.startLifecycleContext()
 			defer server.shutdownLifecycleContext()
 			done := make(chan struct{})
-			go func() { defer close(done); server.monitorHostClipboard() }()
+			go func() { defer close(done); server.monitorHostClipboard(server.lifecycleContext()) }()
 			select {
 			case <-done:
 			case <-time.After(time.Second):

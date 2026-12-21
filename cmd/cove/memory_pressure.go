@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"sync"
@@ -66,7 +67,7 @@ func balloonTargetForPressure(level mempressure.Level, configuredGB, minGB, curr
 	}
 }
 
-func (s *ControlServer) monitorHostMemoryPressure() {
+func (s *ControlServer) monitorHostMemoryPressure(ctx context.Context) {
 	if os.Getenv(disableMemPressureBalloonEnv) == "1" {
 		return
 	}
@@ -79,7 +80,6 @@ func (s *ControlServer) monitorHostMemoryPressure() {
 		return
 	}
 
-	ctx := s.lifecycleContext()
 	var (
 		mu     sync.Mutex
 		shrunk bool
