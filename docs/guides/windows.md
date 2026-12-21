@@ -29,10 +29,9 @@ running SPICE guest agent. Check Device Manager for missing drivers if
 these devices appear with Code 28. The [driver probe](../research/windows-vz-entitlements.md#virtio-serial)
 verified two-way SPICE text exchange with the viewer stopped.
 
-**Clipboard privacy.** The VM defaults to `-clipboard=true`. Once the
-guest has a working SPICE agent it can exchange clipboard text with
-macOS independently of `cove vz-display`. Start the VM with
-`-clipboard=false` to disable SPICE sharing. The viewer's clipboard
+**Clipboard privacy.** SPICE clipboard sharing is off by default. Start
+the VM with `-clipboard` to let the guest SPICE agent exchange text
+with macOS independently of `cove vz-display`. The viewer's clipboard
 actions use `cove-screen` over NAT. Leave `-clipboard-guest-to-host`
 off to prevent that path from updating the host clipboard.
 
@@ -376,6 +375,8 @@ VirtIO display driver installed, `cove gui open` provides the
 [native view](#optional-native-virtio-display). Closing the capture viewer
 leaves `up` waiting for the VM to stop.
 
+If frames stop arriving after a rebuild, check the [macOS firewall](../runbooks/windows-recovery.md#macos-firewall).
+
 Before the first NAT VM starts, the Mac may lack the gateway address.
 In that case the viewer listens on all IPv4 interfaces and accepts only
 loopback and `192.168.64.0/24` peers. Keep the token private and use a
@@ -504,8 +505,8 @@ and match the visible desktop.
 ## Clipboard
 
 Clipboard sharing uses the QEMU SPICE vdagent chardev plus the SPICE guest tools
-installed during provisioning. It is on by default; the global `-clipboard=false`
-disables it, and `cove doctor qemu` reports whether the host QEMU has the
+installed during provisioning. Enable it at startup with `-clipboard` (default
+`false`). Run `cove doctor qemu` to check whether the host QEMU has the
 `qemu-vdagent` chardev.
 
 ```bash
