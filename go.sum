@@ -60,6 +60,8 @@ github.com/tmc/macgo v0.1.4-0.20260527192223-4bb97879961e h1:Ib37Bb54jGY7iKYPgcM
 github.com/tmc/macgo v0.1.4-0.20260527192223-4bb97879961e/go.mod h1:X6P77neg6ent0JsJDbnhC64pks1izaAANCU5J21PH34=
 github.com/tmc/swiftgo v0.2.0 h1:tF0adZvgzV26532SC7NY1lrhuof5rrrFw9kwMvcCHv0=
 github.com/tmc/swiftgo v0.2.0/go.mod h1:QrgxxbFvvtz9fTZhIc7C+b2N328IbilUn7Q4fnLbqZI=
+github.com/tmc/swiftui v0.0.0-20261128032445-bd9f0dcb835d h1:LDN5w08Pt/r71MA5chhoeU03Xj4pIhk0on5X2lHKeiw=
+github.com/tmc/swiftui v0.0.0-20261128032445-bd9f0dcb835d/go.mod h1:mD33nVKlepJBtXbFiCy4kSvoDHnnb2tVTkQ/h7IkOVM=
 golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
 golang.org/x/crypto v0.0.0-20190510104115-cbcb75029529/go.mod h1:yigFU9vqHzYiE8UmvKecakEJjdnWj3jj499lnFckfCI=
 golang.org/x/crypto v0.0.0-20191011191535-87dc89f01550/go.mod h1:yigFU9vqHzYiE8UmvKecakEJjdnWj3jj499lnFckfCI=
