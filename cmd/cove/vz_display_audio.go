@@ -37,7 +37,8 @@ func (s *vzDisplayServer) handleAudio(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.audioActive.Store(false)
 	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-	if err := s.playAudio(r.Context(), vzAudioReader{w, r.Body}); err != nil {
+	reader := &vzAudioReader{w: w, body: r.Body}
+	if err := s.playAudio(r.Context(), reader); err != nil {
 		http.Error(w, "audio playback failed", http.StatusBadGateway)
 		return
 	}
@@ -45,11 +46,38 @@ func (s *vzDisplayServer) handleAudio(w http.ResponseWriter, r *http.Request) {
 }
 
 type vzAudioReader struct {
-	w    http.ResponseWriter
-	body io.Reader
+	w       http.ResponseWriter
+	body    io.Reader
+	pending [4]byte
+	nPend   int
 }
 
-func (r vzAudioReader) Read(p []byte) (int, error) {
-	setVZReadDeadline(r.w, 5*time.Second)
-	return r.body.Read(p)
+// Read aligns output to 4-byte stereo s16le frame boundaries so partial TCP
+// reads never swap left/right channels in the downstream player.
+func (r *vzAudioReader) Read(p []byte) (int, error) {
+	if len(p) < 4 {
+		return 0, io.ErrShortBuffer
+	}
+	for {
+		if r.w != nil {
+			setVZReadDeadline(r.w, 5*time.Second)
+		}
+		if r.nPend > 0 {
+			copy(p, r.pending[:r.nPend])
+		}
+		n, err := r.body.Read(p[r.nPend:])
+		total := r.nPend + n
+		aligned := total &^ 3
+		rem := total - aligned
+		if rem > 0 {
+			copy(r.pending[:], p[aligned:total])
+		}
+		r.nPend = rem
+		if aligned > 0 {
+			return aligned, err
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"runtime"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -16,8 +17,10 @@ import (
 
 func main() {
 	list := flag.Bool("list", false, "list wave input devices without capturing")
-	file := flag.String("endpoint-file", "", "stream VB-CABLE output to the host in ENDPOINT.JSON")
+	file := flag.String("endpoint-file", "", "stream stereo guest audio to the host in ENDPOINT.JSON")
 	legacyFile := flag.String("url-file", "", "alias for -endpoint-file (ENDPOINT.JSON)")
+	device := flag.String("device", "auto", "wave input device index, name substring, or auto")
+	reconnect := flag.Bool("reconnect", true, "automatically reconnect on transient host or transport errors")
 	flag.Parse()
 	endpointFile := *file
 	if endpointFile == "" {
@@ -29,7 +32,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := run(ctx, *list, endpointFile); err != nil && ctx.Err() == nil {
+	if err := run(ctx, *list, endpointFile, *device, *reconnect); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "cove-audio:", err)
 		os.Exit(1)
 	}
@@ -46,7 +49,7 @@ func wave(proc string, args ...uintptr) error {
 	return nil
 }
 
-func deviceName(id uintptr) (string, error) {
+func deviceCaps(id uintptr) (string, uint16, error) {
 	var caps struct {
 		manufacturer, product uint16
 		version               uint32
@@ -55,39 +58,52 @@ func deviceName(id uintptr) (string, error) {
 		channels, reserved    uint16
 	}
 	err := wave("waveInGetDevCapsW", id, uintptr(unsafe.Pointer(&caps)), unsafe.Sizeof(caps))
-	return windows.UTF16ToString(caps.name[:]), err
+	return windows.UTF16ToString(caps.name[:]), caps.channels, err
 }
 
-func run(ctx context.Context, list bool, file string) error {
+func enumerateDevices() ([]audioDevice, error) {
 	n, _, _ := winmm.NewProc("waveInGetNumDevs").Call()
-	selected := n
+	devices := make([]audioDevice, 0, n)
 	for i := uintptr(0); i < n; i++ {
-		name, err := deviceName(i)
+		name, channels, err := deviceCaps(i)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if list {
-			fmt.Printf("%d %q\n", i, name)
-			continue
-		}
-		if cableOutput(name) {
-			if selected != n {
-				return fmt.Errorf("multiple VB-CABLE outputs")
-			}
-			selected = i
-		}
+		devices = append(devices, audioDevice{
+			Index:    int(i),
+			Name:     name,
+			Channels: channels,
+		})
+	}
+	return devices, nil
+}
+
+func run(ctx context.Context, list bool, file, selector string, reconnect bool) error {
+	devices, err := enumerateDevices()
+	if err != nil {
+		return err
 	}
 	if list {
+		for _, d := range devices {
+			fmt.Printf("%d %q channels=%d\n", d.Index, d.Name, d.Channels)
+		}
 		return nil
 	}
-	if selected == n {
-		return fmt.Errorf("VB-CABLE output not found")
+	selected, err := selectAudioDevice(devices, selector)
+	if err != nil {
+		return err
 	}
 	cfg, err := loadAudioEndpoint(file)
 	if err != nil {
 		return err
 	}
-	return stream(ctx, cfg, func(ctx context.Context, w io.Writer) error { return capture(ctx, selected, w) })
+	captureFn := func(ctx context.Context, w io.Writer) error {
+		return capture(ctx, uintptr(selected.Index), selected.Name, w)
+	}
+	if reconnect {
+		return streamWithReconnect(ctx, cfg, captureFn, 200*time.Millisecond, 2*time.Second)
+	}
+	return stream(ctx, cfg, captureFn)
 }
 
 type waveHeader struct {
@@ -98,7 +114,7 @@ type waveHeader struct {
 	next, reserved   uintptr
 }
 
-func capture(ctx context.Context, id uintptr, w io.Writer) error {
+func capture(ctx context.Context, id uintptr, wantName string, w io.Writer) error {
 	event, err := windows.CreateEvent(nil, 0, 0, nil)
 	if err != nil {
 		return fmt.Errorf("create audio event: %w", err)
@@ -117,9 +133,9 @@ func capture(ctx context.Context, id uintptr, w io.Writer) error {
 	}
 	defer wave("waveInClose", h)
 	// Device numbering can change between enumeration and opening.
-	name, err := deviceName(h)
-	if err != nil || !cableOutput(name) {
-		return fmt.Errorf("cannot verify opened VB-CABLE output")
+	name, _, err := deviceCaps(h)
+	if err != nil || name != wantName {
+		return fmt.Errorf("opened audio device changed from %q to %q", wantName, name)
 	}
 
 	var pins runtime.Pinner

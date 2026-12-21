@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/tmc/cove/internal/wintransport"
 )
@@ -30,11 +31,15 @@ func stream(ctx context.Context, cfg wintransport.EndpointConfig, capture func(c
 		return fmt.Errorf("invalid audio endpoint: %w", wintransport.RedactError(err))
 	}
 	defer client.CloseIdleConnections()
+	return streamWithClient(ctx, client, cfg.BaseURL()+"/audio", capture)
+}
+
+func streamWithClient(ctx context.Context, client *http.Client, endpoint string, capture func(context.Context, io.Writer) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r, w := io.Pipe()
 	defer r.Close()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.BaseURL()+"/audio", r)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, r)
 	if err != nil {
 		return fmt.Errorf("invalid audio endpoint")
 	}
@@ -62,4 +67,31 @@ func stream(ctx context.Context, cfg wintransport.EndpointConfig, capture func(c
 		return fmt.Errorf("audio upload status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func streamWithReconnect(ctx context.Context, cfg wintransport.EndpointConfig, capture func(context.Context, io.Writer) error, minBackoff, maxBackoff time.Duration) error {
+	if minBackoff <= 0 {
+		minBackoff = 200 * time.Millisecond
+	}
+	if maxBackoff < minBackoff {
+		maxBackoff = 2 * time.Second
+	}
+	delay := minBackoff
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := stream(ctx, cfg, capture)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if time.Since(start) >= 5*time.Second {
+			delay = minBackoff
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, maxBackoff)
+	}
+	return ctx.Err()
 }

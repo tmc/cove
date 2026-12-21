@@ -54,3 +54,45 @@ func TestVZDisplayAudio(t *testing.T) {
 		t.Fatalf("played %q", played)
 	}
 }
+
+type chunkedReader struct {
+	chunks [][]byte
+	idx    int
+}
+
+func (c *chunkedReader) Read(p []byte) (int, error) {
+	if c.idx >= len(c.chunks) {
+		return 0, io.EOF
+	}
+	n := copy(p, c.chunks[c.idx])
+	c.idx++
+	return n, nil
+}
+
+func TestVZAudioReaderAlignsStereoFrames(t *testing.T) {
+	src := &chunkedReader{chunks: [][]byte{
+		{1, 2, 3},
+		{4, 5, 6, 7, 8, 9},
+		{10, 11, 12, 13}, // 13 is trailing incomplete byte
+	}}
+	r := &vzAudioReader{body: src}
+	var got []byte
+	buf := make([]byte, 16)
+	for {
+		n, err := r.Read(buf)
+		if n%4 != 0 {
+			t.Fatalf("unaligned read of %d bytes", n)
+		}
+		got = append(got, buf[:n]...)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+	}
+	want := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	if string(got) != string(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
