@@ -139,10 +139,11 @@ func TestVZAgentArtifactHTTP(t *testing.T) {
 		})
 	}
 	s.agentArtifact = nil
-	for _, path := range []string{"/tok/screen.exe", "/tok/agent.json"} {
+	for _, path := range []string{"/screen.exe", "/agent.json"} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", path, nil)
 		r.RemoteAddr = "192.168.64.2:1234"
+		r.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		s.handler().ServeHTTP(w, r)
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("unconfigured artifact status = %d", w.Code)
