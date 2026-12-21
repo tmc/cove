@@ -15,12 +15,14 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/tmc/cove/internal/winclipboard"
 )
@@ -213,10 +215,20 @@ func main() {
 	tracker := newLifecycleTracker(nil)
 
 	runServer := func(ctx context.Context) error {
+		ctx, cancel := context.WithCancel(ctx)
+		srv.BaseContext = func(net.Listener) context.Context { return ctx }
+		stopped := make(chan struct{})
+		defer func() { cancel(); <-stopped }()
 		go func() {
+			defer close(stopped)
 			<-ctx.Done()
 			slog.Info("shutting down")
-			srv.Shutdown(context.Background())
+			drain, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer stop()
+			if err := srv.Shutdown(drain); err != nil {
+				slog.Warn("agent drain failed", slog.Any("err", err))
+				srv.Close()
+			}
 		}()
 
 		startConfiguredRelays(ctx, *mode, relays, udpRelays, reverseRelays, udpReverseRelays)
