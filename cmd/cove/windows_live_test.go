@@ -24,6 +24,10 @@ func TestWindowsQEMULiveLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	credentials := os.Getenv("COVE_WINDOWS_SMOKE_VM_DIR")
+	if credentials == "" {
+		credentials = filepath.Dir(source)
+	}
 	before, err := os.Stat(source)
 	if err != nil || !before.Mode().IsRegular() {
 		t.Fatalf("source must be a regular disk image: %v", err)
@@ -111,26 +115,11 @@ func TestWindowsQEMULiveLifecycle(t *testing.T) {
 				t.Fatalf("live QEMU exited before agents became ready: %v", runErr)
 			default:
 			}
-			ready = true
-			for _, address := range []string{windowsQEMUAgentEndpoint(cfg), windowsQEMUUserAgentEndpoint(cfg)} {
-				client, err := qemuAgentClient(address)
-				if err != nil {
-					t.Fatal(err)
-				}
-				probeCtx, probeCancel := context.WithTimeout(context.Background(), time.Second)
-				info, err := client.Info(probeCtx)
-				probeCancel()
-				client.Close()
-				if err != nil {
-					lastErr = err
-					ready = false
-					break
-				}
-				if !strings.Contains(strings.ToLower(info.GetOsVersion()), "windows") {
-					t.Fatalf("live endpoint %s did not identify Windows: %s", address, info.GetOsVersion())
-				}
-			}
-			if ready {
+			probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+			lastErr = probeWindowsAgents(probeCtx, cfg, credentials)
+			probeCancel()
+			if lastErr == nil {
+				ready = true
 				break
 			}
 			time.Sleep(time.Second)
@@ -138,7 +127,7 @@ func TestWindowsQEMULiveLifecycle(t *testing.T) {
 		if !ready {
 			t.Fatalf("live Windows agents unavailable after %s; QEMU evidence in %s; last RPC error: %v", timeout, dir, lastErr)
 		}
-		client, err := qemuAgentClient(windowsQEMUAgentEndpoint(cfg))
+		client, err := qemuAgentClientAt(windowsQEMUAgentEndpoint(cfg), credentials)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,4 +157,32 @@ func TestWindowsQEMULiveLifecycle(t *testing.T) {
 		t.Logf("live cycle %d passed: Windows agent info, exec, shutdown; ports %d/%d", cycle, daemonPort, userPort)
 		windowsNetworkFlags = windowsNetworkOverrides{}
 	}
+}
+
+func probeWindowsAgents(ctx context.Context, cfg windowsQEMUConfig, credentials string) error {
+	daemon, err := qemuAgentClientAt(windowsQEMUAgentEndpoint(cfg), credentials)
+	if err != nil {
+		return err
+	}
+	defer daemon.Close()
+	info, err := daemon.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(strings.ToLower(info.GetOsVersion()), "windows") {
+		return fmt.Errorf("unexpected guest OS %q", info.GetOsVersion())
+	}
+	user, err := qemuUserAgentClientAt(windowsQEMUUserAgentEndpoint(cfg), credentials)
+	if err != nil {
+		return err
+	}
+	defer user.Close()
+	result, err := user.UserExec(ctx, []string{"cmd.exe", "/d", "/c", "echo cove-user-live"}, nil, "")
+	if err != nil {
+		return err
+	}
+	if result.GetExitCode() != 0 || !strings.Contains(string(result.GetStdout()), "cove-user-live") {
+		return fmt.Errorf("user agent probe failed")
+	}
+	return nil
 }

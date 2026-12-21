@@ -374,3 +374,15 @@ func TestWindowsSecurityRunBlocksUnrotatedCloneWhileParentRunning(t *testing.T) 
 		t.Fatalf("runWindowsVMWithConfigLocked error = %v, want unrotated guest credentials rejection", err)
 	}
 }
+
+func TestWindowsSecurityUnknownQEMUAddress(t *testing.T) {
+	const address = "unregistered.invalid:1024"
+	if c, err := qemuAgentClient(address); err == nil {
+		c.Close()
+		t.Fatal("daemon client accepted unknown address")
+	}
+	if c, err := qemuUserAgentClient(address); err == nil {
+		c.Close()
+		t.Fatal("user client accepted unknown address")
+	}
+}
