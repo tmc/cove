@@ -265,7 +265,7 @@ func main() {
 
 	cfg, err := readEndpointConfig(outRoot)
 	if err != nil {
-		fmt.Fprintf(log, "read ENDPOINT.JSON: %v\n", wintransport.RedactError(err))
+		fmt.Fprintf(log, "read ENDPOINT.JSON: %v; copy this VM’s display-endpoint.json to the capture directory as ENDPOINT.JSON and restart cove-screen\n", wintransport.RedactError(err))
 		return
 	}
 	endpoint := cfg.BaseURL()
