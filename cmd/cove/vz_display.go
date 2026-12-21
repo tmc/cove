@@ -469,6 +469,10 @@ func (s *vzDisplayServer) handleInput(w http.ResponseWriter, r *http.Request) {
 		if line == "" {
 			continue
 		}
+		if strings.HasPrefix(strings.ToLower(line), "exec:") {
+			http.Error(w, "exec command is forbidden on display transport", http.StatusBadRequest)
+			return
+		}
 		if isVZReliableCommand(line) {
 			if err := s.enqueueReliable(line); err != nil {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -2148,6 +2152,9 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		refresh = 200 * time.Millisecond
 	}
 	if err := validateVZDisplayToken(token); err != nil {
+		return err
+	}
+	if err := checkWindowsCloneCredentialsReady(vmDir); err != nil {
 		return err
 	}
 	server := newVZDisplayServer(token)

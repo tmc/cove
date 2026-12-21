@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tmc/cove/internal/vmconfig"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 type supportBundleOptions struct {
@@ -246,7 +247,41 @@ func writeSupportBundle(tw *tar.Writer, opts supportBundleOptions) error {
 			return err
 		}
 	}
+	if vmDir != "" && vmconfig.DetectOSType(vmDir) == "Windows" {
+		if err := supportWriteWindowsVZSecuritySummary(tw, vmDir); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func supportWriteWindowsVZSecuritySummary(tw *tar.Writer, vmDir string) error {
+	summary := map[string]any{
+		"os": "Windows",
+	}
+	if ep, err := wintransport.ReadEndpointConfig(wintransport.DisplayEndpointPath(vmDir)); err == nil {
+		summary["hasDisplayEndpoint"] = true
+		summary["displayGeneration"] = ep.Generation
+		summary["displayTLS"] = strings.HasPrefix(ep.URL, "https://")
+	} else {
+		summary["hasDisplayEndpoint"] = false
+	}
+	_, daemonPinErr := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
+	_, userPinErr := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
+	summary["hasAgentDaemonTLS"] = daemonPinErr == nil
+	summary["hasAgentUserTLS"] = userPinErr == nil
+	if rot, err := wintransport.ReadRotationRequired(vmDir); err == nil && rot != nil {
+		summary["rotationRequired"] = true
+		summary["parentVM"] = rot.ParentVM
+	} else {
+		summary["rotationRequired"] = false
+	}
+	data, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
+		return fmt.Errorf("support bundle: marshal windows security summary: %w", err)
+	}
+	data = append(data, '\n')
+	return supportWriteFile(tw, "vm/windows-vz-security.json", []byte(redactSupportText(string(data))))
 }
 
 type supportCommandSpec struct {
@@ -469,7 +504,9 @@ func supportSecretKey(key string) bool {
 	return strings.Contains(key, "password") ||
 		strings.Contains(key, "token") ||
 		strings.Contains(key, "secret") ||
-		strings.Contains(key, "auth")
+		strings.Contains(key, "auth") ||
+		strings.Contains(key, "private") ||
+		strings.Contains(key, "push_url")
 }
 
 func supportQEMUWindowsSerialListing(vmDir string) []byte {
@@ -516,8 +553,7 @@ func redactSupportText(s string) string {
 	if user := os.Getenv("USER"); user != "" {
 		s = strings.ReplaceAll(s, user, "$USER")
 	}
-	s = supportRedactors[0].ReplaceAllString(s, "Bearer REDACTED")
-	s = supportRedactors[1].ReplaceAllString(s, `${1}${2}REDACTED`)
+	s = wintransport.RedactText(s)
 	s = supportRedactors[2].ReplaceAllString(s, "$HOME")
 	return s
 }
