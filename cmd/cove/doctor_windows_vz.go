@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 
 	vz "github.com/tmc/apple/virtualization"
 	"github.com/tmc/cove/internal/vmrun"
-	"golang.org/x/sys/unix"
 )
 
 var errDoctorWindowsVZFailed = errors.New("windows-vz readiness failed")
@@ -69,11 +67,14 @@ Windows ARM64 backend prerequisites.
 
 Checks:
   host                               macOS on Apple Silicon
-  sip                                host System Integrity Protection status (informational)
-  macos-version                      macOS version
+  sip                                host System Integrity Protection status
+  macos-version                      macOS version and build
   virtualization-entitlement         com.apple.security.virtualization entitlement
   private-virtualization-entitlement diagnostic com.apple.private.virtualization status
-  pmu-emulation-selector             private PMU emulation selector availability
+  code-signature                     binary signing authority (Developer ID vs ad-hoc)
+  pmu-emulation-selector             private PMU emulation selector availability and validation
+  fgt-emulation-selector             optional fine-grained traps selector availability
+  tpm-secure-boot                    virtual TPM 2.0 and UEFI Secure Boot support gap
   gop-shim                           Windows GOP EFI shim availability
   esd2iso                            optional ESD-to-ISO conversion toolchain
   aqua-session                       console session for the Cove display window
@@ -93,7 +94,10 @@ func collectWindowsVZDoctorReport() windowsVZDoctorReport {
 		windowsVZDoctorMacOSCheck(),
 		windowsVZDoctorEntitlementCheck(cap),
 		windowsVZDoctorPrivateEntitlementCheck(cap),
+		windowsVZDoctorCodeSignCheck(),
 		windowsVZDoctorPMUSelectorCheck(cap),
+		windowsVZDoctorFGTSelectorCheck(cap),
+		windowsVZDoctorTPMSecureBootCheck(),
 		windowsVZDoctorGOPShimCheck(),
 		{Name: esdCheck.Name, Status: esdCheck.Status, Message: esdCheck.Message},
 		{Name: aquaCheck.Name, Status: aquaCheck.Status, Message: aquaCheck.Message},
@@ -133,12 +137,21 @@ func writeWindowsVZDoctorReport(w io.Writer, report windowsVZDoctorReport) error
 }
 
 func windowsVZDoctorSIPCheck() windowsVZDoctorCheck {
-	out, err := exec.Command("/usr/bin/csrutil", "status").Output()
-	line, _, _ := strings.Cut(string(out), "\n")
-	if err != nil || line == "" {
-		line = "System Integrity Protection status unavailable"
+	out, err := windowsVZSIPProbe()
+	if err != nil {
+		return windowsVZDoctorCheck{"sip", "info", "System Integrity Protection status unavailable"}
 	}
-	return windowsVZDoctorCheck{"sip", "info", line}
+	status := parseSIPStatus(out)
+	switch status.State {
+	case "enabled":
+		return windowsVZDoctorCheck{"sip", "pass", "System Integrity Protection enabled (stock SIP)"}
+	case "custom":
+		return windowsVZDoctorCheck{"sip", "warn", status.Summary + " (stock SIP qualification requires enabled SIP; do not weaken host security)"}
+	case "disabled":
+		return windowsVZDoctorCheck{"sip", "warn", status.Summary + " (stock SIP qualification requires enabled SIP)"}
+	default:
+		return windowsVZDoctorCheck{"sip", "info", status.Summary}
+	}
 }
 
 func windowsVZDoctorHostCheck() windowsVZDoctorCheck {
@@ -152,15 +165,46 @@ func windowsVZDoctorHostCheck() windowsVZDoctorCheck {
 }
 
 func windowsVZDoctorMacOSCheck() windowsVZDoctorCheck {
-	version, err := unix.Sysctl("kern.osproductversion")
+	raw, build, err := windowsVZMacOSVersionProbe()
 	if err != nil {
 		return windowsVZDoctorCheck{"macos-version", "warn", "could not read macOS version: " + err.Error()}
 	}
-	version = strings.TrimSpace(version)
-	if version == "" {
-		return windowsVZDoctorCheck{"macos-version", "warn", "macOS version was empty"}
+	ver, err := parseMacOSVersion(raw)
+	if err != nil {
+		return windowsVZDoctorCheck{"macos-version", "warn", err.Error()}
 	}
-	return windowsVZDoctorCheck{"macos-version", "pass", version}
+	ver.Build = build
+	if ver.Major < windowsVZMinMacOSMajor {
+		return windowsVZDoctorCheck{
+			"macos-version",
+			"fail",
+			fmt.Sprintf("macOS %s is below minimum macOS %d for Apple VZ Windows ARM64; use QEMU/HVF backend", ver.String(), windowsVZMinMacOSMajor),
+		}
+	}
+	return windowsVZDoctorCheck{
+		"macos-version",
+		"pass",
+		fmt.Sprintf("%s (tested baseline %s (%s))", ver.String(), windowsVZTestedMacOS, windowsVZTestedMacOSBuild),
+	}
+}
+
+func windowsVZDoctorCodeSignCheck() windowsVZDoctorCheck {
+	info, err := windowsVZCodeSignProbe()
+	if err != nil && info.Kind == "unknown" {
+		return windowsVZDoctorCheck{"code-signature", "info", fmt.Sprintf("could not inspect binary signature: %v", err)}
+	}
+	switch info.Kind {
+	case "developer-id":
+		return windowsVZDoctorCheck{"code-signature", "pass", info.Authority}
+	case "adhoc":
+		return windowsVZDoctorCheck{"code-signature", "info", "ad-hoc signed (local development only; release qualification requires Developer ID signing and notarization)"}
+	case "signed":
+		return windowsVZDoctorCheck{"code-signature", "info", info.Authority}
+	case "unsigned":
+		return windowsVZDoctorCheck{"code-signature", "warn", "binary is unsigned; codesign -s - -f --entitlements cmd/cove/vz.entitlements ./cove"}
+	default:
+		return windowsVZDoctorCheck{"code-signature", "info", "signature authority unavailable"}
+	}
 }
 
 func windowsVZDoctorEntitlementCheck(cap windowsVZPMUCapability) windowsVZDoctorCheck {
@@ -180,14 +224,32 @@ func windowsVZDoctorPrivateEntitlementCheck(cap windowsVZPMUCapability) windowsV
 	if cap.PrivateVirtualization {
 		return windowsVZDoctorCheck{"private-virtualization-entitlement", "pass", "com.apple.private.virtualization present"}
 	}
-	return windowsVZDoctorCheck{"private-virtualization-entitlement", "info", "com.apple.private.virtualization absent (Apple-restricted; diagnostic only)"}
+	return windowsVZDoctorCheck{"private-virtualization-entitlement", "info", "com.apple.private.virtualization absent (Apple-restricted; VirtIO graphics and serial remain default)"}
 }
 
 func windowsVZDoctorPMUSelectorCheck(cap windowsVZPMUCapability) windowsVZDoctorCheck {
 	if !cap.SelectorAvailable {
 		return windowsVZDoctorCheck{"pmu-emulation-selector", "fail", "private PMU emulation selector unavailable on this macOS build"}
 	}
-	return windowsVZDoctorCheck{"pmu-emulation-selector", "pass", "private PMU emulation selector available"}
+	if cap.PMUValidateErr != nil {
+		return windowsVZDoctorCheck{"pmu-emulation-selector", "fail", fmt.Sprintf("private PMU emulation selector validation failed: %v", cap.PMUValidateErr)}
+	}
+	return windowsVZDoctorCheck{"pmu-emulation-selector", "pass", "private PMU emulation selector available and validated"}
+}
+
+func windowsVZDoctorFGTSelectorCheck(cap windowsVZPMUCapability) windowsVZDoctorCheck {
+	if cap.FGTSelectorAvailable {
+		return windowsVZDoctorCheck{"fgt-emulation-selector", "pass", "fine-grained traps emulation selector available"}
+	}
+	return windowsVZDoctorCheck{"fgt-emulation-selector", "info", "fine-grained traps emulation selector unavailable (optional)"}
+}
+
+func windowsVZDoctorTPMSecureBootCheck() windowsVZDoctorCheck {
+	return windowsVZDoctorCheck{
+		"tpm-secure-boot",
+		"info",
+		"Apple Virtualization.framework exposes no virtual TPM 2.0 or UEFI Secure Boot; Windows 11 requires installer bypass and is not Microsoft-supported under this configuration",
+	}
 }
 
 func windowsVZDoctorGOPShimCheck() windowsVZDoctorCheck {

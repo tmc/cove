@@ -330,7 +330,7 @@ func checkWindowsVZDevices(rc vmrun.RunConfig) error {
 	if err != nil {
 		return err
 	}
-	if graphics != windowsGraphicsLinearFramebuffer && serial != windowsSerialPL011 {
+	if graphics != windowsGraphicsLinearFramebuffer && serial == windowsSerialVirtio {
 		return nil
 	}
 	ok, err := windowsVZEntitlementProbe("com.apple.private.virtualization")
@@ -338,7 +338,7 @@ func checkWindowsVZDevices(rc vmrun.RunConfig) error {
 		return fmt.Errorf("check com.apple.private.virtualization: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("PL011 and linear framebuffer require com.apple.private.virtualization; use -windows-serial virtio -windows-graphics virtio")
+		return fmt.Errorf("PL011, 16550 serial, and linear framebuffer require com.apple.private.virtualization; use -windows-serial virtio -windows-graphics virtio")
 	}
 	return nil
 }
@@ -472,6 +472,9 @@ var windowsVZBackendWarning sync.Once
 
 type windowsVZPMUCapability struct {
 	SelectorAvailable         bool
+	PMUValidated              bool
+	PMUValidateErr            error
+	FGTSelectorAvailable      bool
 	VirtualizationEntitlement bool
 	PrivateVirtualization     bool
 	EntitlementProbeErr       error
@@ -505,7 +508,15 @@ func currentProcessHasEntitlement(key string) (bool, error) {
 
 func probeWindowsVZPMUCapability(platform vz.VZGenericPlatformConfiguration) windowsVZPMUCapability {
 	cap := windowsVZPMUCapability{
-		SelectorAvailable: windowsVZPMUSelectorProbe(platform.ID),
+		SelectorAvailable:    windowsVZPMUSelectorProbe(platform.ID),
+		FGTSelectorAvailable: windowsVZFGTSelectorProbe(platform.ID),
+	}
+	if cap.SelectorAvailable {
+		if err := windowsVZPMUValidateProbe(platform.ID); err != nil {
+			cap.PMUValidateErr = err
+		} else {
+			cap.PMUValidated = true
+		}
 	}
 	vzEnt, err := windowsVZEntitlementProbe("com.apple.security.virtualization")
 	if err != nil {
@@ -527,7 +538,7 @@ func (c windowsVZPMUCapability) summary() string {
 	if c.EntitlementProbeErr != nil {
 		ent = fmt.Sprintf("entitlement probe failed (%v)", c.EntitlementProbeErr)
 	}
-	return fmt.Sprintf("pmu-selector=%t, %s", c.SelectorAvailable, ent)
+	return fmt.Sprintf("pmu-selector=%t, pmu-validated=%t, %s", c.SelectorAvailable, c.PMUValidated, ent)
 }
 
 func windowsQEMURerunHint(action string, rc vmrun.RunConfig, hc vmrun.HostConfig) string {
@@ -558,16 +569,8 @@ func enableWindowsVZPMUEmulation(platformConfig vz.VZGenericPlatformConfiguratio
 	if cap.EntitlementProbeErr == nil && !cap.VirtualizationEntitlement {
 		return fmt.Errorf("windows VZ capability preflight failed: missing com.apple.security.virtualization entitlement (%s); codesign with cmd/cove/vz.entitlements or rerun with: %s", cap.summary(), rerun)
 	}
-	platform := pvz.VZGenericPlatformConfiguration{VZGenericPlatformConfiguration: platformConfig}
-	if err := platform.SetPerformanceMonitoringUnitEmulationEnabled(true); err != nil {
-		return fmt.Errorf("windows VZ launch failed: enable PMU emulation: %w (preflight: %s); rerun with: %s", err, cap.summary(), rerun)
-	}
-	enabled, err := platform.PerformanceMonitoringUnitEmulationEnabled()
-	if err != nil {
-		return fmt.Errorf("windows VZ launch failed: read PMU emulation: %w (preflight: %s); rerun with: %s", err, cap.summary(), rerun)
-	}
-	if !enabled {
-		return fmt.Errorf("windows VZ launch failed: PMU emulation setting was not retained (preflight: %s); rerun with: %s", cap.summary(), rerun)
+	if cap.PMUValidateErr != nil {
+		return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", cap.PMUValidateErr, cap.summary(), rerun)
 	}
 	return nil
 }

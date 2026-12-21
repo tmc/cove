@@ -22,17 +22,29 @@ func TestDoctorWindowsVZJSON(t *testing.T) {
 	t.Setenv("HOME", dir)
 
 	oldSel := windowsVZPMUSelectorProbe
+	oldVal := windowsVZPMUValidateProbe
 	oldEnt := windowsVZEntitlementProbe
+	oldSIP := windowsVZSIPProbe
+	oldOS := windowsVZMacOSVersionProbe
+	oldCS := windowsVZCodeSignProbe
 	oldESD := doctorFindESD2ISO
 	t.Cleanup(func() {
 		windowsVZPMUSelectorProbe = oldSel
+		windowsVZPMUValidateProbe = oldVal
 		windowsVZEntitlementProbe = oldEnt
+		windowsVZSIPProbe = oldSIP
+		windowsVZMacOSVersionProbe = oldOS
+		windowsVZCodeSignProbe = oldCS
 		doctorFindESD2ISO = oldESD
 	})
 	windowsVZPMUSelectorProbe = func(objc.ID) bool { return true }
+	windowsVZPMUValidateProbe = func(objc.ID) error { return nil }
 	windowsVZEntitlementProbe = func(key string) (bool, error) {
 		return key == "com.apple.security.virtualization", nil
 	}
+	windowsVZSIPProbe = func() (string, error) { return "System Integrity Protection status: enabled.\n", nil }
+	windowsVZMacOSVersionProbe = func() (string, string, error) { return "27.2.1", "26B131", nil }
+	windowsVZCodeSignProbe = func() (codeSignInfo, error) { return codeSignInfo{Kind: "adhoc"}, nil }
 	doctorFindESD2ISO = func() (string, error) { return "/usr/local/bin/esd2iso.sh", nil }
 
 	var buf bytes.Buffer
@@ -52,7 +64,10 @@ func TestDoctorWindowsVZJSON(t *testing.T) {
 		"macos-version",
 		"virtualization-entitlement",
 		"private-virtualization-entitlement",
+		"code-signature",
 		"pmu-emulation-selector",
+		"fgt-emulation-selector",
+		"tpm-secure-boot",
 		"gop-shim",
 		"esd2iso",
 		"aqua-session",
@@ -98,15 +113,27 @@ func TestDoctorWindowsVZFailuresIncludeQEMURerunHint(t *testing.T) {
 			t.Setenv("COVE_WINDOWS_GOP_SHIM", tt.shimEnv)
 
 			oldSel := windowsVZPMUSelectorProbe
+			oldVal := windowsVZPMUValidateProbe
 			oldEnt := windowsVZEntitlementProbe
+			oldSIP := windowsVZSIPProbe
+			oldOS := windowsVZMacOSVersionProbe
+			oldCS := windowsVZCodeSignProbe
 			t.Cleanup(func() {
 				windowsVZPMUSelectorProbe = oldSel
+				windowsVZPMUValidateProbe = oldVal
 				windowsVZEntitlementProbe = oldEnt
+				windowsVZSIPProbe = oldSIP
+				windowsVZMacOSVersionProbe = oldOS
+				windowsVZCodeSignProbe = oldCS
 			})
 			windowsVZPMUSelectorProbe = func(objc.ID) bool { return tt.selector }
+			windowsVZPMUValidateProbe = func(objc.ID) error { return nil }
 			windowsVZEntitlementProbe = func(key string) (bool, error) {
 				return key == "com.apple.security.virtualization" && tt.vzEnt, nil
 			}
+			windowsVZSIPProbe = func() (string, error) { return "System Integrity Protection status: enabled.\n", nil }
+			windowsVZMacOSVersionProbe = func() (string, string, error) { return "27.2.1", "26B131", nil }
+			windowsVZCodeSignProbe = func() (codeSignInfo, error) { return codeSignInfo{Kind: "adhoc"}, nil }
 
 			var buf bytes.Buffer
 			err := handleDoctorWindowsVZ(nil, &buf)
@@ -158,15 +185,27 @@ func TestDoctorSubcommandDispatchesWindowsVZ(t *testing.T) {
 	t.Setenv("HOME", dir)
 
 	oldSel := windowsVZPMUSelectorProbe
+	oldVal := windowsVZPMUValidateProbe
 	oldEnt := windowsVZEntitlementProbe
+	oldSIP := windowsVZSIPProbe
+	oldOS := windowsVZMacOSVersionProbe
+	oldCS := windowsVZCodeSignProbe
 	t.Cleanup(func() {
 		windowsVZPMUSelectorProbe = oldSel
+		windowsVZPMUValidateProbe = oldVal
 		windowsVZEntitlementProbe = oldEnt
+		windowsVZSIPProbe = oldSIP
+		windowsVZMacOSVersionProbe = oldOS
+		windowsVZCodeSignProbe = oldCS
 	})
 	windowsVZPMUSelectorProbe = func(objc.ID) bool { return true }
+	windowsVZPMUValidateProbe = func(objc.ID) error { return nil }
 	windowsVZEntitlementProbe = func(key string) (bool, error) {
 		return key == "com.apple.security.virtualization", nil
 	}
+	windowsVZSIPProbe = func() (string, error) { return "System Integrity Protection status: enabled.\n", nil }
+	windowsVZMacOSVersionProbe = func() (string, string, error) { return "27.2.1", "26B131", nil }
+	windowsVZCodeSignProbe = func() (codeSignInfo, error) { return codeSignInfo{Kind: "adhoc"}, nil }
 
 	var buf bytes.Buffer
 	if err := handleVerifyWithOutput([]string{"windows-vz", "-json"}, &buf); err != nil {

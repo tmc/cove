@@ -174,8 +174,10 @@ func TestWindowsVZDevices(t *testing.T) {
 		{"", "", false, false},
 		{"virtio", "virtio", false, false},
 		{"pl011", "", false, true},
+		{"16550", "", false, true},
 		{"", "linear", false, true},
 		{"pl011", "linear", true, false},
+		{"16550", "virtio", true, false},
 	} {
 		windowsVZEntitlementProbe = func(key string) (bool, error) { return key == "com.apple.private.virtualization" && tt.private, nil }
 		err := checkWindowsVZDevices(vmrun.RunConfig{WindowsSerialMode: tt.serial, WindowsGraphicsMode: tt.graphics})
