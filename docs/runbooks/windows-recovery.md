@@ -1,0 +1,152 @@
+---
+title: Windows Operational Recovery Runbook
+description: Incident diagnosis, EFI and display recovery, credential rotation, and safe cleanup procedures for Windows 11 ARM64 VMs on cove.
+icon: wrench
+---
+# Windows Operational Recovery Runbook
+
+Use this runbook to diagnose and recover Windows 11 ARM64 VMs on Apple Silicon
+without corrupting source disk images or weakening host security.
+
+## Safety invariants
+
+1. **Never boot or mutate a golden/source disk directly.** Always verify the
+   source image is offline (`lsof -t -- <disk>` exits 1 with empty output),
+   check free disk space (`df -h /`), and work on a fresh APFS clone (`cp -c`)
+   or `-windows-disposable` overlay.
+2. **Never weaken host security.** Do not disable SIP, AMFI, or Gatekeeper to
+   work around an entitlement or signing failure.
+3. **Never distribute third-party or licensed media.** Keep Windows 11 ESD/ISO
+   files, VB-CABLE installers, and per-VM tokens/credentials private.
+4. **Scope cleanup strictly to your own resources.** Only terminate PIDs,
+   detach disk images, and remove disposable directories created by your
+   session.
+
+## 1. Host capability, signing, and backend fallback
+
+Run host diagnostics first:
+
+```bash
+cove doctor windows-vz -json
+cove doctor qemu -json
+```
+
+Verify the host `cove` binary carries the public virtualization entitlement:
+
+```bash
+codesign -dv --entitlements - ./cove 2>&1 | grep com.apple.security.virtualization
+```
+
+If missing on a local build, re-sign without modifying SIP:
+
+```bash
+codesign -s - -f --entitlements cmd/cove/vz.entitlements ./cove
+```
+
+If `pmu-emulation-selector` fails or Apple VZ cannot start on the current macOS
+release or SIP policy, fall back to the Beta QEMU/HVF backend:
+
+```bash
+cove up -windows -windows-backend qemu -vm <name>
+```
+
+## 2. Boot failure, stale EFI NVRAM, and interrupted installs
+
+Symptoms: VM starts but never produces frames or guest agent heartbeat; firmware
+bypasses the GOP shim after importing or cloning a disk.
+
+Recovery steps:
+
+1. Stop the VM cleanly (or force-stop if hung):
+   ```bash
+   cove ctl -vm <name> request-stop
+   cove ctl -vm <name> stop
+   ```
+2. Archive the stale EFI variable store so `cove` creates a fresh one on next
+   boot:
+   ```bash
+   mv "$HOME/.vz/vms/<name>/efi.nvram" "$HOME/.vz/vms/<name>/previous-efi-$(date -u +%Y%m%dT%H%M%SZ).nvram"
+   ```
+3. Confirm the guest EFI system partition contains the installed GOP shim
+   (`INSTALLED.EFI`) at `\EFI\BOOT\BOOTAA64.EFI` and the Windows boot manager
+   target matches what the shim loads.
+4. For interrupted unattended installations, inspect `windows-install.log` in
+   the VM directory, verify free disk space (`df -h`), and resume or re-run
+   against a fresh disposable disk directory.
+
+## 3. Display recovery (black screen or striped native VirtIO output)
+
+Symptoms: native VirtIO GPU (`viogpudo`) renders striped output at 1920x1080 or
+black screen after resize/boot.
+
+Recovery steps:
+
+1. Keep the software capture viewer (`cove vz-display` + `cove-screen`)
+   available as the fallback path:
+   ```bash
+   cove vz-display -vm <name>
+   ```
+2. If both Microsoft Basic Display and VirtIO GPU are active in Windows and
+   output is corrupted on the VirtIO scanout, switch back to the basic display
+   from the guest session:
+   ```powershell
+   DisplaySwitch.exe /external
+   ```
+   Verify monitor assignments in Windows Display Settings before switching.
+3. For a clean rollback of an experimental display driver test, discard the
+   disposable APFS clone or `-windows-disposable` overlay rather than editing
+   the source disk.
+
+## 4. Guest tools and read-only USB recovery media
+
+When guest drivers, `cove-screen`, `cove-audio`, or SPICE tools need repair on
+a running Windows VZ VM:
+
+1. Build a read-only GPT/FAT32 recovery image from pinned local driver ISOs
+   (`virtio-win-0.1.285.iso`, `utm-guest-tools-0.1.276.iso`):
+   ```bash
+   go run ./cmd/cove-windows-tools \
+     -virtio-iso "$HOME/.vz/windows-drivers/virtio-win-0.1.285.iso" \
+     -utm-iso "$HOME/Downloads/utm-guest-tools-0.1.276.iso" \
+     -screen "$vm/cove-screen.exe" -audio "$vm/cove-audio.exe" -o recovery.cdr
+   ```
+2. Attach read-only via the control socket and check the assigned index:
+   ```bash
+   cove ctl -socket "$vm/control.sock" usb attach-storage "$PWD/recovery.cdr:ro"
+   cove ctl -socket "$vm/control.sock" usb list
+   ```
+3. In elevated Windows PowerShell on the mounted `COVELAB` drive, run
+   `.\install.ps1` (add `-Clipboard` only when opt-in SPICE clipboard is
+   desired).
+4. Close guest handles and detach the recovery image:
+   ```bash
+   cove ctl -socket "$vm/control.sock" usb detach 0
+   ```
+
+## 5. Credential rotation, clone isolation, and support bundles
+
+After cloning or forking a Windows VM (`cove clone` / `cove fork`), **do not**
+boot parent and child simultaneously with shared credentials or listening ports:
+
+1. Generate a fresh >= 32-hex-character private token and update the child VM's
+   endpoint configuration before simultaneous boot.
+2. Assign a distinct viewer/agent port per running VM.
+3. Verify stale credentials are rejected and no secret appears in command-line
+   arguments, URLs, or logs.
+4. Collect a redacted support bundle before filing a bug report (omits guest
+   screenshots by default):
+   ```bash
+   cove support bundle -vm <name>
+   ```
+   Pass `-include-screenshot` only when explicitly needed and safe to share.
+
+## 6. Session-scoped cleanup
+
+When an automated QA session (`tools/windows-qa`) or manual test is interrupted:
+
+1. Inspect the session manifest (`<artifacts-dir>/<session-id>/session.json`)
+   to list only the PIDs, mounts, and disposable paths owned by that session.
+2. Stop only those PIDs, detach only those `hdiutil` mounts, and remove only
+   those disposable clone directories.
+3. Re-verify source disk integrity (`stat` inode, size, and mtime) and free
+   disk space (`df -h /`).
