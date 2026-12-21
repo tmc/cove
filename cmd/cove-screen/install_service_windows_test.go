@@ -150,8 +150,18 @@ func TestCaptureServiceRegistration(t *testing.T) {
 			t.Error("close deleted test service:", err)
 			return
 		}
-		if err := os.RemoveAll(filepath.Dir(installed)); err != nil {
-			t.Error("remove test-only protected artifact:", err)
+		// SCM reports Stopped before the process finishes unmapping its image.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			err := os.RemoveAll(filepath.Dir(installed))
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) || !(errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) {
+				t.Error("remove test-only protected artifact:", err)
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 		left, err := m.OpenService("CoveScreen")
 		if err == nil {
