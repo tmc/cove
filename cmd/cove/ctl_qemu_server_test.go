@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -14,9 +15,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 
+	"github.com/tmc/cove/internal/wintransport"
 	agentpb "github.com/tmc/cove/proto/agentpb"
 	"github.com/tmc/cove/proto/agentpbconnect"
 	controlpb "github.com/tmc/cove/proto/controlpb"
@@ -157,7 +157,7 @@ func (testBearerQEMUAgent) UserExec(_ context.Context, _ *connect.Request[agentp
 	return connect.NewResponse(&agentpb.ExecResponse{Stdout: []byte("user-ok")}), nil
 }
 
-func startTestBearerAgentServer(t *testing.T, token string) (string, int) {
+func startTestBearerAgentServer(t *testing.T, token string, certPEM, keyPEM []byte) (string, int) {
 	t.Helper()
 	mux := http.NewServeMux()
 	p1, h1 := agentpbconnect.NewAgentHandler(testBearerQEMUAgent{})
@@ -172,12 +172,16 @@ func startTestBearerAgentServer(t *testing.T, token string) (string, int) {
 		}
 		mux.ServeHTTP(w, r)
 	})
+	tlsCfg, err := wintransport.ServerTLSConfig(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: h2c.NewHandler(h, &http2.Server{})}
-	go srv.Serve(lis)
+	srv := &http.Server{Handler: h, TLSConfig: tlsCfg}
+	go srv.Serve(tls.NewListener(lis, tlsCfg))
 	t.Cleanup(func() { srv.Close() })
 	host, portStr, err := net.SplitHostPort(lis.Addr().String())
 	if err != nil {
@@ -192,12 +196,15 @@ func startTestBearerAgentServer(t *testing.T, token string) (string, int) {
 
 func TestWindowsQEMUControlServerAgentBearerAuth(t *testing.T) {
 	dir := t.TempDir()
-	daemonToken, userToken, err := ensureWindowsQEMUAgentTokens(dir)
-	if err != nil {
-		t.Fatalf("ensureWindowsQEMUAgentTokens: %v", err)
+	if err := os.MkdirAll(filepath.Join(dir, "qemu"), 0755); err != nil {
+		t.Fatal(err)
 	}
-	daemonHost, daemonPort := startTestBearerAgentServer(t, daemonToken)
-	userHost, userPort := startTestBearerAgentServer(t, userToken)
+	creds, err := wintransport.EnsureAgentCredentials(dir)
+	if err != nil {
+		t.Fatalf("EnsureAgentCredentials: %v", err)
+	}
+	daemonHost, daemonPort := startTestBearerAgentServer(t, creds.Daemon.Token, creds.Daemon.CertPEM, creds.Daemon.KeyPEM)
+	userHost, userPort := startTestBearerAgentServer(t, creds.User.Token, creds.User.CertPEM, creds.User.KeyPEM)
 
 	meta := windowsQEMUMetadata{
 		Backend:              "qemu-hvf",
@@ -234,7 +241,7 @@ func TestWindowsQEMUControlServerAgentBearerAuth(t *testing.T) {
 	}
 
 	// Corrupting the daemon token must break daemon RPCs while user RPCs remain isolated and working.
-	if err := os.WriteFile(windowsQEMUAgentDaemonTokenPath(dir), []byte("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "agent-daemon.token"), []byte("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if resp := handler.Handle(&controlpb.ControlRequest{Type: "agent-ping"}); resp.Success {

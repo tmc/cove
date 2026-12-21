@@ -75,7 +75,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"io"
@@ -432,12 +431,15 @@ func qemuAgentClientWithToken(address, token string) (*agentstate.AgentClient, e
 
 func qemuAgentClientForVMDir(vmDir string) (*agentstate.AgentClient, error) {
 	address := qemuAgentAddressForVMDir(vmDir)
+	if strings.TrimSpace(address) == "" {
+		return nil, fmt.Errorf("qemu agent endpoint is empty")
+	}
 	token, err := qemuAgentTokenForVMDir(vmDir, false)
 	if err != nil {
 		return nil, fmt.Errorf("read qemu agent token: %w", err)
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return nil, fmt.Errorf("read qemu agent tls pin: %w", err)
 	}
 	return qemuAgentClientWithCredentials(address, pin, token)
@@ -455,7 +457,7 @@ func qemuAgentClient(address string) (*agentstate.AgentClient, error) {
 	var pin string
 	if vmDir != "" {
 		pin, err = wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
 			return nil, fmt.Errorf("read qemu agent tls pin: %w", err)
 		}
 	}
@@ -489,12 +491,15 @@ func qemuUserAgentClientWithToken(address, token string) (*agentstate.UserAgentC
 
 func qemuUserAgentClientForVMDir(vmDir string) (*agentstate.UserAgentClient, error) {
 	address := qemuUserAgentAddressForVMDir(vmDir)
+	if strings.TrimSpace(address) == "" {
+		return nil, fmt.Errorf("qemu user agent endpoint is empty")
+	}
 	token, err := qemuAgentTokenForVMDir(vmDir, true)
 	if err != nil {
 		return nil, fmt.Errorf("read qemu user agent token: %w", err)
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return nil, fmt.Errorf("read qemu user agent tls pin: %w", err)
 	}
 	return qemuUserAgentClientWithCredentials(address, pin, token)
@@ -504,11 +509,19 @@ func qemuUserAgentClient(address string) (*agentstate.UserAgentClient, error) {
 	if strings.TrimSpace(address) == "" {
 		return nil, fmt.Errorf("qemu user agent endpoint is empty")
 	}
-	token, err := qemuAgentTokenForVMDir(qemuAgentVMDirForAddress(address), true)
+	vmDir := qemuAgentVMDirForAddress(address)
+	token, err := qemuAgentTokenForVMDir(vmDir, true)
 	if err != nil {
 		return nil, fmt.Errorf("read qemu user agent token: %w", err)
 	}
-	return qemuUserAgentClientWithToken(address, token)
+	var pin string
+	if vmDir != "" {
+		pin, err = wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
+		if err != nil {
+			return nil, fmt.Errorf("read qemu user agent tls pin: %w", err)
+		}
+	}
+	return qemuUserAgentClientWithCredentials(address, pin, token)
 }
 
 func qemuUserAgentExec(address string, args []string, env []string, timeout time.Duration) (string, string, int32, error) {
