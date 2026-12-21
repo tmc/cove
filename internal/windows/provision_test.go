@@ -10,7 +10,7 @@ import (
 )
 
 func TestGenerateAutounattendXMLDefaults(t *testing.T) {
-	xml := GenerateAutounattendXML(ProvisionConfig{})
+	xml := GenerateAutounattendXML(ProvisionConfig{Password: "PerVM-Secret-123!"})
 
 	tests := []struct {
 		name string
@@ -28,8 +28,8 @@ func TestGenerateAutounattendXMLDefaults(t *testing.T) {
 		{name: "hide product key ui", want: `<WillShowUI>Never</WillShowUI>`},
 		{name: "local admin", want: `<Group>Administrators</Group>`},
 		{name: "autologon", want: `<AutoLogon>`},
-		{name: "persistent autologon", want: `DefaultPassword`},
-		{name: "password never expires", want: `PasswordNeverExpires`},
+		{name: "bounded logon count", want: `<LogonCount>1</LogonCount>`},
+		{name: "clear plaintext autologon", want: `Remove-ItemProperty -Path $p -Name DefaultPassword`},
 		{name: "openssh", want: `Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0`},
 		{name: "winrm", want: `Enable-PSRemoting -Force`},
 		{name: "marker", want: `C:\ProgramData\cove\provisioned`},
@@ -41,23 +41,58 @@ func TestGenerateAutounattendXMLDefaults(t *testing.T) {
 			}
 		})
 	}
+	if strings.Contains(xml, "Cove123!") {
+		t.Fatal("autounattend.xml must never contain shared default password")
+	}
+	if strings.Contains(xml, "New-ItemProperty -Path $p -Name DefaultPassword") {
+		t.Fatal("autounattend.xml must not persist DefaultPassword in Winlogon registry")
+	}
 }
 
-func TestGenerateAutounattendXMLPersistentAutoLogonEscapesPowerShell(t *testing.T) {
-	xml := GenerateAutounattendXML(ProvisionConfig{
-		Username:  `o'brien`,
-		Password:  `pa'ss`,
-		AutoLogon: true,
-	})
-	for _, want := range []string{
-		`Persist cove auto logon`,
-		`DefaultUserName -Value &#39;o&#39;&#39;brien&#39;`,
-		`DefaultPassword -Value &#39;pa&#39;&#39;ss&#39;`,
-		`Set-LocalUser -Name &#39;o&#39;&#39;brien&#39; -PasswordNeverExpires $true`,
-	} {
-		if !strings.Contains(xml, want) {
-			t.Fatalf("autounattend.xml does not contain %q", want)
-		}
+func TestValidateProvisionConfigRejectsEmptyAndSharedPassword(t *testing.T) {
+	if err := ValidateProvisionConfig(DefaultProvisionConfig()); err == nil {
+		t.Fatal("expected empty default password to fail validation")
+	}
+	cfg := DefaultProvisionConfig()
+	cfg.Password = "Cove123!"
+	if err := ValidateProvisionConfig(cfg); err == nil {
+		t.Fatal("expected shared default password to fail validation")
+	}
+	cfg.Password = "UniquePerVM-99!"
+	cfg.AutoLogonCount = 4
+	if err := ValidateProvisionConfig(cfg); err == nil {
+		t.Fatal("expected excessive AutoLogonCount to fail validation")
+	}
+	cfg.AutoLogonCount = 2
+	if err := ValidateProvisionConfig(cfg); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+}
+
+func TestEnsureProvisionPasswordPerVM(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	pw1, err := EnsureProvisionPassword(dir1)
+	if err != nil {
+		t.Fatalf("EnsureProvisionPassword(dir1): %v", err)
+	}
+	pw2, err := EnsureProvisionPassword(dir2)
+	if err != nil {
+		t.Fatalf("EnsureProvisionPassword(dir2): %v", err)
+	}
+	if pw1 == pw2 || pw1 == "Cove123!" || len(pw1) < 20 {
+		t.Fatalf("expected distinct strong per-VM passwords, got %q and %q", pw1, pw2)
+	}
+	pw1Again, err := ReadProvisionPassword(dir1)
+	if err != nil || pw1Again != pw1 {
+		t.Fatalf("ReadProvisionPassword = %q, %v; want %q", pw1Again, err, pw1)
+	}
+	info, err := os.Stat(ProvisionPasswordPath(dir1))
+	if err != nil {
+		t.Fatalf("stat password file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("password file mode = %o, want 0600", info.Mode().Perm())
 	}
 }
 
@@ -153,7 +188,7 @@ func TestCreateAutounattendISORejectsInvalidVMDir(t *testing.T) {
 		{name: "parent is file", vmDir: filepath.Join(blocker, "vm"), want: "create vm dir", wantErr: syscall.ENOTDIR},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := CreateAutounattendISO(tt.vmDir, ProvisionConfig{})
+			_, err := CreateAutounattendISO(tt.vmDir, ProvisionConfig{Password: "PerVM-Secret-123!"})
 			if err == nil {
 				t.Fatal("CreateAutounattendISO succeeded, want error")
 			}
@@ -169,6 +204,7 @@ func TestCreateAutounattendISORejectsInvalidVMDir(t *testing.T) {
 
 func TestGuestToolsRequireAdmin(t *testing.T) {
 	cfg := DefaultProvisionConfig()
+	cfg.Password = "PerVM-Secret-123!"
 	cfg.LocalAdmin = false
 	cfg.AgentExecutable = "vz-agent.exe"
 	if _, err := CreateAutounattendISO(t.TempDir(), cfg); err == nil || !strings.Contains(err.Error(), "administrator") {
@@ -186,7 +222,7 @@ func TestCreateAutounattendISORejectsExistingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := CreateAutounattendISO(dir, ProvisionConfig{})
+	_, err := CreateAutounattendISO(dir, ProvisionConfig{Password: "PerVM-Secret-123!"})
 	if err == nil {
 		t.Fatal("CreateAutounattendISO succeeded, want error")
 	}
@@ -236,7 +272,7 @@ exit 2
 			}
 			t.Setenv("PATH", filepath.Dir(bin))
 
-			got, err := CreateAutounattendISO(dir, ProvisionConfig{})
+			got, err := CreateAutounattendISO(dir, ProvisionConfig{Password: "PerVM-Secret-123!"})
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("CreateAutounattendISO() error = %v, want %q", err, tt.wantErr)
@@ -286,13 +322,19 @@ test -f "$last/autounattend.xml"
 test -f "$last/vz-agent.exe"
 test -f "$last/agent-daemon.token"
 test -f "$last/agent-user.token"
+test -f "$last/agent-daemon.crt"
+test -f "$last/agent-daemon.key"
+test -f "$last/agent-user.crt"
+test -f "$last/agent-user.key"
 test -f "$last/install-vz-agent.ps1"
 test -f "$last/spice-guest-tools.exe"
 test -f "$last/install-spice-guest-tools.ps1"
 	grep -q -- '-tcp-listen 0.0.0.0:2024 -auth-token-file' "$last/install-vz-agent.ps1"
 		grep -q -- '-tcp-listen 0.0.0.0:2025 -auth-token-file' "$last/install-vz-agent.ps1"
-		grep -q -- "icacls.exe \$DaemonToken /inheritance:r /grant:r '\*S-1-5-18:(F)' '\*S-1-5-32-544:(F)'" "$last/install-vz-agent.ps1"
-		grep -q -- 'icacls.exe $UserToken /inheritance:r /grant:r' "$last/install-vz-agent.ps1"
+		grep -q -- '-tls-cert-file' "$last/install-vz-agent.ps1"
+		grep -q -- '-tls-key-file' "$last/install-vz-agent.ps1"
+		grep -q -- "icacls.exe \$Secret /inheritance:r /grant:r '\*S-1-5-18:(F)' '\*S-1-5-32-544:(F)'" "$last/install-vz-agent.ps1"
+		grep -q -- 'icacls.exe $Secret /inheritance:r /grant:r' "$last/install-vz-agent.ps1"
 grep -q -- '-Program $Agent -Protocol TCP -LocalPort 2024,2025' "$last/install-vz-agent.ps1"
 grep -q -- '-LogonType Interactive -RunLevel Limited' "$last/install-vz-agent.ps1"
 grep -q -- 'InvokeVerb' "$last/stage-cove.ps1"
@@ -310,24 +352,39 @@ printf iso >"$out"
 	t.Setenv("PATH", filepath.Dir(bin)+":/usr/bin:/bin")
 
 	if _, err := CreateAutounattendISO(dir, ProvisionConfig{
+		Password:        "PerVM-Secret-123!",
 		AgentExecutable: agent,
 	}); err == nil {
 		t.Fatal("CreateAutounattendISO succeeded without agent tokens")
 	}
 	if _, err := CreateAutounattendISO(dir, ProvisionConfig{
+		Password:         "PerVM-Secret-123!",
 		AgentExecutable:  agent,
 		AgentDaemonToken: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		AgentUserToken:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	}); err == nil {
 		t.Fatal("CreateAutounattendISO succeeded with identical daemon and user tokens")
 	}
+	if _, err := CreateAutounattendISO(dir, ProvisionConfig{
+		Password:         "PerVM-Secret-123!",
+		AgentExecutable:  agent,
+		AgentDaemonToken: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		AgentUserToken:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	}); err == nil {
+		t.Fatal("CreateAutounattendISO succeeded without TLS certs/keys")
+	}
 
 	got, err := CreateAutounattendISO(dir, ProvisionConfig{
+		Password:                  "PerVM-Secret-123!",
 		AgentExecutable:           agent,
 		AgentTCPPort:              2024,
 		AgentUserTCPPort:          2025,
 		AgentDaemonToken:          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		AgentUserToken:            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		AgentDaemonCertPEM:        []byte("DAEMON-CERT"),
+		AgentDaemonKeyPEM:         []byte("DAEMON-KEY"),
+		AgentUserCertPEM:          []byte("USER-CERT"),
+		AgentUserKeyPEM:           []byte("USER-KEY"),
 		SpiceGuestToolsExecutable: spiceGuestTools,
 	})
 	if err != nil {

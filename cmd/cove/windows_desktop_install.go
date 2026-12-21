@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
 	"debug/pe"
 	"errors"
 	"fmt"
@@ -50,12 +49,12 @@ func prepareWindowsDesktopInstaller(work, source, screen string) (string, error)
 	}
 	cfg.Password = provisionPassword
 	if cfg.Password == "" {
-		cfg.Password = rand.Text() + "a1!"
-		path := filepath.Join(filepath.Dir(work), "windows-password")
-		if err := atomicWriteFileCleanup(path, []byte(cfg.Password+"\n"), 0600); err != nil {
+		pw, err := winsetup.EnsureProvisionPassword(filepath.Dir(work))
+		if err != nil {
 			return "", err
 		}
-		fmt.Println("Windows account password saved in", path)
+		cfg.Password = pw
+		fmt.Println("Windows account password saved in", winsetup.ProvisionPasswordPath(filepath.Dir(work)))
 	}
 	image := filepath.Join(work, "installer.dmg")
 	if err := runWindowsMediaTool(work, "hdiutil", "create", "-size", "8g", "-fs", "MS-DOS FAT32", "-volname", "COVEINSTALL", "-layout", "GPTSPUD", "-o", image); err != nil {

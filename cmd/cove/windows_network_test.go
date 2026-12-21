@@ -44,7 +44,7 @@ func TestWindowsNetworkInstallRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov, err := windowsQEMUProvisionConfigFromFlags("mock-agent.exe", install.AgentGuestPort, install.UserAgentGuestPort)
+	prov, err := windowsQEMUProvisionConfigFromFlags(dir, "mock-agent.exe", install.AgentGuestPort, install.UserAgentGuestPort)
 	if err != nil {
 		t.Fatal(err)
 	}

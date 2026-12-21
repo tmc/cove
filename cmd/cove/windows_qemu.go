@@ -19,6 +19,7 @@ import (
 
 	"github.com/tmc/cove/internal/vmrun"
 	winsetup "github.com/tmc/cove/internal/windows"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 type windowsBackend string
@@ -178,16 +179,20 @@ func installWindowsQEMUVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quo
 	if err != nil {
 		return fmt.Errorf("build windows vz-agent: %w", err)
 	}
-	provConfig, err := windowsQEMUProvisionConfigFromFlags(agentPath, cfg.AgentGuestPort, cfg.UserAgentGuestPort)
+	provConfig, err := windowsQEMUProvisionConfigFromFlags(hc.VMDir, agentPath, cfg.AgentGuestPort, cfg.UserAgentGuestPort)
 	if err != nil {
 		return err
 	}
-	daemonToken, userToken, err := ensureWindowsQEMUAgentTokens(hc.VMDir)
+	creds, err := wintransport.EnsureAgentCredentials(hc.VMDir)
 	if err != nil {
-		return fmt.Errorf("ensure windows vz-agent auth tokens: %w", err)
+		return fmt.Errorf("ensure windows vz-agent credentials: %w", err)
 	}
-	provConfig.AgentDaemonToken = daemonToken
-	provConfig.AgentUserToken = userToken
+	provConfig.AgentDaemonToken = creds.Daemon.Token
+	provConfig.AgentUserToken = creds.User.Token
+	provConfig.AgentDaemonCertPEM = creds.Daemon.CertPEM
+	provConfig.AgentDaemonKeyPEM = creds.Daemon.KeyPEM
+	provConfig.AgentUserCertPEM = creds.User.CertPEM
+	provConfig.AgentUserKeyPEM = creds.User.KeyPEM
 	if cfg.EnableClipboard {
 		spiceTools, err := winsetup.EnsureWindowsSpiceGuestTools("")
 		if err != nil {
@@ -209,7 +214,6 @@ func installWindowsQEMUVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quo
 	cfg.VirtioISOPath = virtioISO
 	cfg.AgentExecutablePath = agentPath
 	cfg.GuestUsername = provConfig.Username
-	cfg.GuestPassword = provConfig.Password
 
 	fmt.Printf("Configuring QEMU: %d CPUs, %d GB RAM\n", cfg.CPUCount, cfg.MemoryGB)
 	fmt.Printf("QEMU disk: %s\n", cfg.DiskPath)
@@ -387,21 +391,20 @@ func windowsQEMUConfigFromRun(rc vmrun.RunConfig, hc vmrun.HostConfig, install b
 	return cfg, nil
 }
 
-func windowsQEMUProvisionConfigFromFlags(agentPath string, agentPort, userAgentPort int) (winsetup.ProvisionConfig, error) {
+func windowsQEMUProvisionConfigFromFlags(vmDir, agentPath string, agentPort, userAgentPort int) (winsetup.ProvisionConfig, error) {
 	cfg := winsetup.DefaultProvisionConfig()
 	if provisionUser != "" {
 		cfg.Username = provisionUser
-		if provisionPassword == "" {
-			pw, err := readPassword("Windows user password: ")
-			if err != nil {
-				return cfg, fmt.Errorf("read windows user password: %w", err)
-			}
-			provisionPassword = string(pw)
-			if provisionPassword == "" {
-				return cfg, fmt.Errorf("missing -provision-password")
-			}
-		}
+	}
+	if provisionPassword != "" {
 		cfg.Password = provisionPassword
+	} else {
+		pw, err := winsetup.EnsureProvisionPassword(vmDir)
+		if err != nil {
+			return cfg, fmt.Errorf("ensure windows user password: %w", err)
+		}
+		cfg.Password = pw
+		fmt.Printf("Windows account password saved in %s\n", winsetup.ProvisionPasswordPath(vmDir))
 	}
 	cfg.LocalAdmin = provisionAdmin
 	cfg.AgentExecutable = agentPath
@@ -1262,7 +1265,6 @@ func writeWindowsQEMUMetadata(path string, cfg windowsQEMUConfig, args []string)
 		VNCEndpoint:          windowsQEMUVNCEndpoint(cfg),
 		VNCURL:               windowsQEMUVNCURL(cfg),
 		GuestUsername:        cfg.GuestUsername,
-		GuestPassword:        cfg.GuestPassword,
 		AutounattendISOPath:  cfg.AutounattendISOPath,
 		VirtioISOPath:        cfg.VirtioISOPath,
 		SpiceGuestToolsPath:  cfg.SpiceGuestToolsPath,
@@ -1349,7 +1351,7 @@ Display experiment:
 		cfg.EnableClipboard,
 		windowsQEMUVNCEndpoint(cfg),
 		cfg.GuestUsername,
-		cfg.GuestPassword,
+		"stored in " + winsetup.ProvisionPasswordPath(cfg.VMDir) + " (0600)",
 		cfg.SMBSharedDirectory,
 		cfg.SerialOutput,
 		cfg.EFIVarsPath,
@@ -1479,19 +1481,23 @@ func ensureWindowsQEMUAgentTokens(vmDir string) (daemonToken, userToken string, 
 }
 
 func readWindowsQEMUAgentDaemonToken(vmDir string) (string, error) {
-	path := windowsQEMUAgentDaemonTokenPath(vmDir)
-	if path == "" {
+	if vmDir == "" {
 		return "", os.ErrNotExist
 	}
-	return readWindowsQEMUAgentTokenFile(path)
+	if tok, err := readWindowsQEMUAgentTokenFile(wintransport.AgentTokenPath(vmDir, wintransport.AgentRoleDaemon)); err == nil || !os.IsNotExist(err) {
+		return tok, err
+	}
+	return readWindowsQEMUAgentTokenFile(windowsQEMUAgentDaemonTokenPath(vmDir))
 }
 
 func readWindowsQEMUAgentUserToken(vmDir string) (string, error) {
-	path := windowsQEMUAgentUserTokenPath(vmDir)
-	if path == "" {
+	if vmDir == "" {
 		return "", os.ErrNotExist
 	}
-	return readWindowsQEMUAgentTokenFile(path)
+	if tok, err := readWindowsQEMUAgentTokenFile(wintransport.AgentTokenPath(vmDir, wintransport.AgentRoleUser)); err == nil || !os.IsNotExist(err) {
+		return tok, err
+	}
+	return readWindowsQEMUAgentTokenFile(windowsQEMUAgentUserTokenPath(vmDir))
 }
 
 func ensureWindowsQEMUAgentTokenFile(path string) (string, error) {

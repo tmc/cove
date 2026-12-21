@@ -285,7 +285,7 @@ func TestWriteWindowsQEMUMetadata(t *testing.T) {
 		VNCHost:              "127.0.0.1",
 		VNCPort:              5907,
 		GuestUsername:        "cove",
-		GuestPassword:        "Cove123!",
+		GuestPassword:        "PerVM-Secret-99!",
 		AutounattendISOPath:  filepath.Join(dir, "autounattend.iso"),
 		VirtioISOPath:        filepath.Join(dir, "virtio.iso"),
 		SpiceGuestToolsPath:  filepath.Join(dir, "spice-guest-tools.exe"),
@@ -318,8 +318,8 @@ func TestWriteWindowsQEMUMetadata(t *testing.T) {
 	if got.VNCEndpoint != "127.0.0.1:5907" || got.VNCURL != "vnc://127.0.0.1:5907" {
 		t.Fatalf("metadata vnc = %q/%q", got.VNCEndpoint, got.VNCURL)
 	}
-	if got.GuestUsername != "cove" || got.GuestPassword != "Cove123!" {
-		t.Fatalf("metadata guest credentials = %q/%q", got.GuestUsername, got.GuestPassword)
+	if got.GuestUsername != "cove" || got.GuestPassword != "" {
+		t.Fatalf("metadata guest credentials = %q/%q, want cove and omitted plaintext password", got.GuestUsername, got.GuestPassword)
 	}
 	if got.AutounattendISOPath != cfg.AutounattendISOPath || got.VirtioISOPath != cfg.VirtioISOPath {
 		t.Fatalf("metadata ISO paths = %q, %q", got.AutounattendISOPath, got.VirtioISOPath)

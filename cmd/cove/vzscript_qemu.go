@@ -17,6 +17,7 @@ import (
 	"time"
 
 	ocrx "github.com/tmc/apple/x/vzkit/ocr"
+	winsetup "github.com/tmc/cove/internal/windows"
 	"rsc.io/script"
 )
 
@@ -278,6 +279,11 @@ func (q *qemuVZScriptAutomation) typeText(text string) error {
 func (q *qemuVZScriptAutomation) runWindowsInstall(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	state := windowsSetupState{}
+	if vmDir := filepath.Dir(filepath.Dir(q.monitor)); vmDir != "" {
+		if pw, err := winsetup.ReadProvisionPassword(vmDir); err == nil {
+			state.password = pw
+		}
+	}
 	for time.Now().Before(deadline) {
 		text, err := q.allText()
 		if err != nil {
@@ -335,6 +341,7 @@ func (q *qemuVZScriptAutomation) runWindowsInstall(timeout time.Duration) error 
 type windowsSetupState struct {
 	labConfigApplied bool
 	installStarted   bool
+	password         string
 }
 
 type windowsSetupAction struct {
@@ -439,9 +446,15 @@ func windowsSetupActionForTextState(text string, state windowsSetupState) *windo
 	case strings.Contains(t, "who's going to use this device"):
 		return &windowsSetupAction{name: "enter local user", text: "cove\n", delay: 2 * time.Second}
 	case strings.Contains(t, "create a super memorable password") || strings.Contains(t, "create a password"):
-		return &windowsSetupAction{name: "enter local password", text: "Cove123!\n", delay: 2 * time.Second}
+		if state.password == "" {
+			return &windowsSetupAction{name: "missing local password", err: "windows local password not provisioned"}
+		}
+		return &windowsSetupAction{name: "enter local password", text: state.password + "\n", delay: 2 * time.Second}
 	case strings.Contains(t, "confirm your password"):
-		return &windowsSetupAction{name: "confirm local password", text: "Cove123!\n", delay: 2 * time.Second}
+		if state.password == "" {
+			return &windowsSetupAction{name: "missing local password", err: "windows local password not provisioned"}
+		}
+		return &windowsSetupAction{name: "confirm local password", text: state.password + "\n", delay: 2 * time.Second}
 	case strings.Contains(t, "security questions"):
 		return &windowsSetupAction{name: "enter security answer", text: "cove\n", delay: 2 * time.Second}
 	case strings.Contains(t, "choose privacy settings") || strings.Contains(t, "privacy settings for your device"):
