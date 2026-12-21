@@ -16,9 +16,11 @@ and host requirements:
 `-windows-backend` defaults to `qemu`. `cove up -windows` supports both `qemu`
 and `vz`.
 
-On both backends, suspend and resume, snapshots, clone, fork, and the image
-store do not cover Windows VMs. Neither backend supplies a TPM. The unattended
-installer bypasses the Windows TPM 2.0 requirement.
+Suspend and resume, snapshots, and the image store do not cover Windows VMs.
+On APFS, Cove can clone or fork a stopped Windows VZ VM using copy-on-write.
+The QEMU disk layout is unsupported for these operations. Neither backend
+supplies a TPM. The unattended installer bypasses the Windows TPM 2.0
+requirement.
 
 The full VZ configuration includes a VirtIO sound output stream and, when
 `-clipboard` is enabled, a SPICE console port. Audio needs a compatible
@@ -72,7 +74,8 @@ cove doctor windows-vz -json
 ```
 
 On macOS 27.2.1 (26B131), Windows 11 ARM64 booted with the public
-`com.apple.security.virtualization` entitlement. Cove enables PMU emulation
+`com.apple.security.virtualization` entitlement on a host with custom SIP
+settings. Stock SIP remains unverified. Cove enables PMU emulation
 through a private selector. Keep VirtIO graphics and serial selected.
 PL011 and the linear framebuffer require `com.apple.private.virtualization`.
 Its absence is informational in `doctor`. See the
@@ -346,10 +349,18 @@ native Virtualization.framework window.
 When running under `-windows-backend vz` (experimental),
 Apple VZ does not expose a public linear GOP scanout. Cove pairs an in-guest
 capture agent (`cmd/cove-screen`) with a host AppKit viewer (`cove vz-display`)
-over the hypervisor NAT gateway (`192.168.64.1:49191`). Do not use
-`cove gui open` for Apple VZ Windows VMs; use `cove vz-display` (or let
-`cove up -windows -windows-backend vz` launch it automatically when `-gui` is
-enabled).
+over the hypervisor NAT gateway (`192.168.64.1:49191`). Use
+`cove vz-display` for the basic display, or let
+`cove up -windows -windows-backend vz -gui` launch it. With the signed
+VirtIO display driver installed, `cove gui open` provides the
+[native view](#optional-native-virtio-display). Closing the capture viewer
+leaves `up` waiting for the VM to stop.
+
+Before the first NAT VM starts, the Mac may lack the gateway address.
+In that case the viewer listens on all IPv4 interfaces and accepts only
+loopback and `192.168.64.0/24` peers. Keep the token private and use a
+trusted network. Only one receiver can stage files in a VM directory
+at a time.
 
 - **Transport**: The guest capture agent diffs 64x64 tiles and streams binary
   `COVERECT` dirty-tile frames to the host receiver (zero frame traffic while
@@ -362,8 +373,10 @@ enabled).
   `os.Root` with validated relative paths so transfers cannot read or overwrite
   `PUSH.URL` or escape the transfer directory.
 - **Agent State**: While waiting for the guest agent to connect, the viewer
-  shows an `Agent: not installed / waiting for guest...` overlay and window
-  title state.
+  shows “Waiting for Windows display connection” and instructions to start
+  `cove-screen`. This state does not establish whether the agent is installed.
+  A responding agent without a frame and a stale connection have distinct
+  messages and window title states.
 - **Host viewer flags (`cove vz-display`)**:
   ```bash
   cove vz-display -vm windows
