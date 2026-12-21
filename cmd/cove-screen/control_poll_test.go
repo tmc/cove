@@ -30,7 +30,7 @@ func TestPollInputErrorBackoff(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan struct{})
-			go func() { defer close(done); pollInput(ctx, server.URL, "session", make(chan string)) }()
+			go func() { defer close(done); pollInput(ctx, nil, server.URL, "session", make(chan string)) }()
 			var first, second time.Time
 			select {
 			case first = <-requests:
@@ -68,7 +68,7 @@ func TestPollInputCommands(t *testing.T) {
 	defer cancel()
 	commands := make(chan string)
 	done := make(chan struct{})
-	go func() { defer close(done); pollInput(ctx, server.URL, "session", commands) }()
+	go func() { defer close(done); pollInput(ctx, nil, server.URL, "session", commands) }()
 	for _, want := range wantCommands {
 		select {
 		case got := <-commands:

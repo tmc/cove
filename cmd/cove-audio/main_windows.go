@@ -16,15 +16,20 @@ import (
 
 func main() {
 	list := flag.Bool("list", false, "list wave input devices without capturing")
-	file := flag.String("url-file", "", "stream VB-CABLE output to the host in PUSH.URL")
+	file := flag.String("endpoint-file", "", "stream VB-CABLE output to the host in ENDPOINT.JSON")
+	legacyFile := flag.String("url-file", "", "alias for -endpoint-file (ENDPOINT.JSON)")
 	flag.Parse()
-	if flag.NArg() != 0 || *list == (*file != "") {
+	endpointFile := *file
+	if endpointFile == "" {
+		endpointFile = *legacyFile
+	}
+	if flag.NArg() != 0 || *list == (endpointFile != "") {
 		flag.Usage()
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := run(ctx, *list, *file); err != nil && ctx.Err() == nil {
+	if err := run(ctx, *list, endpointFile); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "cove-audio:", err)
 		os.Exit(1)
 	}
@@ -78,11 +83,11 @@ func run(ctx context.Context, list bool, file string) error {
 	if selected == n {
 		return fmt.Errorf("VB-CABLE output not found")
 	}
-	endpoint, err := audioURL(file)
+	cfg, err := loadAudioEndpoint(file)
 	if err != nil {
 		return err
 	}
-	return stream(ctx, endpoint, func(ctx context.Context, w io.Writer) error { return capture(ctx, selected, w) })
+	return stream(ctx, cfg, func(ctx context.Context, w io.Writer) error { return capture(ctx, selected, w) })
 }
 
 type waveHeader struct {

@@ -33,6 +33,7 @@ import (
 	"github.com/tmc/cove/internal/vmrun"
 	winsetup "github.com/tmc/cove/internal/windows"
 	"github.com/tmc/cove/internal/windows/esd"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 type windowsGraphics string
@@ -752,15 +753,10 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	}
 	fmt.Printf("Using Windows installer media: %s\n", windowsMedia)
 
-	// Ensure PUSH.URL is configured and synced into the installer media.
-	token, err := resolveVZDisplayToken(hc.VMDir, "")
+	// Ensure pinned display-endpoint.json is configured and synced into the installer media.
+	ep, _, _, err := wintransport.EnsureDisplayEndpoint(hc.VMDir, "https://"+vzDisplayDefault)
 	if err != nil {
-		return fmt.Errorf("resolve installer token: %w", err)
-	}
-	pushURL := fmt.Sprintf("http://%s/%s", vzDisplayDefault, token)
-	pushPath := filepath.Join(hc.VMDir, "PUSH.URL")
-	if err := atomicWriteFileCleanup(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write installer endpoint: %w", err)
+		return fmt.Errorf("ensure installer display endpoint: %w", err)
 	}
 	screen := os.Getenv("COVE_WINDOWS_SCREEN")
 	if screen != "" {
@@ -786,7 +782,7 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	if err != nil {
 		return err
 	}
-	if err := syncInstallerMedia(windowsMedia, pushURL); err != nil {
+	if err := syncInstallerMedia(windowsMedia, ep); err != nil {
 		return fmt.Errorf("synchronize installer media: %w", err)
 	}
 
@@ -922,7 +918,7 @@ func prepareVZInstallerMedia(sourceMedia, vmDir string) (string, error) {
 	return dest, nil
 }
 
-func syncInstallerMedia(mediaPath, pushURL string) (retErr error) {
+func syncInstallerMedia(mediaPath string, ep wintransport.EndpointConfig) (retErr error) {
 	if !isWindowsVZWritableDMG(mediaPath) {
 		return nil
 	}
@@ -939,11 +935,11 @@ func syncInstallerMedia(mediaPath, pushURL string) (retErr error) {
 			retErr = errors.Join(retErr, fmt.Errorf("detach installer media: %w: %s", err, out))
 		}
 	}()
-	return writeInstallerConfiguration(mount, pushURL)
+	return writeInstallerConfiguration(mount, ep)
 }
 
-func writeInstallerConfiguration(mount, pushURL string) error {
-	if err := os.WriteFile(filepath.Join(mount, "PUSH.URL"), []byte(pushURL+"\n"), 0o644); err != nil {
+func writeInstallerConfiguration(mount string, ep wintransport.EndpointConfig) error {
+	if err := wintransport.WriteEndpointConfig(filepath.Join(mount, wintransport.GuestDisplayEndpointFile), ep); err != nil {
 		return fmt.Errorf("write media endpoint: %w", err)
 	}
 	if err := os.Remove(filepath.Join(mount, "APPLIED.TAG")); err != nil && !os.IsNotExist(err) {

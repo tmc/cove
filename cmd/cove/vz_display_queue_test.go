@@ -92,7 +92,8 @@ func TestVZDisplayReliableQueuePreservesOrderAndSurvivesInputBurst(t *testing.T)
 }
 
 func TestVZDisplayReliableQueueOverflowRejectsExplicitly(t *testing.T) {
-	s := newVZDisplayServer("tok")
+	s := newVZDisplayServer(testVZDisplayToken)
+	s.allowClipboard = true
 	s.session = "guest"
 	s.getHostClipboard = func() (string, error) { return "hello", nil }
 
@@ -114,8 +115,9 @@ func TestVZDisplayReliableQueueOverflowRejectsExplicitly(t *testing.T) {
 	}
 
 	// Loopback POST /clipboard must return 503 without mutating clipboard state.
-	req := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("new-clip"))
+	req := httptest.NewRequest(http.MethodPost, "/clipboard", strings.NewReader("new-clip"))
 	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 	rr := httptest.NewRecorder()
 	s.handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {

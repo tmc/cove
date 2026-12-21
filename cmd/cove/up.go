@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/tmc/cove/internal/controlserver"
 	"github.com/tmc/cove/internal/vmconfig"
 	"github.com/tmc/cove/internal/vmrun"
+	"github.com/tmc/cove/internal/wintransport"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 	"golang.org/x/tools/txtar"
 )
@@ -799,18 +801,22 @@ func runWindowsVZUpInstallStep(cfg upConfig, target vmSelection) error {
 }
 
 func runWindowsVZUpBoot(cfg upConfig, target vmSelection) error {
-	token, err := resolveVZDisplayToken(target.Directory, "")
+	ep, certPEM, keyPEM, err := wintransport.EnsureDisplayEndpoint(target.Directory, "https://"+vzDisplayDefault)
 	if err != nil {
-		return fmt.Errorf("resolve vz-display token: %w", err)
+		return fmt.Errorf("ensure vz-display endpoint: %w", err)
 	}
 	if cfg.gui {
 		return runVZDisplayAndVM(runWindowsVM, func(ctx context.Context, ready func()) error {
-			return runWindowsVZDisplayWindow(ctx, target.Directory, target.Name, vzDisplayDefault, token, 16*time.Millisecond,
+			return runWindowsVZDisplayWindow(ctx, target.Directory, target.Name, vzDisplayDefault, ep.Token, 16*time.Millisecond,
 				func(s *vzDisplayServer) { s.onReady = ready })
 		})
 	}
 
-	server := newVZDisplayServer(token)
+	srvTLS, err := wintransport.ServerTLSConfig(certPEM, keyPEM)
+	if err != nil {
+		return fmt.Errorf("configure vz-display tls: %w", err)
+	}
+	server := newVZDisplayServer(ep.Token)
 	defer server.close()
 	listener, err := vzDisplayListen(vzDisplayDefault)
 	if err != nil {
@@ -821,19 +827,19 @@ func runWindowsVZUpBoot(cfg upConfig, target vmSelection) error {
 		return fmt.Errorf("prepare staging dir: %w", err)
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	pushURL := fmt.Sprintf("http://%s:%d/%s", vzDisplayGateway, port, token)
-	pushPath := filepath.Join(target.Directory, "PUSH.URL")
-	if err := atomicWriteFileCleanup(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write PUSH.URL: %w", err)
+	ep.URL = fmt.Sprintf("https://%s:%d", vzDisplayGateway, port)
+	if err := wintransport.WriteEndpointConfig(wintransport.DisplayEndpointPath(target.Directory), ep); err != nil {
+		return fmt.Errorf("write display-endpoint.json: %w", err)
 	}
 	httpServer := newVZDisplayHTTPServer(server.handler())
-	go httpServer.Serve(listener)
+	httpServer.TLSConfig = srvTLS
+	go httpServer.Serve(tls.NewListener(listener, srvTLS))
 	defer httpServer.Close()
 	if loopbackListener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
 		defer loopbackListener.Close()
-		go httpServer.Serve(loopbackListener)
+		go httpServer.Serve(tls.NewListener(loopbackListener, srvTLS))
 	}
-	fmt.Printf("vz-display listening on %s\n", listener.Addr().String())
+	fmt.Printf("vz-display listening on https://%s\n", listener.Addr().String())
 	return runWindowsVM()
 }
 

@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 func TestTransferNameValidation(t *testing.T) {
@@ -98,9 +100,11 @@ func TestOpenTransferRootIsolation(t *testing.T) {
 	}
 
 	for _, forbidden := range []string{
+		filepath.Join(out, "ENDPOINT.JSON"),
 		filepath.Join(out, "PUSH.URL"),
 		filepath.Join(out, "screen-20260101T000000.log"),
 		filepath.Join(out, "agents", "deadbeef", "screen.exe"),
+		filepath.Join(out, "files", "..", "ENDPOINT.JSON"),
 		filepath.Join(out, "files", "..", "PUSH.URL"),
 	} {
 		if _, err := transferName(tr, forbidden); err == nil {
@@ -114,26 +118,34 @@ func TestOpenTransferRootIsolation(t *testing.T) {
 	}
 }
 
-func TestReadPushURL(t *testing.T) {
+func TestReadEndpointConfig(t *testing.T) {
+	validTok := strings.Repeat("a1", 32)
+	validPin := strings.Repeat("b2", 32)
+	validCfg := wintransport.EndpointConfig{
+		Version:    1,
+		URL:        "https://192.168.64.1:49191",
+		Token:      validTok,
+		CertSHA256: validPin,
+		Generation: 1,
+	}
 	for _, tt := range []struct {
 		name    string
 		setup   func(t *testing.T, dir string)
-		want    string
 		wantErr bool
 	}{
 		{
-			name: "valid trimmed",
+			name: "valid endpoint json",
 			setup: func(t *testing.T, dir string) {
-				if err := os.WriteFile(filepath.Join(dir, "PUSH.URL"), []byte("  http://127.0.0.1:8080/0123456789abcdef0123456789ABCDEF  \n"), 0o600); err != nil {
+				if err := wintransport.WriteEndpointConfig(filepath.Join(dir, "ENDPOINT.JSON"), validCfg); err != nil {
 					t.Fatal(err)
 				}
 			},
-			want: "http://127.0.0.1:8080/0123456789abcdef0123456789ABCDEF",
 		},
 		{
-			name: "short token",
+			name: "plaintext http rejected",
 			setup: func(t *testing.T, dir string) {
-				if err := os.WriteFile(filepath.Join(dir, "PUSH.URL"), []byte("http://127.0.0.1/abcd"), 0600); err != nil {
+				raw := `{"version":1,"url":"http://192.168.64.1:49191","token":"` + validTok + `","cert_sha256":"` + validPin + `","generation":1}`
+				if err := os.WriteFile(filepath.Join(dir, "ENDPOINT.JSON"), []byte(raw), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -147,7 +159,7 @@ func TestReadPushURL(t *testing.T) {
 		{
 			name: "empty",
 			setup: func(t *testing.T, dir string) {
-				if err := os.WriteFile(filepath.Join(dir, "PUSH.URL"), []byte(" \t\r\n "), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "ENDPOINT.JSON"), []byte(" \t\r\n "), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -156,7 +168,7 @@ func TestReadPushURL(t *testing.T) {
 		{
 			name: "oversized",
 			setup: func(t *testing.T, dir string) {
-				if err := os.WriteFile(filepath.Join(dir, "PUSH.URL"), []byte(strings.Repeat("a", maxPushURLSize+1)), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "ENDPOINT.JSON"), []byte(strings.Repeat("a", 9000)), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -165,7 +177,7 @@ func TestReadPushURL(t *testing.T) {
 		{
 			name: "directory",
 			setup: func(t *testing.T, dir string) {
-				if err := os.Mkdir(filepath.Join(dir, "PUSH.URL"), 0o700); err != nil {
+				if err := os.Mkdir(filepath.Join(dir, "ENDPOINT.JSON"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -180,20 +192,20 @@ func TestReadPushURL(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			got, err := readPushURL(root)
+			got, err := readEndpointConfig(root)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("readPushURL() error = %v, wantErr %v", err, tt.wantErr)
+				t.Fatalf("readEndpointConfig() error = %v, wantErr %v", err, tt.wantErr)
 			}
-			if !tt.wantErr && got != tt.want {
-				t.Fatalf("readPushURL() = %q, want %q", got, tt.want)
+			if !tt.wantErr && got != validCfg {
+				t.Fatalf("readEndpointConfig() = %+v, want %+v", got, validCfg)
 			}
 		})
 	}
 
 	t.Run("symlink escape rejected", func(t *testing.T) {
 		outside := t.TempDir()
-		target := filepath.Join(outside, "secret.url")
-		if err := os.WriteFile(target, []byte("http://evil.example/tok"), 0o600); err != nil {
+		target := filepath.Join(outside, "ENDPOINT.JSON")
+		if err := wintransport.WriteEndpointConfig(target, validCfg); err != nil {
 			t.Fatal(err)
 		}
 		dir := t.TempDir()
@@ -202,14 +214,14 @@ func TestReadPushURL(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer root.Close()
-		if err := root.Symlink(target, "PUSH.URL"); err != nil {
+		if err := root.Symlink(target, "ENDPOINT.JSON"); err != nil {
 			if runtime.GOOS == "windows" {
 				t.Skipf("symlink creation unavailable: %v", err)
 			}
 			t.Fatal(err)
 		}
-		if _, err := readPushURL(root); err == nil {
-			t.Fatal("readPushURL followed symlink outside root")
+		if _, err := readEndpointConfig(root); err == nil {
+			t.Fatal("readEndpointConfig followed symlink outside root")
 		}
 	})
 }

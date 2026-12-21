@@ -5,7 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 func TestWindowsDesktopInstallLoader(t *testing.T) {
@@ -61,11 +64,18 @@ func TestWindowsDesktopInstallerMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := syncInstallerMedia(image, "http://192.168.64.1:49191/0123456789abcdef0123456789abcdef"); err != nil {
+	testEP := wintransport.EndpointConfig{
+		Version:    1,
+		URL:        "https://192.168.64.1:49191",
+		Token:      strings.Repeat("a1", 32),
+		CertSHA256: strings.Repeat("b2", 32),
+		Generation: 1,
+	}
+	if err := syncInstallerMedia(image, testEP); err != nil {
 		t.Fatal(err)
 	}
 	err = withWindowsMount(image, true, func(m string) error {
-		for _, name := range []string{"EFI/Microsoft/Boot/bootmgfw-real.efi", "NetKVM/w11/ARM64/netkvm.inf", "screen.exe", "PUSH.URL", "INSTALL.TAG", "sources/install.swm", "unattend.xml", "cove.cmd"} {
+		for _, name := range []string{"EFI/Microsoft/Boot/bootmgfw-real.efi", "NetKVM/w11/ARM64/netkvm.inf", "screen.exe", "ENDPOINT.JSON", "INSTALL.TAG", "sources/install.swm", "unattend.xml", "cove.cmd"} {
 			if _, err := os.Stat(filepath.Join(m, name)); err != nil {
 				t.Error(err)
 			}

@@ -41,12 +41,12 @@ func vzTestFrame(t *testing.T, w, h int) []byte {
 // HTTP: a frame POST is accepted with an empty reply (X-Control-Poll:1), a
 // queued command is delivered once via /control, and a second poll drains empty.
 func TestVZDisplayRoundTrip(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	ts := httptest.NewServer(server.handler())
 	defer ts.Close()
 	frame := vzTestFrame(t, 64, 48)
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/tok", bytes.NewReader(frame))
+	req, _ := vzTestHTTPRequest(http.MethodPost, ts.URL+"/", bytes.NewReader(frame))
 	req.Header.Set("Content-Type", "image/png")
 	req.Header.Set("X-Control-Poll", "1")
 	req.Header.Set("X-Session", "sess-1")
@@ -77,7 +77,7 @@ func TestVZDisplayRoundTrip(t *testing.T) {
 
 func vzGetControl(t *testing.T, base, session string) []string {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, base+"/tok/control", nil)
+	req, _ := vzTestHTTPRequest(http.MethodGet, base+"/control", nil)
 	req.Header.Set("X-Session", session)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -95,7 +95,7 @@ func vzGetControl(t *testing.T, base, session string) []string {
 }
 
 func TestVZDisplayRejectsNonPNG(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	if err := server.ingestFrame("s", []byte("not a png at all")); err == nil {
 		t.Fatal("ingestFrame accepted non-PNG body")
 	}
@@ -107,7 +107,7 @@ func TestVZDisplayRejectsNonPNG(t *testing.T) {
 // TestVZDisplaySessionChangeClearsQueue verifies that a fresh guest session
 // (e.g. after a warm restart) discards input queued for the previous session.
 func TestVZDisplaySessionChangeClearsQueue(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	frame := vzTestFrame(t, 8, 8)
 	if err := server.ingestFrame("old", frame); err != nil {
 		t.Fatalf("ingest old: %v", err)
@@ -122,7 +122,7 @@ func TestVZDisplaySessionChangeClearsQueue(t *testing.T) {
 }
 
 func TestVZDisplayControlSessionMismatch(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	if err := server.ingestFrame("live", vzTestFrame(t, 8, 8)); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestVZDisplayControlSessionMismatch(t *testing.T) {
 
 func TestVZDisplayControlStaleFrame(t *testing.T) {
 	now := time.Unix(1_000, 0)
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	server.now = func() time.Time { return now }
 	if err := server.ingestFrame("s", vzTestFrame(t, 8, 8)); err != nil {
 		t.Fatalf("ingest: %v", err)
@@ -151,7 +151,7 @@ func TestVZDisplayControlStaleFrame(t *testing.T) {
 }
 
 func TestVZDisplayQueueBounded(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	if err := server.ingestFrame("s", vzTestFrame(t, 8, 8)); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestVZDisplayQueueBounded(t *testing.T) {
 func TestVZDisplayControlPollGuestGetsInlineReply(t *testing.T) {
 	// A guest that does NOT set X-Control-Poll receives one queued command in
 	// the frame POST response body.
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	ts := httptest.NewServer(server.handler())
 	defer ts.Close()
 	if err := server.ingestFrame("s", vzTestFrame(t, 8, 8)); err != nil {
@@ -178,7 +178,7 @@ func TestVZDisplayControlPollGuestGetsInlineReply(t *testing.T) {
 	}
 	server.enqueue(vzTextCommand("hi"))
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/tok", bytes.NewReader(vzTestFrame(t, 8, 8)))
+	req, _ := vzTestHTTPRequest(http.MethodPost, ts.URL+"/", bytes.NewReader(vzTestFrame(t, 8, 8)))
 	req.Header.Set("X-Session", "s")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -330,18 +330,18 @@ func TestNewVZDisplayTokenUnique(t *testing.T) {
 }
 
 func TestVZDisplayManagementEndpoints(t *testing.T) {
-	server := newVZDisplayServer("testtoken")
+	server := newVZDisplayServer(testVZDisplayToken)
 	ts := httptest.NewServer(server.handler())
 	defer ts.Close()
 
 	// Initially no frame -> /frame returns 404
-	res, err := http.Get(ts.URL + "/testtoken/frame")
+	res, err := vzTestGet(ts.URL + "/frame")
 	if err != nil || res.StatusCode != http.StatusNotFound {
 		t.Fatalf("initial /frame = %v, %v; want 404", res.StatusCode, err)
 	}
 
 	// Status before frames
-	res, err = http.Get(ts.URL + "/testtoken/status")
+	res, err = vzTestGet(ts.URL + "/status")
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("/status = %v, %v; want 200", res.StatusCode, err)
 	}
@@ -355,7 +355,7 @@ func TestVZDisplayManagementEndpoints(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 10, 10))
 	var buf bytes.Buffer
 	png.Encode(&buf, img)
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/testtoken", &buf)
+	req, _ := vzTestHTTPRequest(http.MethodPost, ts.URL+"/", &buf)
 	req.Header.Set("X-Session", "sess-1")
 	req.Header.Set("X-Control-Poll", "1")
 	res, err = http.DefaultClient.Do(req)
@@ -364,7 +364,7 @@ func TestVZDisplayManagementEndpoints(t *testing.T) {
 	}
 
 	// Frame endpoint returns PNG
-	res, err = http.Get(ts.URL + "/testtoken/frame")
+	res, err = vzTestGet(ts.URL + "/frame")
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("/frame = %v, %v; want 200", res.StatusCode, err)
 	}
@@ -374,13 +374,13 @@ func TestVZDisplayManagementEndpoints(t *testing.T) {
 	}
 
 	// Post input via management endpoint
-	res, err = http.Post(ts.URL+"/testtoken/input", "text/plain", strings.NewReader("text:hello"))
+	res, err = vzTestPost(ts.URL+"/input", "text/plain", strings.NewReader("text:hello"))
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("/input = %v, %v; want 200", res.StatusCode, err)
 	}
 
 	// Check status has frame and queued input
-	res, err = http.Get(ts.URL + "/testtoken/status")
+	res, err = vzTestGet(ts.URL + "/status")
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("/status = %v, %v; want 200", res.StatusCode, err)
 	}
@@ -390,7 +390,7 @@ func TestVZDisplayManagementEndpoints(t *testing.T) {
 	}
 
 	// Control drains the input for the matching session
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/testtoken/control", nil)
+	req, _ = vzTestHTTPRequest(http.MethodGet, ts.URL+"/control", nil)
 	req.Header.Set("X-Session", "sess-1")
 	res, err = http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != http.StatusOK {
@@ -452,7 +452,7 @@ func TestVZDisplayListenPortInUse(t *testing.T) {
 }
 
 func TestVZDisplayAcceptsJPEG(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	img := image.NewRGBA(image.Rect(0, 0, 100, 80))
 	img.Set(10, 10, color.RGBA{255, 0, 0, 255})
 	var buf bytes.Buffer
@@ -487,7 +487,7 @@ func TestVZDisplayAcceptsJPEG(t *testing.T) {
 }
 
 func TestVZDisplayAcceptsDirtyTiles(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	if err := server.ingestFrame("sess-tiles", vzTestFrame(t, 100, 80)); err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +535,7 @@ func TestVZDisplayAcceptsDirtyTiles(t *testing.T) {
 }
 
 func TestVZDisplayFPSCalculation(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	baseTime := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
 	currTime := baseTime
 	server.now = func() time.Time { return currTime }
@@ -554,7 +554,8 @@ func TestVZDisplayFPSCalculation(t *testing.T) {
 }
 
 func TestVZDisplayClipboard(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
+	server.allowClipboard = true
 	var hostMockClipboard string
 	server.getHostClipboard = func() (string, error) { return hostMockClipboard, nil }
 	server.setHostClipboard = func(s string) error {
@@ -565,7 +566,7 @@ func TestVZDisplayClipboard(t *testing.T) {
 	handler := server.handler()
 
 	// 1. Initial GET /tok/clipboard should be empty
-	req := httptest.NewRequest(http.MethodGet, "/tok/clipboard", nil)
+	req := vzTestRequest(http.MethodGet, "/clipboard", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -577,7 +578,7 @@ func TestVZDisplayClipboard(t *testing.T) {
 	}
 
 	// 2. Host POST /tok/clipboard updates text and enqueues clip: command
-	req = httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("hello-from-host"))
+	req = vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("hello-from-host"))
 	req.RemoteAddr = "127.0.0.1:12345"
 	rr = httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -592,7 +593,7 @@ func TestVZDisplayClipboard(t *testing.T) {
 	}
 
 	// 3. Guest GET /tok/clipboard receives text
-	req = httptest.NewRequest(http.MethodGet, "/tok/clipboard", nil)
+	req = vzTestRequest(http.MethodGet, "/clipboard", nil)
 	req.RemoteAddr = "192.168.64.2:54321"
 	rr = httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -605,7 +606,7 @@ func TestVZDisplayClipboard(t *testing.T) {
 
 	// 4. Guest POST /tok/clipboard updates host
 	server.allowGuestClipboardHost = true
-	req = httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("hello-from-guest"))
+	req = vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("hello-from-guest"))
 	req.RemoteAddr = "192.168.64.2:54321"
 	rr = httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -618,7 +619,7 @@ func TestVZDisplayClipboard(t *testing.T) {
 }
 
 func TestVZDisplayFilePushPull(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	server.session = "sess-file"
 	server.frameTime = time.Now()
 	server.now = time.Now
@@ -637,7 +638,7 @@ func TestVZDisplayFilePushPull(t *testing.T) {
 
 	go func() {
 		defer close(pushDone)
-		req := httptest.NewRequest(http.MethodPost, "/tok/file/push?path=C:\\Cove\\files\\data.bin", bytes.NewReader(payload))
+		req := vzTestRequest(http.MethodPost, "/file/push?path=C:\\Cove\\files\\data.bin", bytes.NewReader(payload))
 		req.RemoteAddr = "127.0.0.1:12345"
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
@@ -666,7 +667,7 @@ func TestVZDisplayFilePushPull(t *testing.T) {
 	}
 
 	// Guest downloads the staged file
-	reqData := httptest.NewRequest(http.MethodGet, "/tok/file/data?id="+transferID, nil)
+	reqData := vzTestRequest(http.MethodGet, "/file/data?id="+transferID, nil)
 	reqData.RemoteAddr = "192.168.64.2:54321"
 	reqData.Header.Set("X-Session", "sess-file")
 	rrData := httptest.NewRecorder()
@@ -679,7 +680,7 @@ func TestVZDisplayFilePushPull(t *testing.T) {
 	}
 
 	// Guest reports status ok
-	reqStatus := httptest.NewRequest(http.MethodPost, "/tok/file/status?id="+transferID+"&status=ok&sha256="+expectedSHA, nil)
+	reqStatus := vzTestRequest(http.MethodPost, "/file/status?id="+transferID+"&status=ok&sha256="+expectedSHA, nil)
 	reqStatus.RemoteAddr = "192.168.64.2:54321"
 	reqStatus.Header.Set("X-Session", "sess-file")
 	rrStatus := httptest.NewRecorder()
@@ -704,7 +705,7 @@ func TestVZDisplayFilePushPull(t *testing.T) {
 
 	go func() {
 		defer close(pullDone)
-		req := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path=C:\\Cove\\files\\guest.bin", nil)
+		req := vzTestRequest(http.MethodGet, "/file/pull?path=C:\\Cove\\files\\guest.bin", nil)
 		req.RemoteAddr = "127.0.0.1:12345"
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
@@ -730,7 +731,7 @@ func TestVZDisplayFilePushPull(t *testing.T) {
 	transferID = parts[2]
 
 	// Guest uploads file to /tok/file/data
-	reqUpload := httptest.NewRequest(http.MethodPost, "/tok/file/data?id="+transferID, bytes.NewReader(payload))
+	reqUpload := vzTestRequest(http.MethodPost, "/file/data?id="+transferID, bytes.NewReader(payload))
 	reqUpload.RemoteAddr = "192.168.64.2:54321"
 	reqUpload.Header.Set("X-Session", "sess-file")
 	reqUpload.Header.Set("X-File-SHA256", expectedSHA)
@@ -753,22 +754,22 @@ func TestVZDisplayFilePushPull(t *testing.T) {
 }
 
 func TestVZDisplayLoopbackGuarded(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	handler := server.handler()
 
 	endpoints := []struct {
 		method string
 		path   string
 	}{
-		{http.MethodPost, "/tok/file/push?path=test"},
-		{http.MethodGet, "/tok/file/pull?path=test"},
-		{http.MethodGet, "/tok/status"},
-		{http.MethodGet, "/tok/frame"},
-		{http.MethodPost, "/tok/input"},
+		{http.MethodPost, "/file/push?path=test"},
+		{http.MethodGet, "/file/pull?path=test"},
+		{http.MethodGet, "/status"},
+		{http.MethodGet, "/frame"},
+		{http.MethodPost, "/input"},
 	}
 
 	for _, ep := range endpoints {
-		req := httptest.NewRequest(ep.method, ep.path, strings.NewReader("test"))
+		req := vzTestRequest(ep.method, ep.path, strings.NewReader("test"))
 		req.RemoteAddr = "192.168.64.2:54321" // untrusted guest NAT IP
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
@@ -779,7 +780,7 @@ func TestVZDisplayLoopbackGuarded(t *testing.T) {
 }
 
 func TestVZDisplayKeyframeOnAttach(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	handler := server.handler()
 
 	// 1. Initial dirty rect frame to a fresh server without keyframe
@@ -805,7 +806,7 @@ func TestVZDisplayKeyframeOnAttach(t *testing.T) {
 	}
 	buf.Write(tileBytes)
 
-	req := httptest.NewRequest(http.MethodPost, "/tok", bytes.NewReader(buf.Bytes()))
+	req := vzTestRequest(http.MethodPost, "/", bytes.NewReader(buf.Bytes()))
 	req.RemoteAddr = "192.168.64.2:54321"
 	req.Header.Set("Content-Type", "application/x-cove-rect")
 	rr := httptest.NewRecorder()
@@ -827,7 +828,7 @@ func TestVZDisplayKeyframeOnAttach(t *testing.T) {
 	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 75}); err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodPost, "/tok", bytes.NewReader(jpgBuf.Bytes()))
+	req = vzTestRequest(http.MethodPost, "/", bytes.NewReader(jpgBuf.Bytes()))
 	req.RemoteAddr = "192.168.64.2:54321"
 	req.Header.Set("Content-Type", "image/jpeg")
 	rr = httptest.NewRecorder()
@@ -839,7 +840,7 @@ func TestVZDisplayKeyframeOnAttach(t *testing.T) {
 	}
 
 	// 3. Send dirty tile at (10, 20)
-	req = httptest.NewRequest(http.MethodPost, "/tok", bytes.NewReader(buf.Bytes()))
+	req = vzTestRequest(http.MethodPost, "/", bytes.NewReader(buf.Bytes()))
 	req.RemoteAddr = "192.168.64.2:54321"
 	req.Header.Set("Content-Type", "application/x-cove-rect")
 	rr = httptest.NewRecorder()
@@ -853,7 +854,7 @@ func TestVZDisplayKeyframeOnAttach(t *testing.T) {
 }
 
 func TestVZDisplayIngestDirtyRectsValidation(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	handler := server.handler()
 
 	// Seed with an initial full JPEG so server has an initial valid canvas
@@ -867,7 +868,7 @@ func TestVZDisplayIngestDirtyRectsValidation(t *testing.T) {
 	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 75}); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/tok", bytes.NewReader(jpgBuf.Bytes()))
+	req := vzTestRequest(http.MethodPost, "/", bytes.NewReader(jpgBuf.Bytes()))
 	req.RemoteAddr = "192.168.64.2:54321"
 	req.Header.Set("Content-Type", "image/jpeg")
 	rr := httptest.NewRecorder()
@@ -974,7 +975,7 @@ func TestVZDisplayIngestDirtyRectsValidation(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/tok", bytes.NewReader(tc.payload))
+			req := vzTestRequest(http.MethodPost, "/", bytes.NewReader(tc.payload))
 			req.RemoteAddr = "192.168.64.2:54321"
 			req.Header.Set("Content-Type", "application/x-cove-rect")
 			rr := httptest.NewRecorder()
@@ -997,7 +998,7 @@ func TestVZDisplayIngestDirtyRectsValidation(t *testing.T) {
 }
 
 func TestVZDisplayFileStatusEmptySHARejected(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	handler := server.handler()
 
 	t1 := &vzFileTransfer{
@@ -1012,7 +1013,7 @@ func TestVZDisplayFileStatusEmptySHARejected(t *testing.T) {
 	server.transfersMu.Unlock()
 
 	// 1. Status=ok with empty sha256 must be rejected with 400 Bad Request
-	req := httptest.NewRequest(http.MethodPost, "/tok/file/status?id=t1&status=ok", nil)
+	req := vzTestRequest(http.MethodPost, "/file/status?id=t1&status=ok", nil)
 	req.RemoteAddr = "192.168.64.2:54321"
 	req.Header.Set("X-Session", "s1")
 	rr := httptest.NewRecorder()
@@ -1030,7 +1031,7 @@ func TestVZDisplayFileStatusEmptySHARejected(t *testing.T) {
 	}
 
 	// 2. Duplicate status call must not hang or deadlock
-	reqDup := httptest.NewRequest(http.MethodPost, "/tok/file/status?id=t1&status=ok", nil)
+	reqDup := vzTestRequest(http.MethodPost, "/file/status?id=t1&status=ok", nil)
 	reqDup.RemoteAddr = "192.168.64.2:54321"
 	reqDup.Header.Set("X-Session", "s1")
 	rrDup := httptest.NewRecorder()
@@ -1051,7 +1052,7 @@ func TestVZDisplayFileStatusEmptySHARejected(t *testing.T) {
 	server.transfers["t2"] = t2
 	server.transfersMu.Unlock()
 
-	reqOK := httptest.NewRequest(http.MethodPost, "/tok/file/status?id=t2&status=ok&sha256=correcthash123", nil)
+	reqOK := vzTestRequest(http.MethodPost, "/file/status?id=t2&status=ok&sha256=correcthash123", nil)
 	reqOK.RemoteAddr = "192.168.64.2:54321"
 	reqOK.Header.Set("X-Session", "s1")
 	rrOK := httptest.NewRecorder()
@@ -1070,7 +1071,8 @@ func TestVZDisplayFileStatusEmptySHARejected(t *testing.T) {
 }
 
 func TestVZDisplayClipboardSecurity(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
+	server.allowClipboard = true
 	now := time.Unix(1000, 0)
 	server.now = func() time.Time { return now }
 	var copied []string
@@ -1086,7 +1088,7 @@ func TestVZDisplayClipboardSecurity(t *testing.T) {
 	handler := server.handler()
 
 	// 1. Guest request over NAT (non-loopback) must NOT invoke getHostClipboard (pbpaste)
-	reqGuest := httptest.NewRequest(http.MethodGet, "/tok/clipboard", nil)
+	reqGuest := vzTestRequest(http.MethodGet, "/clipboard", nil)
 	reqGuest.RemoteAddr = "192.168.64.2:54321"
 	rrGuest := httptest.NewRecorder()
 	handler.ServeHTTP(rrGuest, reqGuest)
@@ -1101,7 +1103,7 @@ func TestVZDisplayClipboardSecurity(t *testing.T) {
 	}
 
 	// 2. Loopback request (127.0.0.1) can invoke getHostClipboard
-	reqHost := httptest.NewRequest(http.MethodGet, "/tok/clipboard", nil)
+	reqHost := vzTestRequest(http.MethodGet, "/clipboard", nil)
 	reqHost.RemoteAddr = "127.0.0.1:12345"
 	rrHost := httptest.NewRecorder()
 	handler.ServeHTTP(rrHost, reqHost)
@@ -1113,7 +1115,7 @@ func TestVZDisplayClipboardSecurity(t *testing.T) {
 	}
 
 	// 3. POST /clipboard with body > 10 MiB returns 413 Payload Too Large
-	reqLarge := httptest.NewRequest(http.MethodPost, "/tok/clipboard", io.LimitReader(bytes.NewReader(make([]byte, 11<<20)), 11<<20))
+	reqLarge := vzTestRequest(http.MethodPost, "/clipboard", io.LimitReader(bytes.NewReader(make([]byte, 11<<20)), 11<<20))
 	reqLarge.RemoteAddr = "127.0.0.1:12345"
 	reqLarge.ContentLength = 11 << 20
 	rrLarge := httptest.NewRecorder()
@@ -1124,7 +1126,7 @@ func TestVZDisplayClipboardSecurity(t *testing.T) {
 
 	// 4. Guest POST rate limit (opted-in)
 	server.allowGuestClipboardHost = true
-	reqPostGuest1 := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("clip1"))
+	reqPostGuest1 := vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("clip1"))
 	reqPostGuest1.RemoteAddr = "192.168.64.2:54321"
 	rrPostGuest1 := httptest.NewRecorder()
 	handler.ServeHTTP(rrPostGuest1, reqPostGuest1)
@@ -1132,7 +1134,7 @@ func TestVZDisplayClipboardSecurity(t *testing.T) {
 		t.Fatalf("guest post 1 code = %d", rrPostGuest1.Code)
 	}
 
-	reqPostGuest2 := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("clip2"))
+	reqPostGuest2 := vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("clip2"))
 	reqPostGuest2.RemoteAddr = "192.168.64.2:54321"
 	rrPostGuest2 := httptest.NewRecorder()
 	handler.ServeHTTP(rrPostGuest2, reqPostGuest2)
@@ -1145,7 +1147,7 @@ func TestVZDisplayClipboardSecurity(t *testing.T) {
 	}
 
 	now = now.Add(time.Second)
-	reqPostGuest3 := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("clip3"))
+	reqPostGuest3 := vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("clip3"))
 	reqPostGuest3.RemoteAddr = "192.168.64.2:54321"
 	rrPostGuest3 := httptest.NewRecorder()
 	handler.ServeHTTP(rrPostGuest3, reqPostGuest3)
@@ -1164,12 +1166,12 @@ func TestVZDisplayFilePullExportDirConstraint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	server.exportDir = exportDir
 	handler := server.handler()
 
 	// 1. dest outside exportDir is rejected with 403 Forbidden
-	reqOutAbs := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path=C:\\Cove\\files\\foo.txt&dest="+url.QueryEscape(filepath.Join(tmpDir, "evil.txt")), nil)
+	reqOutAbs := vzTestRequest(http.MethodGet, "/file/pull?path=C:\\Cove\\files\\foo.txt&dest="+url.QueryEscape(filepath.Join(tmpDir, "evil.txt")), nil)
 	reqOutAbs.RemoteAddr = "127.0.0.1:12345"
 	rrOutAbs := httptest.NewRecorder()
 	handler.ServeHTTP(rrOutAbs, reqOutAbs)
@@ -1178,7 +1180,7 @@ func TestVZDisplayFilePullExportDirConstraint(t *testing.T) {
 	}
 
 	// 2. dest with directory traversal is rejected with 403 Forbidden
-	reqOutRel := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path=C:\\Cove\\files\\foo.txt&dest=../evil.txt", nil)
+	reqOutRel := vzTestRequest(http.MethodGet, "/file/pull?path=C:\\Cove\\files\\foo.txt&dest=../evil.txt", nil)
 	reqOutRel.RemoteAddr = "127.0.0.1:12345"
 	rrOutRel := httptest.NewRecorder()
 	handler.ServeHTTP(rrOutRel, reqOutRel)
@@ -1187,7 +1189,7 @@ func TestVZDisplayFilePullExportDirConstraint(t *testing.T) {
 	}
 
 	// 3. dest targeting the export directory itself is rejected with 403 Forbidden
-	reqDirSelf := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path=C:\\Cove\\files\\foo.txt&dest=.", nil)
+	reqDirSelf := vzTestRequest(http.MethodGet, "/file/pull?path=C:\\Cove\\files\\foo.txt&dest=.", nil)
 	reqDirSelf.RemoteAddr = "127.0.0.1:12345"
 	rrDirSelf := httptest.NewRecorder()
 	handler.ServeHTTP(rrDirSelf, reqDirSelf)
@@ -1202,7 +1204,7 @@ func TestVZDisplayFilePullExportDirConstraint(t *testing.T) {
 	var pullCode int
 	go func() {
 		defer close(pullDone)
-		reqValid := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path=C:\\Cove\\files\\safe.txt&dest=subdir/safe.txt", nil)
+		reqValid := vzTestRequest(http.MethodGet, "/file/pull?path=C:\\Cove\\files\\safe.txt&dest=subdir/safe.txt", nil)
 		reqValid.RemoteAddr = "127.0.0.1:12345"
 		rrValid := httptest.NewRecorder()
 		handler.ServeHTTP(rrValid, reqValid)
@@ -1228,7 +1230,7 @@ func TestVZDisplayFilePullExportDirConstraint(t *testing.T) {
 	sum := sha256.Sum256(data)
 	sumHex := hex.EncodeToString(sum[:])
 
-	reqData := httptest.NewRequest(http.MethodPost, "/tok/file/data?id="+transferID, bytes.NewReader(data))
+	reqData := vzTestRequest(http.MethodPost, "/file/data?id="+transferID, bytes.NewReader(data))
 	reqData.RemoteAddr = "192.168.64.2:54321"
 	reqData.Header.Set("X-Session", "sess-pull")
 	reqData.Header.Set("X-File-SHA256", sumHex)
@@ -1254,7 +1256,7 @@ func TestVZDisplayFilePullExportDirConstraint(t *testing.T) {
 }
 
 func TestVZDisplayFilePushGuestRootConstraint(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	server.guestRoot = `C:\Cove`
 	handler := server.handler()
 
@@ -1267,7 +1269,7 @@ func TestVZDisplayFilePushGuestRootConstraint(t *testing.T) {
 	}
 
 	for _, p := range badPaths {
-		req := httptest.NewRequest(http.MethodPost, "/tok/file/push?path="+url.QueryEscape(p), strings.NewReader("bad"))
+		req := vzTestRequest(http.MethodPost, "/file/push?path="+url.QueryEscape(p), strings.NewReader("bad"))
 		req.RemoteAddr = "127.0.0.1:12345"
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
@@ -1287,7 +1289,7 @@ func TestVZDisplayFilePushGuestRootConstraint(t *testing.T) {
 	var pushCode int
 	go func() {
 		defer close(pushDone)
-		reqGood := httptest.NewRequest(http.MethodPost, "/tok/file/push?path="+url.QueryEscape(`C:\Cove\files\allowed.txt`), bytes.NewReader(goodPayload))
+		reqGood := vzTestRequest(http.MethodPost, "/file/push?path="+url.QueryEscape(`C:\Cove\files\allowed.txt`), bytes.NewReader(goodPayload))
 		reqGood.RemoteAddr = "127.0.0.1:12345"
 		rrGood := httptest.NewRecorder()
 		handler.ServeHTTP(rrGood, reqGood)
@@ -1308,7 +1310,7 @@ func TestVZDisplayFilePushGuestRootConstraint(t *testing.T) {
 	}
 	parts := strings.SplitN(cmd, ":", 4)
 	transferID := parts[2]
-	reqStatus := httptest.NewRequest(http.MethodPost, "/tok/file/status?id="+transferID+"&status=ok&sha256="+goodHex, nil)
+	reqStatus := vzTestRequest(http.MethodPost, "/file/status?id="+transferID+"&status=ok&sha256="+goodHex, nil)
 	reqStatus.RemoteAddr = "192.168.64.2:54321"
 	reqStatus.Header.Set("X-Session", "sess-push-ok")
 	rrStatus := httptest.NewRecorder()
@@ -1320,25 +1322,42 @@ func TestVZDisplayFilePushGuestRootConstraint(t *testing.T) {
 }
 
 func TestVZDisplayGuestClipboardGateOptIn(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	handler := server.handler()
 
-	// 1. By default, guest->host clipboard sync is disabled
-	if server.allowGuestClipboardHost {
-		t.Fatal("expected allowGuestClipboardHost to be false by default")
+	// 1. By default, all clipboard sharing is disabled.
+	if server.allowClipboard || server.allowGuestClipboardHost {
+		t.Fatal("expected allowClipboard and allowGuestClipboardHost to be false by default")
 	}
 
-	// 2. Guest POST /clipboard returns 403 Forbidden
-	reqGuest := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("guest clip"))
+	// 2. Both GET and POST /clipboard return 403 when disabled.
+	reqGetDisabled := vzTestRequest(http.MethodGet, "/clipboard", nil)
+	reqGetDisabled.RemoteAddr = "192.168.64.2:54321"
+	rrGetDisabled := httptest.NewRecorder()
+	handler.ServeHTTP(rrGetDisabled, reqGetDisabled)
+	if rrGetDisabled.Code != http.StatusForbidden {
+		t.Fatalf("guest GET clipboard when disabled got code %d, want 403", rrGetDisabled.Code)
+	}
+
+	reqHostDisabled := vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("host clip"))
+	reqHostDisabled.RemoteAddr = "127.0.0.1:12345"
+	rrHostDisabled := httptest.NewRecorder()
+	handler.ServeHTTP(rrHostDisabled, reqHostDisabled)
+	if rrHostDisabled.Code != http.StatusForbidden {
+		t.Fatalf("host POST clipboard when disabled got code %d, want 403", rrHostDisabled.Code)
+	}
+
+	// 3. Opting into -clipboard allows host loopback POST while keeping guest->host blocked.
+	server.allowClipboard = true
+	reqGuest := vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("guest clip"))
 	reqGuest.RemoteAddr = "192.168.64.2:54321"
 	rrGuest := httptest.NewRecorder()
 	handler.ServeHTTP(rrGuest, reqGuest)
 	if rrGuest.Code != http.StatusForbidden {
-		t.Fatalf("guest POST clipboard when disabled got code %d, want 403", rrGuest.Code)
+		t.Fatalf("guest POST clipboard when guest->host disabled got code %d, want 403", rrGuest.Code)
 	}
 
-	// 3. Host loopback POST /clipboard still succeeds
-	reqHost := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("host clip"))
+	reqHost := vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("host clip"))
 	reqHost.RemoteAddr = "127.0.0.1:12345"
 	rrHost := httptest.NewRecorder()
 	handler.ServeHTTP(rrHost, reqHost)
@@ -1346,9 +1365,9 @@ func TestVZDisplayGuestClipboardGateOptIn(t *testing.T) {
 		t.Fatalf("host POST clipboard got code %d, want 200", rrHost.Code)
 	}
 
-	// 4. Opt in via allowGuestClipboardHost = true allows guest POST
+	// 4. Opt in via allowGuestClipboardHost = true allows guest POST.
 	server.allowGuestClipboardHost = true
-	reqGuestOptIn := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("guest clip opt in"))
+	reqGuestOptIn := vzTestRequest(http.MethodPost, "/clipboard", strings.NewReader("guest clip opt in"))
 	reqGuestOptIn.RemoteAddr = "192.168.64.2:54321"
 	rrGuestOptIn := httptest.NewRecorder()
 	handler.ServeHTTP(rrGuestOptIn, reqGuestOptIn)
@@ -1358,7 +1377,8 @@ func TestVZDisplayGuestClipboardGateOptIn(t *testing.T) {
 }
 
 func TestVZDisplayClipboardGetCapped(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
+	server.allowClipboard = true
 	oversized := make([]byte, vzMaxClipboard+4096)
 	for i := range oversized {
 		oversized[i] = 'A'
@@ -1366,7 +1386,7 @@ func TestVZDisplayClipboardGetCapped(t *testing.T) {
 	server.clipboardText = string(oversized)
 	handler := server.handler()
 
-	req := httptest.NewRequest(http.MethodGet, "/tok/clipboard", nil)
+	req := vzTestRequest(http.MethodGet, "/clipboard", nil)
 	req.RemoteAddr = "192.168.64.2:54321"
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -1380,14 +1400,14 @@ func TestVZDisplayClipboardGetCapped(t *testing.T) {
 }
 
 func TestVZDisplayControlWaitAdaptive(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	server.session = "sess-wait"
 	server.needKeyframe.Store(false)
 	handler := server.handler()
 
 	// 1. Without X-Control-Wait, empty queue returns immediately (< 20ms)
 	t0 := time.Now()
-	reqNoWait := httptest.NewRequest(http.MethodGet, "/tok/control", nil)
+	reqNoWait := vzTestRequest(http.MethodGet, "/control", nil)
 	reqNoWait.RemoteAddr = "192.168.64.2:54321"
 	reqNoWait.Header.Set("X-Session", "sess-wait")
 	rrNoWait := httptest.NewRecorder()
@@ -1406,7 +1426,7 @@ func TestVZDisplayControlWaitAdaptive(t *testing.T) {
 	var respBody string
 	go func() {
 		defer close(done)
-		reqWait := httptest.NewRequest(http.MethodGet, "/tok/control", nil)
+		reqWait := vzTestRequest(http.MethodGet, "/control", nil)
 		reqWait.RemoteAddr = "192.168.64.2:54321"
 		reqWait.Header.Set("X-Session", "sess-wait")
 		reqWait.Header.Set("X-Control-Wait", "1")
@@ -1478,7 +1498,7 @@ func TestVZDisplayHelp(t *testing.T) {
 }
 
 func TestVZDisplayPeerPolicy(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	handler := server.handler()
 
 	for _, tt := range []struct {
@@ -1502,7 +1522,7 @@ func TestVZDisplayPeerPolicy(t *testing.T) {
 		{"empty", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/tok/control", nil)
+			req := vzTestRequest(http.MethodGet, "/control", nil)
 			req.RemoteAddr = tt.addr
 			req.Header.Set("X-Session", "s")
 			rr := httptest.NewRecorder()
@@ -1633,7 +1653,7 @@ func TestVZDisplayListenStartupOrdering(t *testing.T) {
 }
 
 func TestVZDisplayHTTPServerTimeouts(t *testing.T) {
-	srv := newVZDisplayHTTPServer(newVZDisplayServer("tok").handler())
+	srv := newVZDisplayHTTPServer(newVZDisplayServer(testVZDisplayToken).handler())
 	if srv.ReadHeaderTimeout <= 0 {
 		t.Fatalf("ReadHeaderTimeout = %v, want > 0", srv.ReadHeaderTimeout)
 	}
@@ -1647,7 +1667,7 @@ func TestVZDisplayHTTPServerTimeouts(t *testing.T) {
 
 func TestVZDisplayTransferOwnershipAndSingleUpload(t *testing.T) {
 	t.Run("at most one accepted upload per pull transfer", func(t *testing.T) {
-		server := newVZDisplayServer("tok")
+		server := newVZDisplayServer(testVZDisplayToken)
 		defer server.close()
 		stagingDir := t.TempDir()
 		server.stagingDir = stagingDir
@@ -1657,7 +1677,7 @@ func TestVZDisplayTransferOwnershipAndSingleUpload(t *testing.T) {
 
 		pullDone := make(chan int, 1)
 		go func() {
-			req := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path="+url.QueryEscape(`C:\Cove\files\one.bin`), nil)
+			req := vzTestRequest(http.MethodGet, "/file/pull?path="+url.QueryEscape(`C:\Cove\files\one.bin`), nil)
 			req.RemoteAddr = "127.0.0.1:12345"
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, req)
@@ -1686,7 +1706,7 @@ func TestVZDisplayTransferOwnershipAndSingleUpload(t *testing.T) {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
-				req := httptest.NewRequest(http.MethodPost, "/tok/file/data?id="+transferID, bytes.NewReader(payload))
+				req := vzTestRequest(http.MethodPost, "/file/data?id="+transferID, bytes.NewReader(payload))
 				req.RemoteAddr = "192.168.64.2:54321"
 				req.Header.Set("X-Session", "sess-own")
 				req.Header.Set("X-File-SHA256", sumHex)
@@ -1720,7 +1740,7 @@ func TestVZDisplayTransferOwnershipAndSingleUpload(t *testing.T) {
 	})
 
 	t.Run("cancelled pull while upload in flight cleans up without race or leak", func(t *testing.T) {
-		server := newVZDisplayServer("tok")
+		server := newVZDisplayServer(testVZDisplayToken)
 		defer server.close()
 		stagingDir := t.TempDir()
 		server.stagingDir = stagingDir
@@ -1731,7 +1751,7 @@ func TestVZDisplayTransferOwnershipAndSingleUpload(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		pullDone := make(chan int, 1)
 		go func() {
-			req := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path="+url.QueryEscape(`C:\Cove\files\cancel.bin`), nil).WithContext(ctx)
+			req := vzTestRequest(http.MethodGet, "/file/pull?path="+url.QueryEscape(`C:\Cove\files\cancel.bin`), nil).WithContext(ctx)
 			req.RemoteAddr = "127.0.0.1:12345"
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, req)
@@ -1757,7 +1777,7 @@ func TestVZDisplayTransferOwnershipAndSingleUpload(t *testing.T) {
 
 		uploadDone := make(chan int, 1)
 		go func() {
-			req := httptest.NewRequest(http.MethodPost, "/tok/file/data?id="+transferID, pr)
+			req := vzTestRequest(http.MethodPost, "/file/data?id="+transferID, pr)
 			req.RemoteAddr = "192.168.64.2:54321"
 			req.Header.Set("X-Session", "sess-cancel")
 			req.Header.Set("X-File-SHA256", sumHex)
@@ -1816,7 +1836,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 		if err := os.WriteFile(stale, []byte("orphan"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		s := newVZDisplayServer("test")
+		s := newVZDisplayServer(testVZDisplayToken)
 		defer s.close()
 		if err := s.prepareStaging(filepath.Dir(dir)); err != nil {
 			t.Fatal(err)
@@ -1827,7 +1847,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 		if err := os.WriteFile(stale, []byte("active"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		other := newVZDisplayServer("test")
+		other := newVZDisplayServer(testVZDisplayToken)
 		defer other.close()
 		if err := other.prepareStaging(filepath.Dir(dir)); err == nil {
 			t.Fatal("second receiver acquired active staging directory")
@@ -1849,7 +1869,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 	})
 
 	t.Run("concurrent transfer cap", func(t *testing.T) {
-		server := newVZDisplayServer("tok")
+		server := newVZDisplayServer(testVZDisplayToken)
 		defer server.close()
 		server.maxConcurrentTransfers = 1
 		server.session = "sess-cap"
@@ -1861,7 +1881,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 		firstDone := make(chan struct{})
 		go func() {
 			defer close(firstDone)
-			req := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path="+url.QueryEscape(`C:\Cove\files\a.bin`), nil).WithContext(ctx)
+			req := vzTestRequest(http.MethodGet, "/file/pull?path="+url.QueryEscape(`C:\Cove\files\a.bin`), nil).WithContext(ctx)
 			req.RemoteAddr = "127.0.0.1:12345"
 			handler.ServeHTTP(httptest.NewRecorder(), req)
 		}()
@@ -1872,7 +1892,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 
-		req2 := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path="+url.QueryEscape(`C:\Cove\files\b.bin`), nil)
+		req2 := vzTestRequest(http.MethodGet, "/file/pull?path="+url.QueryEscape(`C:\Cove\files\b.bin`), nil)
 		req2.RemoteAddr = "127.0.0.1:12345"
 		rr2 := httptest.NewRecorder()
 		handler.ServeHTTP(rr2, req2)
@@ -1884,7 +1904,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 	})
 
 	t.Run("aggregate staging bytes cap", func(t *testing.T) {
-		server := newVZDisplayServer("tok")
+		server := newVZDisplayServer(testVZDisplayToken)
 		defer server.close()
 		stagingDir := t.TempDir()
 		server.stagingDir = stagingDir
@@ -1893,7 +1913,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 		server.frameTime = time.Now()
 		handler := server.handler()
 
-		req := httptest.NewRequest(http.MethodPost, "/tok/file/push?path="+url.QueryEscape(`C:\Cove\files\big.bin`), bytes.NewReader(bytes.Repeat([]byte("A"), 128)))
+		req := vzTestRequest(http.MethodPost, "/file/push?path="+url.QueryEscape(`C:\Cove\files\big.bin`), bytes.NewReader(bytes.Repeat([]byte("A"), 128)))
 		req.RemoteAddr = "127.0.0.1:12345"
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
@@ -1913,7 +1933,7 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 }
 
 func TestVZDisplayEndpointMethodModeSessionChecks(t *testing.T) {
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	defer server.close()
 	server.session = "sess-active"
 	server.frameTime = time.Now()
@@ -1932,7 +1952,7 @@ func TestVZDisplayEndpointMethodModeSessionChecks(t *testing.T) {
 		{"control wrong session", http.MethodGet, "sess-wrong", http.StatusForbidden},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method, "/tok/control", nil)
+			req := vzTestRequest(tt.method, "/control", nil)
 			req.RemoteAddr = "192.168.64.2:54321"
 			if tt.session != "" {
 				req.Header.Set("X-Session", tt.session)
@@ -1963,20 +1983,20 @@ func TestVZDisplayEndpointMethodModeSessionChecks(t *testing.T) {
 		session string
 		want    int
 	}{
-		{"file/data PUT rejected", http.MethodPut, "/tok/file/data?id=push1", "sess-active", http.StatusMethodNotAllowed},
-		{"file/data missing session", http.MethodGet, "/tok/file/data?id=push1", "", http.StatusForbidden},
-		{"file/data wrong session", http.MethodGet, "/tok/file/data?id=push1", "sess-other", http.StatusForbidden},
-		{"file/data GET on pull transfer", http.MethodGet, "/tok/file/data?id=pull1", "sess-active", http.StatusBadRequest},
-		{"file/data POST on push transfer", http.MethodPost, "/tok/file/data?id=push1", "sess-active", http.StatusBadRequest},
-		{"file/status GET rejected", http.MethodGet, "/tok/file/status?id=push1&status=ok&sha256=abc", "sess-active", http.StatusMethodNotAllowed},
-		{"file/status missing session", http.MethodPost, "/tok/file/status?id=push1&status=ok&sha256=abc", "", http.StatusForbidden},
-		{"file/status wrong session", http.MethodPost, "/tok/file/status?id=push1&status=ok&sha256=abc", "sess-other", http.StatusForbidden},
-		{"file/status ok on pull transfer rejected", http.MethodPost, "/tok/file/status?id=pull1&status=ok&sha256=abc", "sess-active", http.StatusBadRequest},
-		{"file/status ok on push transfer", http.MethodPost, "/tok/file/status?id=push1&status=ok&sha256=abc", "sess-active", http.StatusOK},
-		{"file/status duplicate ok conflict", http.MethodPost, "/tok/file/status?id=push1&status=ok&sha256=abc", "sess-active", http.StatusConflict},
+		{"file/data PUT rejected", http.MethodPut, "/file/data?id=push1", "sess-active", http.StatusMethodNotAllowed},
+		{"file/data missing session", http.MethodGet, "/file/data?id=push1", "", http.StatusForbidden},
+		{"file/data wrong session", http.MethodGet, "/file/data?id=push1", "sess-other", http.StatusForbidden},
+		{"file/data GET on pull transfer", http.MethodGet, "/file/data?id=pull1", "sess-active", http.StatusBadRequest},
+		{"file/data POST on push transfer", http.MethodPost, "/file/data?id=push1", "sess-active", http.StatusBadRequest},
+		{"file/status GET rejected", http.MethodGet, "/file/status?id=push1&status=ok&sha256=abc", "sess-active", http.StatusMethodNotAllowed},
+		{"file/status missing session", http.MethodPost, "/file/status?id=push1&status=ok&sha256=abc", "", http.StatusForbidden},
+		{"file/status wrong session", http.MethodPost, "/file/status?id=push1&status=ok&sha256=abc", "sess-other", http.StatusForbidden},
+		{"file/status ok on pull transfer rejected", http.MethodPost, "/file/status?id=pull1&status=ok&sha256=abc", "sess-active", http.StatusBadRequest},
+		{"file/status ok on push transfer", http.MethodPost, "/file/status?id=push1&status=ok&sha256=abc", "sess-active", http.StatusOK},
+		{"file/status duplicate ok conflict", http.MethodPost, "/file/status?id=push1&status=ok&sha256=abc", "sess-active", http.StatusConflict},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method, tt.url, nil)
+			req := vzTestRequest(tt.method, tt.url, nil)
 			req.RemoteAddr = "192.168.64.2:54321"
 			if tt.session != "" {
 				req.Header.Set("X-Session", tt.session)
@@ -2039,7 +2059,7 @@ func TestVZDisplayGuestPathHardening(t *testing.T) {
 	}
 
 	// Verify handleFilePull enforces isAllowedGuestPath on host side.
-	server := newVZDisplayServer("tok")
+	server := newVZDisplayServer(testVZDisplayToken)
 	defer server.close()
 	server.guestRoot = root
 	handler := server.handler()
@@ -2050,7 +2070,7 @@ func TestVZDisplayGuestPathHardening(t *testing.T) {
 		`C:\Cove\trailing.`,
 		`C:\Cove\trailing `,
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/tok/file/pull?path="+url.QueryEscape(bad), nil)
+		req := vzTestRequest(http.MethodGet, "/file/pull?path="+url.QueryEscape(bad), nil)
 		req.RemoteAddr = "127.0.0.1:12345"
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
@@ -2058,4 +2078,36 @@ func TestVZDisplayGuestPathHardening(t *testing.T) {
 			t.Errorf("handleFilePull(%q) code = %d, want 403", bad, rr.Code)
 		}
 	}
+}
+
+func vzTestRequest(method, target string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, target, body)
+	req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
+	return req
+}
+
+func vzTestHTTPRequest(method, target string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequest(method, target, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
+	return req, nil
+}
+
+func vzTestGet(target string) (*http.Response, error) {
+	req, err := vzTestHTTPRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func vzTestPost(target, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := vzTestHTTPRequest(http.MethodPost, target, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	return http.DefaultClient.Do(req)
 }

@@ -6,16 +6,16 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 const (
 	maxReceivedFile = 256 << 20
-	maxPushURLSize  = 4096
 )
 
 func openTransferRoot(out string) (*os.Root, error) {
@@ -38,39 +38,8 @@ func openTransferRoot(out string) (*os.Root, error) {
 	return tr, nil
 }
 
-func readPushURL(root *os.Root) (string, error) {
-	if root == nil {
-		return "", fmt.Errorf("root unavailable")
-	}
-	f, err := root.Open("PUSH.URL")
-	if err != nil {
-		return "", fmt.Errorf("open PUSH.URL: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("stat PUSH.URL: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("PUSH.URL must be a regular file")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxPushURLSize+1))
-	if err != nil {
-		return "", fmt.Errorf("read PUSH.URL: %w", err)
-	}
-	if len(data) > maxPushURLSize {
-		return "", fmt.Errorf("PUSH.URL exceeds size limit")
-	}
-	endpoint := strings.TrimSpace(string(data))
-	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.ContainsAny(endpoint, "?#%") {
-		return "", fmt.Errorf("invalid PUSH.URL endpoint")
-	}
-	token := strings.TrimPrefix(u.Path, "/")
-	if len(token) < 32 || strings.Trim(token, "0123456789abcdefABCDEF") != "" {
-		return "", fmt.Errorf("PUSH.URL requires at least 32 hex characters in the path")
-	}
-	return endpoint, nil
+func readEndpointConfig(root *os.Root) (wintransport.EndpointConfig, error) {
+	return wintransport.ReadEndpointConfigRoot(root, wintransport.GuestDisplayEndpointFile)
 }
 
 func receiveFile(root *os.Root, name string, src io.Reader, digest string) (string, error) {

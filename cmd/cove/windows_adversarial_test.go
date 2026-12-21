@@ -148,7 +148,7 @@ func TestScript(t *testing.T) {
 
 func TestWindowsAdversarialFileTransferConcurrency(t *testing.T) {
 	t.Run("timeout cancel and duplicate POST race", func(t *testing.T) {
-		s := newVZDisplayServer("adv-tok")
+		s := newVZDisplayServer(testVZDisplayToken)
 		defer s.close()
 		stagingDir := t.TempDir()
 		s.stagingDir = stagingDir
@@ -167,8 +167,9 @@ func TestWindowsAdversarialFileTransferConcurrency(t *testing.T) {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 				defer cancel()
-				req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/adv-tok/file/pull?path=C:\\Cove\\files\\f%d.bin", idx), nil).WithContext(ctx)
+				req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/file/pull?path=C:\\Cove\\files\\f%d.bin", idx), nil).WithContext(ctx)
 				req.RemoteAddr = "127.0.0.1:12345"
+				req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 				rr := httptest.NewRecorder()
 				s.handler().ServeHTTP(rr, req)
 			}(i)
@@ -191,8 +192,9 @@ func TestWindowsAdversarialFileTransferConcurrency(t *testing.T) {
 					postWG.Add(1)
 					go func(tid string) {
 						defer postWG.Done()
-						req := httptest.NewRequest(http.MethodPost, "/adv-tok/file/data?id="+tid, bytes.NewReader(payload))
+						req := httptest.NewRequest(http.MethodPost, "/file/data?id="+tid, bytes.NewReader(payload))
 						req.RemoteAddr = "192.168.64.2:22222"
+						req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 						req.Header.Set("X-Session", "sess-1")
 						req.Header.Set("X-File-SHA256", sumHex)
 						rr := httptest.NewRecorder()
@@ -232,7 +234,7 @@ func TestWindowsAdversarialFileTransferConcurrency(t *testing.T) {
 	})
 
 	t.Run("aggregate staging cap under concurrent pushes", func(t *testing.T) {
-		s := newVZDisplayServer("adv-cap")
+		s := newVZDisplayServer(testVZDisplayToken)
 		defer s.close()
 		stagingDir := t.TempDir()
 		s.stagingDir = stagingDir
@@ -250,8 +252,9 @@ func TestWindowsAdversarialFileTransferConcurrency(t *testing.T) {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 				defer cancel()
-				req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/adv-cap/file/push?path=C:\\Cove\\files\\cap%d.bin", idx), bytes.NewReader(payload)).WithContext(ctx)
+				req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/file/push?path=C:\\Cove\\files\\cap%d.bin", idx), bytes.NewReader(payload)).WithContext(ctx)
 				req.RemoteAddr = "127.0.0.1:12345"
+				req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 				rr := httptest.NewRecorder()
 				s.handler().ServeHTTP(rr, req)
 				if rr.Code == http.StatusInsufficientStorage {
@@ -283,7 +286,7 @@ func TestWindowsAdversarialFileTransferConcurrency(t *testing.T) {
 }
 
 func TestWindowsAdversarialInputQueueFlood(t *testing.T) {
-	s := newVZDisplayServer("adv-flood")
+	s := newVZDisplayServer(testVZDisplayToken)
 	defer s.close()
 	s.session = "sess-flood"
 	s.frameTime = time.Now()
@@ -305,8 +308,9 @@ func TestWindowsAdversarialInputQueueFlood(t *testing.T) {
 			defer floodWG.Done()
 			i := 0
 			for !stopFlood.Load() {
-				req := httptest.NewRequest(http.MethodPost, "/adv-flood/input", strings.NewReader(fmt.Sprintf("pointer:%d,%d,1\nkbd:%d,1\nkbd:%d,0\n", i%1000, worker, 65+(i%26), 65+(i%26))))
+				req := httptest.NewRequest(http.MethodPost, "/input", strings.NewReader(fmt.Sprintf("pointer:%d,%d,1\nkbd:%d,1\nkbd:%d,0\n", i%1000, worker, 65+(i%26), 65+(i%26))))
 				req.RemoteAddr = "127.0.0.1:12345"
+				req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 				rr := httptest.NewRecorder()
 				s.handler().ServeHTTP(rr, req)
 				i++
@@ -328,8 +332,9 @@ func TestWindowsAdversarialInputQueueFlood(t *testing.T) {
 	stopFlood.Store(true)
 	floodWG.Wait()
 
-	req := httptest.NewRequest(http.MethodGet, "/adv-flood/control", nil)
+	req := httptest.NewRequest(http.MethodGet, "/control", nil)
 	req.RemoteAddr = "192.168.64.2:23456"
+	req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 	req.Header.Set("X-Session", "sess-flood")
 	rr := httptest.NewRecorder()
 	s.handler().ServeHTTP(rr, req)
@@ -354,7 +359,7 @@ func TestWindowsAdversarialInputQueueFlood(t *testing.T) {
 
 func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 	t.Run("non-subnet peer rejection and loopback management isolation", func(t *testing.T) {
-		s := newVZDisplayServer("adv-peer")
+		s := newVZDisplayServer(testVZDisplayToken)
 		defer s.close()
 		s.session = "sess-peer"
 		s.frameTime = time.Now()
@@ -375,8 +380,9 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 			{"loopback ipv6", "[::1]:54321", http.StatusOK},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				req := httptest.NewRequest(http.MethodGet, "/adv-peer/control", nil)
+				req := httptest.NewRequest(http.MethodGet, "/control", nil)
 				req.RemoteAddr = tt.addr
+				req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 				req.Header.Set("X-Session", "sess-peer")
 				rr := httptest.NewRecorder()
 				s.handler().ServeHTTP(rr, req)
@@ -391,14 +397,15 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 			method string
 			path   string
 		}{
-			{http.MethodGet, "/adv-peer/status"},
-			{http.MethodGet, "/adv-peer/frame"},
-			{http.MethodPost, "/adv-peer/input"},
-			{http.MethodPost, "/adv-peer/file/push?path=C:\\Cove\\files\\x.txt"},
-			{http.MethodGet, "/adv-peer/file/pull?path=C:\\Cove\\files\\x.txt"},
+			{http.MethodGet, "/status"},
+			{http.MethodGet, "/frame"},
+			{http.MethodPost, "/input"},
+			{http.MethodPost, "/file/push?path=C:\\Cove\\files\\x.txt"},
+			{http.MethodGet, "/file/pull?path=C:\\Cove\\files\\x.txt"},
 		} {
 			req := httptest.NewRequest(ep.method, ep.path, strings.NewReader("kbd:65,1"))
 			req.RemoteAddr = "192.168.64.2:54321"
+			req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 			rr := httptest.NewRecorder()
 			s.handler().ServeHTTP(rr, req)
 			if rr.Code != http.StatusForbidden {
@@ -408,14 +415,16 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 	})
 
 	t.Run("body size limit enforcement", func(t *testing.T) {
-		s := newVZDisplayServer("adv-body")
+		s := newVZDisplayServer(testVZDisplayToken)
 		defer s.close()
+		s.allowClipboard = true
 		s.stagingDir = t.TempDir()
 		s.session = "sess-body"
 
 		// /input > 1024 bytes -> 400
-		reqInput := httptest.NewRequest(http.MethodPost, "/adv-body/input", strings.NewReader(strings.Repeat("a", 1025)))
+		reqInput := httptest.NewRequest(http.MethodPost, "/input", strings.NewReader(strings.Repeat("a", 1025)))
 		reqInput.RemoteAddr = "127.0.0.1:12345"
+		reqInput.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		rrInput := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrInput, reqInput)
 		if rrInput.Code != http.StatusBadRequest {
@@ -423,17 +432,19 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		}
 
 		// /clipboard > vzMaxClipboard -> 413
-		reqClip := httptest.NewRequest(http.MethodPost, "/adv-body/clipboard", strings.NewReader(strings.Repeat("c", vzMaxClipboard+1)))
+		reqClip := httptest.NewRequest(http.MethodPost, "/clipboard", strings.NewReader(strings.Repeat("c", vzMaxClipboard+1)))
 		reqClip.RemoteAddr = "127.0.0.1:12345"
+		reqClip.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		rrClip := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrClip, reqClip)
 		if rrClip.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("oversized /clipboard status = %d, want 413", rrClip.Code)
 		}
 
-		// /<tok> frame > vzDisplayMaxFrame -> 400
-		reqFrame := httptest.NewRequest(http.MethodPost, "/adv-body", io.LimitReader(zeroReader{}, vzDisplayMaxFrame+1))
+		// / frame > vzDisplayMaxFrame -> 400
+		reqFrame := httptest.NewRequest(http.MethodPost, "/", io.LimitReader(zeroReader{}, vzDisplayMaxFrame+1))
 		reqFrame.RemoteAddr = "192.168.64.2:12345"
+		reqFrame.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		reqFrame.Header.Set("X-Session", "sess-body")
 		rrFrame := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrFrame, reqFrame)
@@ -442,9 +453,10 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		}
 
 		// /file/push with ContentLength > vzMaxFileTransfer -> 413
-		reqPush := httptest.NewRequest(http.MethodPost, "/adv-body/file/push?path=C:\\Cove\\files\\big.bin", strings.NewReader("x"))
+		reqPush := httptest.NewRequest(http.MethodPost, "/file/push?path=C:\\Cove\\files\\big.bin", strings.NewReader("x"))
 		reqPush.ContentLength = vzMaxFileTransfer + 1
 		reqPush.RemoteAddr = "127.0.0.1:12345"
+		reqPush.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		rrPush := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrPush, reqPush)
 		if rrPush.Code != http.StatusRequestEntityTooLarge {
@@ -461,9 +473,10 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 			done:    make(chan error, 1),
 		}
 		s.transfersMu.Unlock()
-		reqData := httptest.NewRequest(http.MethodPost, "/adv-body/file/data?id=pull-big", strings.NewReader("x"))
+		reqData := httptest.NewRequest(http.MethodPost, "/file/data?id=pull-big", strings.NewReader("x"))
 		reqData.ContentLength = vzMaxFileTransfer + 1
 		reqData.RemoteAddr = "192.168.64.2:12345"
+		reqData.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		reqData.Header.Set("X-Session", "sess-body")
 		rrData := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrData, reqData)
@@ -473,7 +486,7 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 	})
 
 	t.Run("session hijack protection", func(t *testing.T) {
-		s := newVZDisplayServer("adv-sess")
+		s := newVZDisplayServer(testVZDisplayToken)
 		defer s.close()
 		s.stagingDir = t.TempDir()
 		s.session = "legit-session"
@@ -481,8 +494,9 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		s.controlTime = time.Now()
 
 		// Hijacker polling /control while legit session is fresh -> 403.
-		reqCtrl := httptest.NewRequest(http.MethodGet, "/adv-sess/control", nil)
+		reqCtrl := httptest.NewRequest(http.MethodGet, "/control", nil)
 		reqCtrl.RemoteAddr = "192.168.64.2:12345"
+		reqCtrl.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		reqCtrl.Header.Set("X-Session", "attacker-session")
 		rrCtrl := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrCtrl, reqCtrl)
@@ -491,8 +505,9 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		}
 
 		// Missing X-Session on /control -> 400.
-		reqNoSess := httptest.NewRequest(http.MethodGet, "/adv-sess/control", nil)
+		reqNoSess := httptest.NewRequest(http.MethodGet, "/control", nil)
 		reqNoSess.RemoteAddr = "192.168.64.2:12345"
+		reqNoSess.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		rrNoSess := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrNoSess, reqNoSess)
 		if rrNoSess.Code != http.StatusBadRequest {
@@ -533,8 +548,9 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		defer s.closeTransfer(pullT)
 
 		// Attacker attempting GET /file/data on push transfer -> 403.
-		reqHijackGet := httptest.NewRequest(http.MethodGet, "/adv-sess/file/data?id=push-1", nil)
+		reqHijackGet := httptest.NewRequest(http.MethodGet, "/file/data?id=push-1", nil)
 		reqHijackGet.RemoteAddr = "192.168.64.2:12345"
+		reqHijackGet.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		reqHijackGet.Header.Set("X-Session", "attacker-session")
 		rrHijackGet := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrHijackGet, reqHijackGet)
@@ -543,8 +559,9 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		}
 
 		// Attacker attempting POST /file/data on pull transfer -> 403.
-		reqHijackPost := httptest.NewRequest(http.MethodPost, "/adv-sess/file/data?id=pull-1", bytes.NewReader(payload))
+		reqHijackPost := httptest.NewRequest(http.MethodPost, "/file/data?id=pull-1", bytes.NewReader(payload))
 		reqHijackPost.RemoteAddr = "192.168.64.2:12345"
+		reqHijackPost.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		reqHijackPost.Header.Set("X-Session", "attacker-session")
 		reqHijackPost.Header.Set("X-File-SHA256", sumHex)
 		rrHijackPost := httptest.NewRecorder()
@@ -554,8 +571,9 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		}
 
 		// Attacker attempting POST /file/status on push transfer -> 403.
-		reqHijackStatus := httptest.NewRequest(http.MethodPost, "/adv-sess/file/status?id=push-1&status=ok&sha256="+sumHex, nil)
+		reqHijackStatus := httptest.NewRequest(http.MethodPost, "/file/status?id=push-1&status=ok&sha256="+sumHex, nil)
 		reqHijackStatus.RemoteAddr = "192.168.64.2:12345"
+		reqHijackStatus.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		reqHijackStatus.Header.Set("X-Session", "attacker-session")
 		rrHijackStatus := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrHijackStatus, reqHijackStatus)
@@ -564,8 +582,9 @@ func TestWindowsAdversarialPeerBodyAndSessionSecurity(t *testing.T) {
 		}
 
 		// Legitimate session can still download and complete the push transfer.
-		reqLegitGet := httptest.NewRequest(http.MethodGet, "/adv-sess/file/data?id=push-1", nil)
+		reqLegitGet := httptest.NewRequest(http.MethodGet, "/file/data?id=push-1", nil)
 		reqLegitGet.RemoteAddr = "192.168.64.2:12345"
+		reqLegitGet.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		reqLegitGet.Header.Set("X-Session", "legit-session")
 		rrLegitGet := httptest.NewRecorder()
 		s.handler().ServeHTTP(rrLegitGet, reqLegitGet)

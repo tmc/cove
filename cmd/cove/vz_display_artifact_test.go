@@ -81,29 +81,35 @@ func TestVZAgentArtifactValidation(t *testing.T) {
 	}
 }
 
+const testVZDisplayToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 func TestVZAgentArtifactHTTP(t *testing.T) {
 	data := testVZAgentPE(t, pe.IMAGE_FILE_MACHINE_ARM64)
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
-	s := newVZDisplayServer("tok")
+	s := newVZDisplayServer(testVZDisplayToken)
 	s.agentArtifact = &vzAgentArtifact{manifest: vzAgentManifest{Version: "test", OS: "windows", Arch: "arm64", Size: len(data), SHA256: digest}, data: data}
 	for _, tt := range []struct {
-		name, method, path string
-		status             int
+		name, method, path, token string
+		status                    int
 	}{
-		{"binary", "GET", "/tok/screen.exe", 200},
-		{"manifest", "GET", "/tok/agent.json", 200},
-		{"head", "HEAD", "/tok/screen.exe", 200},
-		{"manifest head", "HEAD", "/tok/agent.json", 200},
-		{"post", "POST", "/tok/screen.exe", 405},
-		{"manifest post", "POST", "/tok/agent.json", 405},
-		{"wrong token", "GET", "/wrong/screen.exe", 404},
-		{"unsafe updater removed", "GET", "/tok/update.cmd", 404},
+		{"binary", "GET", "/screen.exe", testVZDisplayToken, 200},
+		{"manifest", "GET", "/agent.json", testVZDisplayToken, 200},
+		{"head", "HEAD", "/screen.exe", testVZDisplayToken, 200},
+		{"manifest head", "HEAD", "/agent.json", testVZDisplayToken, 200},
+		{"post", "POST", "/screen.exe", testVZDisplayToken, 405},
+		{"manifest post", "POST", "/agent.json", testVZDisplayToken, 405},
+		{"wrong token", "GET", "/screen.exe", "wrong", 401},
+		{"token in url path rejected", "GET", "/" + testVZDisplayToken + "/screen.exe", testVZDisplayToken, 404},
+		{"unsafe updater removed", "GET", "/update.cmd", testVZDisplayToken, 404},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(tt.method, tt.path, nil)
 			r.RemoteAddr = "192.168.64.2:1234"
+			if tt.token != "" {
+				r.Header.Set("Authorization", "Bearer "+tt.token)
+			}
 			s.handler().ServeHTTP(w, r)
 			if w.Code != tt.status {
 				t.Fatalf("status = %d, want %d", w.Code, tt.status)

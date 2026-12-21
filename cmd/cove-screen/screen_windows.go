@@ -25,6 +25,7 @@ import (
 	"unsafe"
 
 	"github.com/tmc/cove/internal/winclipboard"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 var (
@@ -265,11 +266,12 @@ func main() {
 	log.Sync()
 	preventSleep()
 
-	endpoint, err := readPushURL(outRoot)
+	cfg, err := readEndpointConfig(outRoot)
 	if err != nil {
-		fmt.Fprintf(log, "read PUSH.URL: %v\n", err)
+		fmt.Fprintf(log, "read ENDPOINT.JSON: %v\n", wintransport.RedactError(err))
 		return
 	}
+	endpoint := cfg.BaseURL()
 
 	transport := &http.Transport{
 		MaxIdleConns:        10,
@@ -277,16 +279,18 @@ func main() {
 		IdleConnTimeout:     90 * time.Second,
 		DisableKeepAlives:   false,
 	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   3 * time.Second,
+	client, err := cfg.NewHTTPClient(transport)
+	if err != nil {
+		fmt.Fprintf(log, "init display transport: %v\n", wintransport.RedactError(err))
+		return
 	}
+	client.Timeout = 3 * time.Second
 
 	commands := make(chan string, 64)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		pollInput(ctx, endpoint, session, commands)
+		pollInput(ctx, client.Transport, endpoint, session, commands)
 	}()
 	go func() {
 		defer wg.Done()

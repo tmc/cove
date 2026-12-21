@@ -26,7 +26,8 @@ func TestVZDisplayPasteClipboard(t *testing.T) {
 		{"invalid utf8", "\xff", true, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newVZDisplayServer("tok")
+			s := newVZDisplayServer(testVZDisplayToken)
+			s.allowClipboard = true
 			if tt.connected {
 				s.session = "guest"
 			}
@@ -62,10 +63,14 @@ func TestVZDisplayPasteClipboard(t *testing.T) {
 }
 
 func TestVZDisplayCopyClipboardOptIn(t *testing.T) {
-	s := newVZDisplayServer("tok")
+	s := newVZDisplayServer(testVZDisplayToken)
+	if err := s.pasteHostClipboard(); err == nil {
+		t.Fatal("paste accepted without clipboard opt-in")
+	}
 	if err := s.copyGuestClipboard(); err == nil || len(s.queuedCommands()) != 0 {
 		t.Fatal("copy accepted without opt-in")
 	}
+	s.allowClipboard = true
 	s.allowGuestClipboardHost = true
 	if err := s.copyGuestClipboard(); err == nil {
 		t.Fatal("copy accepted without a guest session")
@@ -80,13 +85,15 @@ func TestVZDisplayCopyClipboardOptIn(t *testing.T) {
 }
 
 func TestVZDisplayCopyUnchangedGuestClipboard(t *testing.T) {
-	s := newVZDisplayServer("tok")
+	s := newVZDisplayServer(testVZDisplayToken)
+	s.allowClipboard = true
 	s.allowGuestClipboardHost = true
 	s.clipboardText = "guest text"
 	var copied string
 	s.setHostClipboard = func(text string) error { copied = text; return nil }
-	r := httptest.NewRequest("POST", "/tok/clipboard", strings.NewReader("guest text"))
+	r := httptest.NewRequest("POST", "/clipboard", strings.NewReader("guest text"))
 	r.RemoteAddr = "192.168.64.2:1234"
+	r.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 	w := httptest.NewRecorder()
 	s.handler().ServeHTTP(w, r)
 	if w.Code != 200 || copied != "guest text" {
@@ -95,7 +102,8 @@ func TestVZDisplayCopyUnchangedGuestClipboard(t *testing.T) {
 }
 
 func TestVZDisplayClipboardPostWakesControlWait(t *testing.T) {
-	s := newVZDisplayServer("tok")
+	s := newVZDisplayServer(testVZDisplayToken)
+	s.allowClipboard = true
 	s.session = "sess-clip-wake"
 	s.needKeyframe.Store(false)
 	s.setHostClipboard = func(string) error { return nil }
@@ -106,8 +114,9 @@ func TestVZDisplayClipboardPostWakesControlWait(t *testing.T) {
 	var body string
 	go func() {
 		defer close(done)
-		req := httptest.NewRequest(http.MethodGet, "/tok/control?wait=1", nil)
+		req := httptest.NewRequest(http.MethodGet, "/control?wait=1", nil)
 		req.RemoteAddr = "192.168.64.2:54321"
+		req.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 		req.Header.Set("X-Session", "sess-clip-wake")
 		rr := httptest.NewRecorder()
 		t0 := time.Now()
@@ -117,7 +126,8 @@ func TestVZDisplayClipboardPostWakesControlWait(t *testing.T) {
 	}()
 
 	time.Sleep(10 * time.Millisecond)
-	post := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("wake-me"))
+	post := httptest.NewRequest(http.MethodPost, "/clipboard", strings.NewReader("wake-me"))
+	post.Header.Set("Authorization", "Bearer "+testVZDisplayToken)
 	post.RemoteAddr = "127.0.0.1:12345"
 	rrPost := httptest.NewRecorder()
 	handler.ServeHTTP(rrPost, post)

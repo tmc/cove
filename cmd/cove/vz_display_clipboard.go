@@ -8,6 +8,9 @@ import (
 )
 
 func (s *vzDisplayServer) pasteHostClipboard() error {
+	if !s.allowClipboard {
+		return fmt.Errorf("enable -clipboard to share clipboard with Windows")
+	}
 	if s.getHostClipboard == nil {
 		return fmt.Errorf("host clipboard unavailable")
 	}
@@ -39,8 +42,8 @@ func (s *vzDisplayServer) pasteHostClipboard() error {
 }
 
 func (s *vzDisplayServer) copyGuestClipboard() error {
-	if !s.allowGuestClipboardHost {
-		return fmt.Errorf("enable -clipboard-guest-to-host to copy Windows text to Mac")
+	if !s.allowClipboard || !s.allowGuestClipboardHost {
+		return fmt.Errorf("enable -clipboard and -clipboard-guest-to-host to copy Windows text to Mac")
 	}
 	s.mu.Lock()
 	if s.session == "" {

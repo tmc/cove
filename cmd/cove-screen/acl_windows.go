@@ -41,14 +41,19 @@ func applyProtectedDACL(path, sddl string) error {
 }
 
 func hardenPushURL(dir string) error {
-	path := filepath.Join(dir, "PUSH.URL")
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	for _, name := range []string{"ENDPOINT.JSON", "PUSH.URL"} {
+		path := filepath.Join(dir, name)
+		if _, err := os.Stat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("stat %s: %w", name, err)
 		}
-		return fmt.Errorf("stat PUSH.URL: %w", err)
+		if err := applyProtectedDACL(path, pushURLFileSDDL); err != nil {
+			return err
+		}
 	}
-	return applyProtectedDACL(path, pushURLFileSDDL)
+	return nil
 }
 
 func hardenStagedAgent(stagedExe string) error {

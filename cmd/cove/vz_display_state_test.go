@@ -31,7 +31,7 @@ func TestVZDisplayConnectionState(t *testing.T) {
 		})
 	}
 	waitMsg := vzDisplayStateMessage("waiting-for-agent")
-	if !strings.Contains(waitMsg, "cove-screen") || !strings.Contains(waitMsg, "PUSH.URL") {
+	if !strings.Contains(waitMsg, "cove-screen") || !strings.Contains(waitMsg, "ENDPOINT.JSON") {
 		t.Fatalf("waiting-for-agent message missing actionable cove-screen hint: %q", waitMsg)
 	}
 }

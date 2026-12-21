@@ -75,6 +75,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"io"
@@ -436,7 +437,7 @@ func qemuAgentClientForVMDir(vmDir string) (*agentstate.AgentClient, error) {
 		return nil, fmt.Errorf("read qemu agent token: %w", err)
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
-	if err != nil && !os.IsNotExist(err) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read qemu agent tls pin: %w", err)
 	}
 	return qemuAgentClientWithCredentials(address, pin, token)
@@ -454,7 +455,7 @@ func qemuAgentClient(address string) (*agentstate.AgentClient, error) {
 	var pin string
 	if vmDir != "" {
 		pin, err = wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("read qemu agent tls pin: %w", err)
 		}
 	}
@@ -493,7 +494,7 @@ func qemuUserAgentClientForVMDir(vmDir string) (*agentstate.UserAgentClient, err
 		return nil, fmt.Errorf("read qemu user agent token: %w", err)
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
-	if err != nil && !os.IsNotExist(err) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read qemu user agent tls pin: %w", err)
 	}
 	return qemuUserAgentClientWithCredentials(address, pin, token)

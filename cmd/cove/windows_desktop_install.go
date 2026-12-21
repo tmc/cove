@@ -250,7 +250,7 @@ copy /y %media%\EFI\BOOT\BOOTAA64.EFI S:\EFI\Microsoft\Boot\bootmgfw.efi || exit
 copy /y %media%\EFI\BOOT\BOOTAA64.EFI S:\EFI\BOOT\BOOTAA64.EFI || exit /b 1
 mkdir W:\Cove || exit /b 1
 copy /y %media%\screen.exe W:\Cove\screen.exe || exit /b 1
-copy /y %media%\PUSH.URL W:\Cove\PUSH.URL || exit /b 1
+copy /y %media%\ENDPOINT.JSON W:\Cove\ENDPOINT.JSON || exit /b 1
 if not exist W:\Windows\Panther mkdir W:\Windows\Panther
 copy /y %media%\unattend.xml W:\Windows\Panther\unattend.xml || exit /b 1
 copy /y %media%\cove.cmd "W:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\cove.cmd" || exit /b 1

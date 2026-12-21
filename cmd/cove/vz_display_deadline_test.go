@@ -25,15 +25,15 @@ func (w vzShortReadDeadline) SetReadDeadline(d time.Time) error {
 func TestVZDisplayFileReadDeadline(t *testing.T) {
 	for _, mode := range []string{"push", "pull"} {
 		t.Run(mode, func(t *testing.T) {
-			s := newVZDisplayServer("tok")
+			s := newVZDisplayServer(testVZDisplayToken)
 			defer s.close()
 			s.session = "session"
 			s.frameTime = time.Now()
 			s.stagingDir = t.TempDir()
-			path := "/tok/file/push?path=C:%5CCove%5Cfiles%5Ca.bin"
+			path := "/file/push?path=C:%5CCove%5Cfiles%5Ca.bin"
 			if mode == "pull" {
 				s.transfers["t"] = &vzFileTransfer{id: "t", mode: "pull", session: "session", done: make(chan error, 1)}
-				path = "/tok/file/data?id=t"
+				path = "/file/data?id=t"
 			}
 			deadline := make(chan time.Duration, 1)
 			finished := make(chan struct{})
@@ -48,7 +48,7 @@ func TestVZDisplayFileReadDeadline(t *testing.T) {
 			}
 			defer conn.Close()
 			conn.SetDeadline(time.Now().Add(3 * time.Second))
-			if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\nX-Session: session\r\n\r\nab", path); err != nil {
+			if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer %s\r\nContent-Length: 10\r\nX-Session: session\r\n\r\nab", path, testVZDisplayToken); err != nil {
 				t.Fatal(err)
 			}
 			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)

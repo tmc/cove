@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -42,6 +43,7 @@ import (
 	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
 	"github.com/tmc/apple/objectivec"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 const (
@@ -195,6 +197,7 @@ type vzDisplayServer struct {
 
 	exportDir               string
 	guestRoot               string
+	allowClipboard          bool
 	allowGuestClipboardHost bool
 	agentArtifact           *vzAgentArtifact
 
@@ -240,30 +243,38 @@ func newVZDisplayServer(token string) *vzDisplayServer {
 }
 
 // handler routes guest-facing endpoints and loopback management endpoints.
+// Every route requires an allowed peer (loopback or VZ NAT 192.168.64.0/24)
+// and Authorization: Bearer <token>; tokens are never accepted in URLs.
 func (s *vzDisplayServer) handler() http.Handler {
 	mux := http.NewServeMux()
-	base := "/" + s.token
-	mux.HandleFunc(base, s.handleFrame)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleFrame(w, r)
+	})
 	if s.playAudio != nil {
-		mux.HandleFunc(base+"/audio", s.handleAudio)
+		mux.HandleFunc("/audio", s.handleAudio)
 	}
-	mux.HandleFunc(base+"/control", s.handleControl)
-	mux.HandleFunc(base+"/status", s.handleStatus)
-	mux.HandleFunc(base+"/frame", s.handleGetFrame)
-	mux.HandleFunc(base+"/input", s.handleInput)
-	mux.HandleFunc(base+"/clipboard", s.handleClipboard)
-	mux.HandleFunc(base+"/file/push", s.handleFilePush)
-	mux.HandleFunc(base+"/file/pull", s.handleFilePull)
-	mux.HandleFunc(base+"/file/data", s.handleFileData)
-	mux.HandleFunc(base+"/file/status", s.handleFileStatus)
-	mux.HandleFunc(base+"/screen.exe", s.handleDownloadScreen)
-	mux.HandleFunc(base+"/agent.json", s.handleAgentManifest)
+	mux.HandleFunc("/control", s.handleControl)
+	mux.HandleFunc("/status", s.handleStatus)
+	mux.HandleFunc("/frame", s.handleGetFrame)
+	mux.HandleFunc("/input", s.handleInput)
+	mux.HandleFunc("/clipboard", s.handleClipboard)
+	mux.HandleFunc("/file/push", s.handleFilePush)
+	mux.HandleFunc("/file/pull", s.handleFilePull)
+	mux.HandleFunc("/file/data", s.handleFileData)
+	mux.HandleFunc("/file/status", s.handleFileStatus)
+	mux.HandleFunc("/screen.exe", s.handleDownloadScreen)
+	mux.HandleFunc("/agent.json", s.handleAgentManifest)
+	authed := wintransport.RequireBearerAuth(s.token, mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedPeerRequest(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		authed.ServeHTTP(w, r)
 	})
 }
 
@@ -490,6 +501,10 @@ func setDarwinClipboard(text string) error {
 }
 
 func (s *vzDisplayServer) handleClipboard(w http.ResponseWriter, r *http.Request) {
+	if !s.allowClipboard {
+		http.Error(w, "clipboard sharing disabled (enable with -clipboard)", http.StatusForbidden)
+		return
+	}
 	isLoop := isLoopbackRequest(r)
 
 	switch r.Method {
@@ -1812,41 +1827,52 @@ func withGuestRoot(root string) vzDisplayOption {
 	}
 }
 
-func withGuestClipboardHost(allow bool) vzDisplayOption {
+func withClipboard(allow bool) vzDisplayOption {
 	return func(s *vzDisplayServer) {
-		s.allowGuestClipboardHost = allow
+		s.allowClipboard = allow
 	}
 }
 
-func newVZDisplayFlagSet(name string, audio *bool) (*flag.FlagSet, *string, *string, *string, *string, *time.Duration, *string, *string, *bool, *string, *string, *string) {
+func withGuestClipboardHost(allow bool) vzDisplayOption {
+	return func(s *vzDisplayServer) {
+		s.allowGuestClipboardHost = allow
+		if allow {
+			s.allowClipboard = true
+		}
+	}
+}
+
+func newVZDisplayFlagSet(name string, audio *bool, clipboard *bool) (*flag.FlagSet, *string, *string, *string, *string, *time.Duration, *string, *string, *bool, *string, *string, *string) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.BoolVar(audio, "audio", false, "play cove-audio stereo PCM with ffplay")
+	fs.BoolVar(clipboard, "clipboard", false, "enable opt-in clipboard sharing in the viewer (default: false)")
 	vm := fs.String("vm", "", "registered VM name")
 	vmDirFlag := fs.String("vm-dir", "", "VM state directory (bypasses the -vm registration lookup)")
-	tokenFlag := fs.String("token", "", "URL path token of at least 32 hex characters (default: <vmDir>/token, else a random token saved there)")
+	tokenFileFlag := fs.String("token-file", "", "path to file containing Bearer auth token of at least 32 hex characters (default: <vmDir>/display-endpoint.json)")
 	listen := fs.String("listen", vzDisplayDefault, "host address for the guest frame receiver (falls back to all interfaces if the VZ gateway is not up yet)")
 	refresh := fs.Duration("refresh", 16*time.Millisecond, "window refresh interval")
 	exportDirFlag := fs.String("export-dir", "", "host export directory for pulled files (default: <vmDir>/export or ./export)")
 	guestRootFlag := fs.String("guest-root", vzDisplayGuestRoot, "allowed guest filesystem root for pushed files")
-	clipboardGuestFlag := fs.Bool("clipboard-guest-to-host", false, "allow guest to overwrite host clipboard (default: false)")
+	clipboardGuestFlag := fs.Bool("clipboard-guest-to-host", false, "allow guest to overwrite host clipboard (default: false; implies -clipboard)")
 	agentFile := fs.String("agent-file", "", "Windows ARM64 agent executable to offer for download")
 	agentSHA256 := fs.String("agent-sha256", "", "required SHA-256 of the selected agent executable")
 	agentVersion := fs.String("agent-version", "", "version of the selected agent executable")
-	return fs, vm, vmDirFlag, tokenFlag, listen, refresh, exportDirFlag, guestRootFlag, clipboardGuestFlag, agentFile, agentSHA256, agentVersion
+	return fs, vm, vmDirFlag, tokenFileFlag, listen, refresh, exportDirFlag, guestRootFlag, clipboardGuestFlag, agentFile, agentSHA256, agentVersion
 }
 
 func printVZDisplayUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: cove vz-display [flags]")
 	fmt.Fprintln(w, "\nOpen the Windows-on-VZ display viewer and guest capture receiver.")
 	fmt.Fprintln(w, "\nFlags:")
-	fs, _, _, _, _, _, _, _, _, _, _, _ := newVZDisplayFlagSet("vz-display", new(bool))
+	fs, _, _, _, _, _, _, _, _, _, _, _ := newVZDisplayFlagSet("vz-display", new(bool), new(bool))
 	fs.SetOutput(w)
 	fs.PrintDefaults()
 }
 
 func runVZDisplayCommand(env commandEnv, name string, args []string) int {
 	var audio bool
-	fs, vm, vmDirFlag, tokenFlag, listen, refresh, exportDirFlag, guestRootFlag, clipboardGuestFlag, agentFile, agentSHA256, agentVersion := newVZDisplayFlagSet(name, &audio)
+	var clipboard bool
+	fs, vm, vmDirFlag, tokenFileFlag, listen, refresh, exportDirFlag, guestRootFlag, clipboardGuestFlag, agentFile, agentSHA256, agentVersion := newVZDisplayFlagSet(name, &audio, &clipboard)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
@@ -1872,7 +1898,7 @@ func runVZDisplayCommand(env commandEnv, name string, args []string) int {
 		fmt.Fprintf(env.Stderr, "vz-display: %v\n", err)
 		return 2
 	}
-	token, err := resolveVZDisplayToken(dir, *tokenFlag)
+	token, err := resolveVZDisplayTokenFromFile(dir, *tokenFileFlag)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "vz-display: %v\n", err)
 		return 1
@@ -1883,6 +1909,7 @@ func runVZDisplayCommand(env commandEnv, name string, args []string) int {
 	opts := []vzDisplayOption{
 		func(s *vzDisplayServer) { s.agentArtifact = artifact },
 		withGuestRoot(*guestRootFlag),
+		withClipboard(clipboard),
 		withGuestClipboardHost(*clipboardGuestFlag),
 	}
 	if audio {
@@ -1929,11 +1956,26 @@ func resolveVZDisplayDir(vm, vmDir string) (dir, name string, err error) {
 	return dir, vm, nil
 }
 
-// resolveVZDisplayToken returns the URL path token for the frame receiver. An
+func resolveVZDisplayTokenFromFile(vmDir, tokenFile string) (string, error) {
+	if strings.TrimSpace(tokenFile) != "" {
+		tok, err := wintransport.ReadTokenFile(tokenFile)
+		if err != nil {
+			return "", err
+		}
+		if err := validateVZDisplayToken(tok); err != nil {
+			return "", fmt.Errorf("%s: %w", tokenFile, err)
+		}
+		return tok, nil
+	}
+	if ep, err := wintransport.ReadEndpointConfig(wintransport.DisplayEndpointPath(vmDir)); err == nil {
+		return ep.Token, nil
+	}
+	return resolveVZDisplayToken(vmDir, "")
+}
+
+// resolveVZDisplayToken returns the Bearer token for the frame receiver. An
 // explicit token wins; otherwise it reads <vmDir>/token, and when that is
-// absent mints a random token and persists it there (0600) so repeat runs and
-// a guest disk pre-baked with PUSH.URL keep connecting with no filesystem
-// change.
+// absent mints a random token and persists it there (0600).
 func resolveVZDisplayToken(vmDir, flagToken string) (string, error) {
 	if flagToken != "" {
 		if err := validateVZDisplayToken(flagToken); err != nil {
@@ -2125,18 +2167,29 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		}
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	pushURL := fmt.Sprintf("http://%s:%d/%s", vzDisplayGateway, port, token)
-	pushPath := filepath.Join(vmDir, "PUSH.URL")
-	if err := atomicWriteFileCleanup(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write PUSH.URL: %w", err)
+	listenURL := fmt.Sprintf("https://%s:%d", vzDisplayGateway, port)
+	ep, certPEM, keyPEM, err := wintransport.EnsureDisplayEndpoint(vmDir, listenURL)
+	if err != nil {
+		return fmt.Errorf("ensure display tls endpoint: %w", err)
+	}
+	if ep.Token != token {
+		ep.Token = token
+		if err := wintransport.WriteEndpointConfig(wintransport.DisplayEndpointPath(vmDir), ep); err != nil {
+			return fmt.Errorf("write display-endpoint.json: %w", err)
+		}
+	}
+	srvTLS, err := wintransport.ServerTLSConfig(certPEM, keyPEM)
+	if err != nil {
+		return fmt.Errorf("configure display tls: %w", err)
 	}
 	httpServer := newVZDisplayHTTPServer(server.handler())
-	go httpServer.Serve(listener)
+	httpServer.TLSConfig = srvTLS
+	go httpServer.Serve(tls.NewListener(listener, srvTLS))
 	defer httpServer.Close()
 
 	if loopbackListener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
 		defer loopbackListener.Close()
-		go httpServer.Serve(loopbackListener)
+		go httpServer.Serve(tls.NewListener(loopbackListener, srvTLS))
 	}
 
 	input := &vzDisplayInput{server: server}

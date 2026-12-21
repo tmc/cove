@@ -31,7 +31,7 @@ func stageAgent(ctx context.Context, client *http.Client, root *os.Root, endpoin
 	}
 	digest = hex.EncodeToString(want)
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Host == "" || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", fmt.Errorf("invalid agent endpoint")
 	}
 	c := *client

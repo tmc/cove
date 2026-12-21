@@ -285,7 +285,7 @@ func init() {
 	// Rosetta for Linux
 	flag.BoolVar(&enableRosetta, "rosetta", true, "enable Rosetta translation support when running Linux VMs")
 	// Clipboard sharing
-	flag.BoolVar(&enableClipboard, "clipboard", true, "enable host↔guest clipboard sharing via SPICE agent (requires spice-vdagent in guest; macOS 15+ for macOS guests)")
+	flag.BoolVar(&enableClipboard, "clipboard", false, "enable host↔guest clipboard sharing via SPICE agent (opt-in; requires spice-vdagent in guest; macOS 15+ for macOS guests)")
 	flag.BoolVar(&windowsDisposable, "windows-disposable", false, "run Windows VZ with temporary ASIF disk writes and fresh EFI variables (macOS 27 SDK)")
 	flag.StringVar(&windowsBackendMode, "windows-backend", "qemu", "Windows VM backend: qemu or vz")
 	flag.StringVar(&windowsDisplaySizeFlag, "windows-display-size", "", "Windows guest display size WxH (default 1280x800; overrides COVE_QEMU_DISPLAY_SIZE)")

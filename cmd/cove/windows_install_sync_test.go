@@ -7,12 +7,20 @@ import (
 	"testing"
 
 	"github.com/tmc/cove/internal/vmrun"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 func TestWriteInstallerConfiguration(t *testing.T) {
+	testEP := wintransport.EndpointConfig{
+		Version:    1,
+		URL:        "https://192.168.64.1:49191",
+		Token:      strings.Repeat("a1", 32),
+		CertSHA256: strings.Repeat("b2", 32),
+		Generation: 1,
+	}
 	for _, tt := range []struct{ name, blocked, wantError string }{
 		{"success", "", ""},
-		{"endpoint write", "PUSH.URL", "write media endpoint"},
+		{"endpoint write", "ENDPOINT.JSON", "write media endpoint"},
 		{"completion tag removal", "APPLIED.TAG", "clear media completion tag"},
 		{"install tag write", "INSTALL.TAG", "write media install tag"},
 	} {
@@ -31,7 +39,7 @@ func TestWriteInstallerConfiguration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := writeInstallerConfiguration(dir, "http://guest-endpoint/token")
+			err := writeInstallerConfiguration(dir, testEP)
 			if tt.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 					t.Fatalf("error = %v, want %q", err, tt.wantError)
@@ -41,9 +49,9 @@ func TestWriteInstallerConfiguration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := os.ReadFile(filepath.Join(dir, "PUSH.URL"))
-			if err != nil || string(got) != "http://guest-endpoint/token\n" {
-				t.Fatalf("endpoint = %q, %v", got, err)
+			got, err := wintransport.ReadEndpointConfig(filepath.Join(dir, "ENDPOINT.JSON"))
+			if err != nil || got != testEP {
+				t.Fatalf("endpoint = %+v, %v", got, err)
 			}
 			if _, err := os.Stat(filepath.Join(dir, "APPLIED.TAG")); !os.IsNotExist(err) {
 				t.Fatalf("completion tag remains: %v", err)

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,14 +19,20 @@ func runStageAgent(args []string) int {
 		return 1
 	}
 	defer root.Close()
-	endpoint, err := readPushURL(root)
+	cfg, err := readEndpointConfig(root)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read agent endpoint:", err)
 		return 1
 	}
+	client, err := cfg.NewHTTPClient(nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "init agent transport:", err)
+		return 1
+	}
+	client.Timeout = time.Minute
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	path, err := stageAgent(ctx, &http.Client{Timeout: time.Minute}, root, endpoint, args[1], args[2])
+	path, err := stageAgent(ctx, client, root, cfg.BaseURL(), args[1], args[2])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

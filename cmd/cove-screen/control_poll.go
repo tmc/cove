@@ -9,8 +9,15 @@ import (
 	"time"
 )
 
-func pollInput(ctx context.Context, endpoint, session string, commands chan<- string) {
-	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
+func pollInput(ctx context.Context, transport http.RoundTripper, endpoint, session string, commands chan<- string) {
+	if transport == nil {
+		transport = &http.Transport{}
+	}
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	defer client.CloseIdleConnections()
 	for ctx.Err() == nil {
 		cmds, err := pollCommands(ctx, client, endpoint, session)

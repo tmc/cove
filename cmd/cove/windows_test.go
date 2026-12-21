@@ -15,6 +15,7 @@ import (
 	privvz "github.com/tmc/apple/private/virtualization"
 	vz "github.com/tmc/apple/virtualization"
 	"github.com/tmc/cove/internal/vmrun"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 func TestParseWindowsGraphicsMode(t *testing.T) {
@@ -570,7 +571,14 @@ func TestEnsureWindowsVZInstallerMediaISOvsDMG(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "installer-working.dmg")); !os.IsNotExist(err) {
 			t.Fatalf("unexpected installer-working.dmg created for .iso input: %v", err)
 		}
-		if err := syncInstallerMedia(got, "http://192.168.64.1:49191/token"); err != nil {
+		testEP := wintransport.EndpointConfig{
+			Version:    1,
+			URL:        "https://192.168.64.1:49191",
+			Token:      strings.Repeat("a1", 32),
+			CertSHA256: strings.Repeat("b2", 32),
+			Generation: 1,
+		}
+		if err := syncInstallerMedia(got, testEP); err != nil {
 			t.Fatalf("syncInstallerMedia(iso): %v", err)
 		}
 	})

@@ -48,9 +48,9 @@ func TestStageAgent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tt.name == "redirect" {
-					http.Redirect(w, r, "/secret-token/other", http.StatusFound)
+					http.Redirect(w, r, "/other", http.StatusFound)
 					return
 				}
 				if tt.name == "http error" {
@@ -58,7 +58,7 @@ func TestStageAgent(t *testing.T) {
 					return
 				}
 				switch r.URL.Path {
-				case "/secret-token/agent.json":
+				case "/agent.json":
 					if tt.name == "large manifest" {
 						w.Write([]byte(strings.Repeat(" ", 4097)))
 						return
@@ -75,7 +75,7 @@ func TestStageAgent(t *testing.T) {
 						m.Size = maxAgentArtifact + 1
 					}
 					json.NewEncoder(w).Encode(m)
-				case "/secret-token/screen.exe":
+				case "/screen.exe":
 					body := data
 					if tt.name == "truncated" {
 						w.Header().Set("Content-Length", strconv.Itoa(len(data)))
@@ -96,7 +96,7 @@ func TestStageAgent(t *testing.T) {
 			if tt.name == "canceled" {
 				cancel()
 			}
-			path, err := stageAgent(ctx, srv.Client(), root, srv.URL+"/secret-token", "test", digest)
+			path, err := stageAgent(ctx, srv.Client(), root, srv.URL, "test", digest)
 			if tt.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.want) {
 					t.Fatalf("error = %v, want %q", err, tt.want)
