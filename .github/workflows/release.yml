@@ -51,14 +51,14 @@ jobs:
           GOARCH: arm64
           CGO_ENABLED: "0"
         run: |
-          go build ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio ./internal/winclipboard
-          go vet ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio ./internal/winclipboard
-          go test -c -o "$RUNNER_TEMP/" ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio
+          go build ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio ./internal/winclipboard ./internal/wintransport
+          go vet ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio ./internal/winclipboard ./internal/wintransport
+          go test -c -o "$RUNNER_TEMP/" ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio ./internal/winclipboard ./internal/wintransport
 
       - name: Race tests
         run: |
           go test -race ./agentsandbox ./internal/... ./cmd/cove-screen ./cmd/cove-windows-tools ./cmd/vz-agent ./cmd/cove-audio
-          go test -race ./cmd/cove -run 'Test(VZDisplay|VZLaunch|WindowsMachineIdentifier|CloneVMWindows|Screenshot|Headless|GUI)'
+          go test -race ./cmd/cove -run 'Test(VZDisplay|VZLaunch|Windows|CloneVMWindows|Screenshot|Headless|GUI)'
 
       - name: Test
         run: go test ./... -count=1
