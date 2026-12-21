@@ -12,11 +12,10 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/tmc/cove/internal/wintransport"
 	pb "github.com/tmc/cove/proto/agentpb"
 	"github.com/tmc/cove/proto/agentpbconnect"
 	controlpb "github.com/tmc/cove/proto/controlpb"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 type qemuAttachTestGuest struct {
@@ -55,15 +54,26 @@ func (g *qemuAttachTestGuest) SignalExec(ctx context.Context, req *connect.Reque
 
 func newQEMUAttachTestHandler(t *testing.T) (*windowsQEMUControlHandler, *qemuAttachTestGuest) {
 	t.Helper()
-	g := &qemuAttachTestGuest{start: make(chan *pb.ExecRequest, 1), resize: make(chan *pb.ResizeExecTTYRequest, 1), signal: make(chan *pb.SignalExecRequest, 1), disconnected: make(chan struct{})}
-	_, handler := agentpbconnect.NewAgentHandler(g)
-	server := httptest.NewServer(h2c.NewHandler(handler, &http2.Server{}))
-	t.Cleanup(server.Close)
-	addr := server.Listener.Addr().(*net.TCPAddr)
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "qemu"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	creds, err := wintransport.EnsureAgentCredentials(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsCfg, err := wintransport.ServerTLSConfig(creds.Daemon.CertPEM, creds.Daemon.KeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &qemuAttachTestGuest{start: make(chan *pb.ExecRequest, 1), resize: make(chan *pb.ResizeExecTTYRequest, 1), signal: make(chan *pb.SignalExecRequest, 1), disconnected: make(chan struct{})}
+	_, handler := agentpbconnect.NewAgentHandler(g)
+	server := httptest.NewUnstartedServer(wintransport.RequireBearerAuth(creds.Daemon.Token, handler))
+	server.TLS = tlsCfg
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	addr := server.Listener.Addr().(*net.TCPAddr)
 	data, _ := json.Marshal(windowsQEMUMetadata{AgentHostAddress: "127.0.0.1", AgentHostPort: addr.Port})
 	if err := os.WriteFile(filepath.Join(dir, "qemu", "metadata.json"), data, 0600); err != nil {
 		t.Fatal(err)
