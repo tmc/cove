@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tmc/cove/internal/vmconfig"
+	"github.com/tmc/cove/internal/vmrun"
 	winsetup "github.com/tmc/cove/internal/windows"
 	"github.com/tmc/cove/internal/wintransport"
 )
@@ -281,5 +282,95 @@ func TestWindowsSupportBundleRedactsAllSecrets(t *testing.T) {
 		if strings.Contains(all, secret) {
 			t.Fatalf("support bundle leaked secret %q", secret)
 		}
+	}
+}
+
+func TestWindowsSecurityQEMUAgentClientsFailClosedWithoutTLSPin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	vmDir := vmconfig.Path("win-qemu-failclosed")
+	if err := os.MkdirAll(filepath.Join(vmDir, "qemu"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	daemonTok := strings.Repeat("a", 64)
+	userTok := strings.Repeat("b", 64)
+	if err := os.WriteFile(filepath.Join(vmDir, "agent-daemon.token"), []byte(daemonTok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vmDir, "agent-user.token"), []byte(userTok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"backend":"qemu-hvf","agentHostAddress":"127.0.0.1","agentHostPort":41024,"agentGuestPort":1024,"userAgentHostAddress":"127.0.0.1","userAgentHostPort":41025,"userAgentGuestPort":1025}`
+	if err := os.WriteFile(filepath.Join(vmDir, "qemu", "metadata.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if c, err := qemuAgentClientForVMDir(vmDir); err == nil {
+		c.Close()
+		t.Fatal("qemuAgentClientForVMDir succeeded without TLS pin")
+	}
+	if c, err := qemuUserAgentClientForVMDir(vmDir); err == nil {
+		c.Close()
+		t.Fatal("qemuUserAgentClientForVMDir succeeded without TLS pin")
+	}
+	if c, err := qemuAgentClient("127.0.0.1:41024"); err == nil {
+		c.Close()
+		t.Fatal("qemuAgentClient succeeded without TLS pin")
+	}
+	if c, err := qemuUserAgentClient("127.0.0.1:41025"); err == nil {
+		c.Close()
+		t.Fatal("qemuUserAgentClient succeeded without TLS pin")
+	}
+
+	// Provisioning per-VM TLS certs allows pinned client creation.
+	if _, err := wintransport.EnsureAgentCredentials(vmDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []func() (interface{ Close() }, error){
+		func() (interface{ Close() }, error) { return qemuAgentClientForVMDir(vmDir) },
+		func() (interface{ Close() }, error) { return qemuUserAgentClientForVMDir(vmDir) },
+		func() (interface{ Close() }, error) { return qemuAgentClient("127.0.0.1:41024") },
+		func() (interface{ Close() }, error) { return qemuUserAgentClient("127.0.0.1:41025") },
+	} {
+		c, err := fn()
+		if err != nil {
+			t.Fatalf("client creation with TLS pin failed: %v", err)
+		}
+		c.Close()
+	}
+}
+
+func TestWindowsSecurityRunBlocksUnrotatedCloneWhileParentRunning(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	parentDir := vmconfig.Path("win-run-parent")
+	childDir := vmconfig.Path("win-run-child")
+	for _, d := range []string{parentDir, childDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "windows-disk.img"), []byte("disk"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rotateClonedWindowsCredentials(parentDir, childDir, "win-run-parent"); err != nil {
+		t.Fatalf("rotateClonedWindowsCredentials: %v", err)
+	}
+
+	parentLock, err := acquireRuntimeRunLock(parentDir, defaultRunHooks())
+	if err != nil {
+		t.Fatalf("acquire parent run.lock: %v", err)
+	}
+	defer parentLock.Release()
+
+	oldDisposable := windowsDisposable
+	windowsDisposable = false
+	defer func() { windowsDisposable = oldDisposable }()
+
+	err = runWindowsVMWithConfig(vmrun.RunConfig{WindowsBackendMode: "vz"}, vmrun.HostConfig{VMDir: childDir}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "unrotated guest credentials") {
+		t.Fatalf("runWindowsVMWithConfigLocked error = %v, want unrotated guest credentials rejection", err)
 	}
 }

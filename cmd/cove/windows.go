@@ -608,6 +608,12 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 	}()
 	noteVMRuntimePhase(hc.VMDir, "starting", "configuring")
 
+	if !windowsDisposable {
+		if err := checkWindowsCloneCredentialsReady(hc.VMDir); err != nil {
+			return err
+		}
+	}
+
 	if backend, err := resolveWindowsBackend(rc.WindowsBackendMode, hc.VMDir, windowsBackendExplicit); err != nil {
 		return err
 	} else if backend == windowsBackendQEMU {
