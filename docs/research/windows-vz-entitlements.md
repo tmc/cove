@@ -19,10 +19,53 @@ The follow-up test on the same macOS build used the public signature.
 `csrutil status` reported a custom configuration with debugging restrictions
 disabled. This run does not establish behavior under stock SIP settings.
 
+### Stock SIP and clean-Mac qualification prerequisites
+
+On the current development host (`Mac16,8`, macOS 27.2.1 / 26B131):
+
+- `csrutil status` reports `unknown (Custom Configuration)` with
+  `Debugging Restrictions: disabled`. Host SIP must never be weakened for
+  testing, and this machine cannot satisfy stock-SIP qualification.
+- `Developer ID Application` signing identities and `xcrun notarytool` 1.1.4
+  are installed on the build host, and public-entitlement signing
+  (`cmd/cove/vz.entitlements`) passes PMU selector availability and readback
+  validation (`pmu-selector=true, pmu-validated=true,
+  com.apple.security.virtualization=true,
+  com.apple.private.virtualization=false`).
+- **Missing qualification prerequisites**: a clean Apple Silicon Mac with
+  stock SIP (`System Integrity Protection status: enabled.`), Full Security
+  boot policy, and no development toolchain (no Xcode CLT, Go, or Homebrew)
+  running a Developer ID signed and notarized release binary. Until that
+  clean-Mac matrix is executed, `-windows-backend vz` remains opt-in
+  (`experimental`) and `-windows-backend qemu` remains the default.
+
+### TPM 2.0 and UEFI Secure Boot support gaps
+
+Neither Windows backend currently provides a Microsoft-supported TPM 2.0 or
+UEFI Secure Boot environment:
+
+- **Apple Virtualization.framework (`-windows-backend vz`)**: Inspection of
+  the macOS 27.2.1 SDK and `github.com/tmc/apple/virtualization` (public and
+  private bindings) confirms that Apple's framework exposes no virtual TPM 2.0
+  device configuration and no UEFI Secure Boot policy or key-enrollment API on
+  `VZEFIBootLoader` or `VZEFIVariableStore`. In addition, the unsigned ARM64
+  GOP shim (`INSTALLED.EFI`) required for `bootmgfw.efi` would not pass
+  default Microsoft UEFI CA Secure Boot verification without custom key
+  enrollment. Windows 11 installation relies on `LabConfig` bypass keys
+  (`BypassTPMCheck=1`, `BypassSecureBootCheck=1`). Do not claim Microsoft
+  support, hardware-backed BitLocker TPM attestation, or Secure Boot
+  compliance for Windows on Apple VZ.
+- **QEMU/HVF (`-windows-backend qemu`)**: Cove's QEMU/HVF backend currently
+  ships without `swtpm` TPM 2.0 emulation or Secure-Boot-enrolled AArch64 EDK2
+  pflash firmware and uses the same installer bypass keys. A future compliant
+  QEMU/HVF configuration would require `swtpm` plus Secure-Boot-enabled
+  AArch64 OVMF firmware with Microsoft KEK/db certificates enrolled.
+
 The PMU selector remains undocumented. A public entitlement does not
 guarantee that a private selector will remain available on later releases.
-Cove checks both accessors, enables emulation and reads the value back.
-Only a VM start exercises the framework's full launch policy.
+Cove checks both accessors, enables emulation and reads the value back in both
+`cove doctor windows-vz` and launch preflight. Only a VM start exercises the
+framework's full launch policy.
 
 ## Boot and display
 

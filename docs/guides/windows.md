@@ -75,18 +75,36 @@ cove doctor windows-vz -json
 
 On macOS 27.2.1 (26B131), Windows 11 ARM64 booted with the public
 `com.apple.security.virtualization` entitlement on a host with custom SIP
-settings. Stock SIP remains unverified. Cove enables PMU emulation
-through a private selector. Keep VirtIO graphics and serial selected.
-PL011 and the linear framebuffer require `com.apple.private.virtualization`.
-Its absence is informational in `doctor`. See the
+settings. Stock SIP on a clean Mac with a Developer ID signed, notarized
+release remains unverified and requires dedicated stock-SIP hardware without a
+development toolchain. Cove enables PMU emulation through a private selector
+and validates set/readback in `cove doctor windows-vz`. Keep VirtIO graphics
+and serial selected (default). PL011, 16550 serial, and the linear framebuffer
+require `com.apple.private.virtualization`; Cove rejects them when that
+entitlement is absent. Its absence is informational in `doctor`. Neither Apple
+VZ nor Cove's current QEMU/HVF configuration exposes a virtual TPM 2.0 device
+or UEFI Secure Boot; Windows 11 requires installer bypass and is not
+Microsoft-supported under this configuration. See the
 [entitlement test results](../research/windows-vz-entitlements.md).
 
-For a prepared Windows VZ disk, put the GOP shim (`INSTALLED.EFI`) at
-`\EFI\BOOT\BOOTAA64.EFI` in the guest EFI system partition. Start with a
-fresh `efi.nvram`. When importing an existing disk, stop the VM and move
-any stale store aside before the first boot. Cove archives the old store
-under `previous-efi-*` during installation and reuses the new store on
-subsequent boots.
+For a prepared Windows VZ disk, put the reproducible ARM64 GOP shim
+(`INSTALLED.EFI`, built deterministically via `tools/windows-gop/build.sh`) at
+`\EFI\BOOT\BOOTAA64.EFI` and `\EFI\Microsoft\Boot\bootmgfw.efi` (with
+Microsoft's loader preserved as `bootmgfw-real.efi`) in the guest EFI system
+partition. Start with a fresh `efi.nvram`. Cove binds `efi.nvram` to the
+current disk identity (`efi.nvram.disk`) and automatically archives a stale or
+empty store under `previous-efi-*` when a disk is newly installed or replaced,
+while preserving `efi.nvram` across ordinary boots.
+
+If a Windows Update overwrites `\EFI\Microsoft\Boot\bootmgfw.efi` or resets
+UEFI `BootOrder`:
+- When booted via `\EFI\BOOT\BOOTAA64.EFI`, `INSTALLED.EFI` falls back to
+  `\EFI\Microsoft\Boot\bootmgfw.efi` if `bootmgfw-real.efi` is missing (while
+  guarding against self-recursion when loaded from `bootmgfw.efi`).
+- To recover a non-booting ESP after an update, mount the guest ESP, preserve
+  the updated Microsoft `bootmgfw.efi` as `bootmgfw-real.efi`, reinstall
+  `INSTALLED.EFI` at both `bootmgfw.efi` and `BOOTAA64.EFI`, and archive
+  `efi.nvram` so firmware boots cleanly into the shim.
 
 Check which boot manager the shim expects. The installed shim tested here
 loads `\EFI\Microsoft\Boot\bootmgfw-real.efi`. The installer shim loads
