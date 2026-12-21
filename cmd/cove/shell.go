@@ -94,15 +94,28 @@ func shellCommand(args []string) error {
 	if len(cmd) > 0 && cmd[0] == "--" {
 		cmd = cmd[1:]
 	}
-	if dir, err := requireExistingVMForControl(vmArg); err == nil && windowsQEMUCTLVM(dir) {
-		if len(cmd) != 0 && !*interactive {
-			if len(envFlag) != 0 || len(secretEnvFlagVar) != 0 {
-				return fmt.Errorf("qemu windows shell one-shot commands do not support --env or --secret-env; pass -interactive before the VM name for a daemon ConPTY terminal")
+	if dir, err := requireExistingVMForControl(vmArg); err == nil {
+		if windowsQEMUCTLVM(dir) {
+			if len(cmd) != 0 && !*interactive {
+				if len(envFlag) != 0 || len(secretEnvFlagVar) != 0 {
+					return fmt.Errorf("qemu windows shell one-shot commands do not support --env or --secret-env; pass -interactive before the VM name for a daemon ConPTY terminal")
+				}
+				return ctlWindowsQEMUUserAgentExec(dir, cmd, 0, 30*time.Second, false)
 			}
-			return ctlWindowsQEMUUserAgentExec(dir, cmd, 0, 30*time.Second, false)
-		}
-		if len(cmd) == 0 {
-			cmd = []string{"cmd.exe"}
+			if len(cmd) == 0 {
+				cmd = []string{"cmd.exe"}
+			}
+		} else if windowsVZCTLVM(dir) {
+			if len(cmd) != 0 && !*interactive {
+				return execWindowsVZControl(vmArg, execOptions{
+					env:       envFlag,
+					secretEnv: secretEnvFlagVar,
+					vm:        vmArg,
+				}, cmd)
+			}
+			if len(cmd) == 0 {
+				cmd = []string{"cmd.exe"}
+			}
 		}
 	}
 	if len(cmd) == 0 {

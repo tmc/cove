@@ -162,8 +162,9 @@ func cloneVMLocked(guard *mutationguard.Guard, opts CloneOptions) error {
 		}
 	}
 
-	// Remove suspend state from clone for deterministic cold boot.
+	// Remove suspend state and cached guest IP from clone for deterministic cold boot.
 	os.Remove(filepath.Join(dstPath, "suspend.vmstate"))
+	os.Remove(filepath.Join(dstPath, windowsVZGuestIPFileName))
 
 	if sourceOS == "Windows" {
 		if err := rotateClonedWindowsCredentials(srcPath, dstPath, opts.Source); err != nil {

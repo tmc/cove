@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tmc/cove/internal/metrics"
+	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
 type execOptions struct {
@@ -32,17 +33,28 @@ func execCommand(args []string) error {
 		}
 		return err
 	}
-	if dir, err := requireExistingVMForControl(vm); err == nil && windowsQEMUCTLVM(dir) {
-		if opts.interactive || opts.tty || len(opts.env) != 0 || len(opts.secretEnv) != 0 || opts.workDir != "" || opts.user != "" {
-			return fmt.Errorf("qemu windows exec currently supports non-interactive commands without -t, -i, -e, --secret-env, -w, or -u")
+	if dir, err := requireExistingVMForControl(vm); err == nil {
+		if windowsQEMUCTLVM(dir) {
+			if opts.interactive || opts.tty || len(opts.env) != 0 || len(opts.secretEnv) != 0 || opts.workDir != "" || opts.user != "" {
+				return fmt.Errorf("qemu windows exec currently supports non-interactive commands without -t, -i, -e, --secret-env, -w, or -u")
+			}
+			if opts.daemon {
+				return ctlWindowsQEMUAgentExec(dir, argv, 0, 30*time.Second, false)
+			}
+			return ctlWindowsQEMUUserAgentExec(dir, argv, 0, 30*time.Second, false)
 		}
-		if opts.daemon {
-			return ctlWindowsQEMUAgentExec(dir, argv, 0, 30*time.Second, false)
+		if windowsVZCTLVM(dir) {
+			if opts.user != "" {
+				return fmt.Errorf("windows exec does not support -u/--user; use --daemon for the SYSTEM service or omit it for the interactive user session")
+			}
+			if !opts.interactive && !opts.tty {
+				return execWindowsVZControl(vm, opts, argv)
+			}
+		} else if opts.daemon {
+			return fmt.Errorf("exec --daemon is only supported for Windows VMs")
 		}
-		return ctlWindowsQEMUUserAgentExec(dir, argv, 0, 30*time.Second, false)
-	}
-	if opts.daemon {
-		return fmt.Errorf("exec --daemon is only supported for qemu windows VMs")
+	} else if opts.daemon {
+		return fmt.Errorf("exec --daemon is only supported for Windows VMs")
 	}
 
 	sock, err := resolveShellSocket(vm)
@@ -79,6 +91,57 @@ func execCommand(args []string) error {
 	}
 	if exitCode != 0 {
 		os.Exit(int(exitCode))
+	}
+	return nil
+}
+
+func execWindowsVZControl(vm string, opts execOptions, argv []string) error {
+	sock, err := resolveShellSocket(vm)
+	if err != nil {
+		return err
+	}
+	masker := metrics.NewMasker()
+	env, err := resolveShellEnv(opts.env, opts.secretEnv, masker, os.Stderr)
+	if err != nil {
+		return err
+	}
+	reqType := "agent-user-exec"
+	if opts.daemon {
+		reqType = "agent-exec"
+	}
+	client := NewControlClient(sock)
+	client.SetTimeout(5 * time.Minute)
+	resp, err := client.SendRequest(&controlpb.ControlRequest{
+		Type: reqType,
+		Command: &controlpb.ControlRequest_AgentExec{
+			AgentExec: &controlpb.AgentExecCommand{
+				Args:       argv,
+				Env:        env,
+				WorkingDir: opts.workDir,
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.Success && resp.GetAgentExecResult() == nil {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	res := resp.GetAgentExecResult()
+	if res == nil {
+		if resp.Data != "" {
+			fmt.Print(masker.ApplyString(resp.Data))
+		}
+		return nil
+	}
+	if res.Stdout != "" {
+		fmt.Print(masker.ApplyString(res.Stdout))
+	}
+	if res.Stderr != "" {
+		fmt.Fprint(os.Stderr, masker.ApplyString(res.Stderr))
+	}
+	if res.ExitCode != 0 {
+		os.Exit(int(res.ExitCode))
 	}
 	return nil
 }
