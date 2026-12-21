@@ -1970,7 +1970,8 @@ func runVMWithGUI(vm vz.VZVirtualMachine, queue dispatch.Queue, bundle *RunBundl
 	vmView := newCopyDropVMView(hc.VMDir)
 	vmView.SetVirtualMachine(&vm)
 	vmView.SetCapturesSystemKeys(false) // start with system keys going to macOS; toggle via toolbar (Cmd+K)
-	vmView.SetAutomaticallyReconfiguresDisplay(true)
+	// Windows display-only drivers may not accept the window backing size.
+	vmView.SetAutomaticallyReconfiguresDisplay(rc.OS != vmrun.GuestWindows)
 	if verbose {
 		fmt.Printf("VM view created: id=%#x autoReconfiguresDisplay=%v\n",
 			vmView.ID, vmView.AutomaticallyReconfiguresDisplay())

@@ -278,7 +278,10 @@ Win32_VideoController to that size, but produced striped native output.
 Both window capture and view capture showed the corruption. The color
 conversion fix does not fix this rendering problem. Native 1080p,
 dynamic HiDPI resizing and a repeatable cold-boot limit of 45 seconds
-remain open qualification requirements.
+remain open qualification requirements. Automatic reconfiguration to the
+window backing size is disabled for Windows views: it can advertise sizes
+the display-only driver does not support. Window resizing scales the
+image while the explicit API requests the configured display size.
 
 A follow-up fetched the ARM64 display files from the official virtio-win
 0.1.302 archive over HTTPS. Elevated PowerShell stalled before producing

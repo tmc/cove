@@ -319,8 +319,10 @@ cove gui -vm windows diagnose   # screenshot plus detected screen state
 `cove gui` manages QEMU/HVF (`qemu-vnc-cove`) and native VZ windows,
 including Windows VZ with the signed VirtIO display driver installed.
 For Windows VZ, opening the window requests the configured `-display`
-dimensions through the public VZ display resize API. The guest driver
-must support the requested mode. Keep `cove vz-display` and `cove-screen`
+dimensions through the public VZ display resize API. Windows views scale
+the existing image when the window changes size; they do not advertise
+every window backing size to the guest. The guest driver must support
+the requested mode. Keep `cove vz-display` and `cove-screen`
 available as the basic-display fallback.
 
 Launch the viewer from a logged-in graphical session. From an SSH or otherwise

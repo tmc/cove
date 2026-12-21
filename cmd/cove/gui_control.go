@@ -181,7 +181,8 @@ func (c *vmGUIController) newVMView() vz.VZVirtualMachineView {
 	vmView := newCopyDropVMView(c.vmDirectory)
 	vmView.SetVirtualMachine(&c.vm)
 	vmView.SetCapturesSystemKeys(false)
-	vmView.SetAutomaticallyReconfiguresDisplay(true)
+	// Windows display-only drivers may not accept the window backing size.
+	vmView.SetAutomaticallyReconfiguresDisplay(c.rc.OS != vmrun.GuestWindows)
 	vmViewAsNSView(vmView).SetFrame(corefoundation.CGRect{
 		Origin: corefoundation.CGPoint{},
 		Size:   corefoundation.CGSize{Width: defaultWindowWidth, Height: defaultWindowHeight},
