@@ -439,7 +439,8 @@ func (s *ControlServer) HandleStream(conn net.Conn, req *controlpb.ControlReques
 		s.handleCopyStream(conn, req)
 		return true, true
 	}
-	if req.Type == "agent-exec-stream" || req.Type == "agent-user-exec-stream" {
+	switch req.Type {
+	case "agent-exec-stream", "agent-exec-stream-auto", "agent-user-exec-stream":
 		if err := conn.SetDeadline(time.Time{}); err != nil {
 			return true, true
 		}
@@ -1361,7 +1362,7 @@ func controlCapabilityCommands(linuxGuest, windowsGuest bool) []string {
 		"pause", "resume", "stop", "request-stop", "snapshot", "memory", "network-info",
 		"shared-folders-apply", "shared-folders-apply-native", "shared-folders-runtime-status", "workspace-user-observe", "gui-open", "gui-close", "gui-status", "port-forward",
 		"vnc-status", "debug-stub-status", "server-info", "display", "disk", "pit", "usb",
-		"agent-connect", "agent-ping", "agent-info", "agent-exec", "agent-exec-stream",
+		"agent-connect", "agent-ping", "agent-info", "agent-exec", "agent-exec-stream", "agent-exec-stream-auto",
 		"agent-exec-attach", "agent-exec-resize", "agent-exec-signal",
 		"agent-read", "agent-write", "agent-cp", "agent-shutdown", "agent-reboot",
 		"agent-sshd", "agent-mount-volumes", "agent-status", "agent-tcc-fda-probe",

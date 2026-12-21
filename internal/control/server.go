@@ -310,7 +310,7 @@ func PopulateLegacyRequestPayloads(line string, req *controlpb.ControlRequest) {
 		populateLegacySnapshot(raw, req)
 	case "memory":
 		populateLegacyMemory(raw, req)
-	case "agent-exec", "agent-exec-stream":
+	case "agent-exec", "agent-exec-stream", "agent-exec-stream-auto", "agent-user-exec-stream":
 		populateLegacyAgentExec(raw, req)
 	}
 }
