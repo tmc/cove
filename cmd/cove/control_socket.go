@@ -88,6 +88,7 @@ type ControlServer struct {
 	clipboardMonitor clipboardMonitorStatus
 	agentDial        agentDialGate
 	userAgentDial    agentDialGate
+	windowsResolver  windowsVZGuestResolver
 
 	versionWarnMu  sync.Mutex
 	warnedVersions map[string]bool
@@ -1253,20 +1254,28 @@ func (s *ControlServer) handleNetworkInfo() *controlpb.ControlResponse {
 		info.MacAddress = strings.TrimSpace(string(data))
 	}
 
+	if s.Windows() {
+		if ip, err := s.windowsResolver.Resolve(s.effectiveVMDir()); err == nil {
+			info.GuestIp = ip
+		}
+	}
+
 	ctx, cancel := s.timeoutContext(5 * time.Second)
 	defer cancel()
-	if a, err := s.bridge.GetAgentContext(ctx); err == nil {
-		if info.MacAddress == "" && linuxMode {
-			if result, err := a.Exec(ctx, linuxGuestMACProbeArgs(), nil, ""); err == nil && result.ExitCode == 0 {
-				info.MacAddress = parseGuestMAC(responseText(result.Stdout))
-				if info.MacAddress != "" {
-					_ = os.WriteFile(macPath, []byte(info.MacAddress+"\n"), 0644)
+	if !s.Windows() {
+		if a, err := s.bridge.GetAgentContext(ctx); err == nil {
+			if info.MacAddress == "" && linuxMode {
+				if result, err := a.Exec(ctx, linuxGuestMACProbeArgs(), nil, ""); err == nil && result.ExitCode == 0 {
+					info.MacAddress = parseGuestMAC(responseText(result.Stdout))
+					if info.MacAddress != "" {
+						_ = os.WriteFile(macPath, []byte(info.MacAddress+"\n"), 0644)
+					}
 				}
 			}
-		}
-		result, err := a.Exec(ctx, guestIPProbeArgs(linuxMode), nil, "")
-		if err == nil && result.ExitCode == 0 {
-			info.GuestIp = parseGuestIP(responseText(result.Stdout))
+			result, err := a.Exec(ctx, guestIPProbeArgs(linuxMode), nil, "")
+			if err == nil && result.ExitCode == 0 {
+				info.GuestIp = parseGuestIP(responseText(result.Stdout))
+			}
 		}
 	}
 
