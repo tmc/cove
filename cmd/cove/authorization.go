@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	authCreate      func(rights uintptr, environment uintptr, flags uint32, authRef *uintptr) int32
+	authCreate      func(rights *security.AuthorizationRights, environment *security.AuthorizationEnvironment, flags uint32, authRef *uintptr) int32
 	authExecute     func(authRef uintptr, pathToTool uintptr, options uint32, arguments uintptr, communicationsPipe *uintptr) int32
 	authFree        func(authRef uintptr, flags uint32) int32
 	authInitialized bool
@@ -44,13 +44,11 @@ func initAuthorizationServices() {
 	}
 	authInitialized = true
 
-	authCreate = func(rights uintptr, environment uintptr, flags uint32, authRef *uintptr) int32 {
+	authCreate = func(rights *security.AuthorizationRights, environment *security.AuthorizationEnvironment, flags uint32, authRef *uintptr) int32 {
 		var ref security.AuthorizationRef
-		rightsPtr := (*security.AuthorizationRights)(*(*unsafe.Pointer)(unsafe.Pointer(&rights)))
-		envPtr := (*security.AuthorizationEnvironment)(*(*unsafe.Pointer)(unsafe.Pointer(&environment)))
 		status := security.AuthorizationCreate(
-			rightsPtr,
-			envPtr,
+			rights,
+			environment,
 			security.AuthorizationFlags(flags),
 			&ref,
 		)
@@ -288,8 +286,8 @@ func createAuthorization(prompt string) (uintptr, error) {
 	done := make(chan struct{})
 	go func() {
 		status = authCreate(
-			uintptr(unsafe.Pointer(&rights)),
-			uintptr(unsafe.Pointer(&env)),
+			&rights,
+			&env,
 			kAuthorizationFlagInteractionAllowed|kAuthorizationFlagExtendRights|kAuthorizationFlagPreAuthorize,
 			&authRef,
 		)
