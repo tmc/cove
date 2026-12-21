@@ -80,17 +80,21 @@ func cloneVMLocked(guard *mutationguard.Guard, opts CloneOptions) error {
 	}
 
 	sourceOS := vmconfig.DetectOSType(srcPath)
+	if sourceOS == "Windows" && filepath.Base(vmconfig.WindowsDiskPath(srcPath)) != "windows-disk.img" {
+		os.RemoveAll(dstPath)
+		return fmt.Errorf("windows cloning requires a VZ windows-disk.img")
+	}
 	filesToCopy := cloneRequiredFiles(sourceOS)
 
 	for _, f := range filesToCopy {
 		srcFile := filepath.Join(srcPath, f.name)
-		if f.name == "disk.img" && opts.SourceDiskPath != "" {
+		if f.useClone && opts.SourceDiskPath != "" {
 			srcFile = opts.SourceDiskPath
 		}
 		dstFile := filepath.Join(dstPath, f.name)
 
 		// Skip machine.id if we're generating a new one
-		if f.name == "machine.id" && !opts.CopyMachineID {
+		if (f.name == "machine.id" || f.name == "linux-machine.id" || f.name == "windows-machine.id") && !opts.CopyMachineID {
 			continue
 		}
 
@@ -129,6 +133,8 @@ func cloneVMLocked(guard *mutationguard.Guard, opts CloneOptions) error {
 		switch sourceOS {
 		case "Linux":
 			err = generateLinuxMachineID(dstPath)
+		case "Windows":
+			err = generateGenericMachineID(filepath.Join(dstPath, "windows-machine.id"))
 		default:
 			err = generateMachineID(dstPath)
 		}
@@ -167,6 +173,15 @@ func cloneRequiredFiles(sourceOS string) []struct {
 	useClone bool
 } {
 	switch sourceOS {
+	case "Windows":
+		return []struct {
+			name     string
+			required bool
+			useClone bool
+		}{
+			{"windows-disk.img", true, true},
+			{"windows-machine.id", false, false},
+		}
 	case "Linux":
 		return []struct {
 			name     string
@@ -194,6 +209,8 @@ func cloneOptionalFiles(sourceOS string) []string {
 	files := []string{"boot-args.txt", "control.token", "config.json", "shared_folders.json", loginScreenCredentialsFile}
 	if sourceOS == "Linux" {
 		files = append(files, "efi.nvram", "linux-installed", "cloud-init.iso", "vmlinuz", "initrd", linuxRootUUIDFileName, linuxRootDeviceFileName)
+	} else if sourceOS == "Windows" {
+		files = append(files, "efi.nvram", "mac.address")
 	} else {
 		files = append(files, "mac.address")
 	}
@@ -235,7 +252,10 @@ func generateMACAddress(vmPath string) error {
 }
 
 func generateLinuxMachineID(vmPath string) error {
-	machineIDPath := filepath.Join(vmPath, "linux-machine.id")
+	return generateGenericMachineID(filepath.Join(vmPath, "linux-machine.id"))
+}
+
+func generateGenericMachineID(machineIDPath string) error {
 	machineID := vz.NewVZGenericMachineIdentifier()
 	if machineID.ID == 0 {
 		return fmt.Errorf("failed to create generic machine identifier")
