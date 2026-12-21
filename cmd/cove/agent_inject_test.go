@@ -1,13 +1,14 @@
 package main
 
 import (
-	"github.com/tmc/cove/internal/wintransport"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 func TestVMSelectionHelpers(t *testing.T) {
@@ -401,5 +402,26 @@ func TestWindowsAgentTLSChecks(t *testing.T) {
 	}
 	if _, err := windowsAgentTLSChecks(dir); err == nil {
 		t.Fatal("shared key accepted")
+	}
+}
+
+func TestWindowsUpgradeRejectsUnrotatedClone(t *testing.T) {
+	for _, disk := range []string{"windows-disk.img", "windows.qcow2"} {
+		t.Run(disk, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, disk), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			creds, err := wintransport.EnsureAgentCredentials(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := wintransport.WriteRotationRequired(dir, wintransport.RotationRequired{ParentDaemonPin: creds.Daemon.CertSHA256}); err != nil {
+				t.Fatal(err)
+			}
+			if err := upgradeAgentForVM(vmSelection{Directory: dir}); err == nil || !strings.Contains(err.Error(), "parent") {
+				t.Fatalf("upgrade: %v", err)
+			}
+		})
 	}
 }
