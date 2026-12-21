@@ -12,6 +12,7 @@ import (
 	"time"
 
 	runmetrics "github.com/tmc/cove/internal/metrics"
+	"golang.org/x/sys/unix"
 )
 
 func TestImageGCRunOnce(t *testing.T) {
@@ -303,6 +304,32 @@ func TestImageGCAcquireLockRespectsLivePID(t *testing.T) {
 	s := NewImageGCScheduler(home, nil)
 	if _, err := s.acquireLock(); !os.IsExist(err) {
 		t.Fatalf("acquireLock with live PID: got %v, want ErrExist", err)
+	}
+}
+
+func TestImageGCAcquireLockWhileBreaking(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".vz", "image-gc.lock")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintln(f, spawnDeadPID(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	s := NewImageGCScheduler(home, nil)
+	if release, err := s.acquireLock(); err == nil {
+		release()
+		t.Fatal("replaced a lock being broken")
+	} else if !os.IsExist(err) {
+		t.Fatal(err)
 	}
 }
 

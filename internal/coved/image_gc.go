@@ -267,25 +267,34 @@ func (s *ImageGCScheduler) acquireLock() (func(), error) {
 		os.Remove(tmp.Name())
 		return nil, err
 	}
-	cleanupTmp := func() { os.Remove(tmp.Name()) }
+	defer os.Remove(tmp.Name())
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := os.Link(tmp.Name(), path); err == nil {
-			cleanupTmp()
 			return func() { _ = os.Remove(path) }, nil
 		} else if !os.IsExist(err) || attempt > 0 {
-			cleanupTmp()
 			return nil, err
 		}
-		before, statErr := os.Stat(path)
-		if statErr != nil {
-			if os.IsNotExist(statErr) {
-				continue
+		// Serialize stale-lock removal on the old inode. Otherwise two
+		// contenders can both check it before one unlinks the other's claim.
+		old, err := os.Open(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer old.Close()
+		if err := unix.Flock(int(old.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			if err == unix.EWOULDBLOCK {
+				return nil, os.ErrExist
 			}
-			cleanupTmp()
-			return nil, statErr
+			return nil, err
+		}
+		before, err := old.Stat()
+		if err != nil {
+			return nil, err
 		}
 		if !staleLock(path) {
-			cleanupTmp()
 			return nil, os.ErrExist
 		}
 		after, statErr := os.Stat(path)
@@ -293,20 +302,16 @@ func (s *ImageGCScheduler) acquireLock() (func(), error) {
 			if os.IsNotExist(statErr) {
 				continue
 			}
-			cleanupTmp()
 			return nil, statErr
 		}
 		if !os.SameFile(before, after) {
-			cleanupTmp()
 			return nil, os.ErrExist
 		}
 		// Stale: prior holder is dead. Break and retry exactly once.
 		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-			cleanupTmp()
 			return nil, rmErr
 		}
 	}
-	cleanupTmp()
 	return nil, os.ErrExist
 }
 
