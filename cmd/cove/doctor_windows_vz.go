@@ -87,6 +87,9 @@ func collectWindowsVZDoctorReport() windowsVZDoctorReport {
 	cap := probeWindowsVZPMUCapability(vz.NewVZGenericPlatformConfiguration())
 	esdCheck := qemuDoctorESD2ISOCheck()
 	aquaCheck := qemuDoctorAquaSessionCheck()
+	if aquaCheck.Status != "pass" {
+		aquaCheck.Message = "Aqua session unavailable or unknown. Run cove vz-display -vm <name> from the logged-in macOS desktop."
+	}
 
 	checks := []windowsVZDoctorCheck{
 		windowsVZDoctorHostCheck(),

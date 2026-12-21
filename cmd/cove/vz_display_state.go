@@ -31,6 +31,6 @@ func vzDisplayStateMessage(state string) string {
 	case "reconnecting":
 		return "Connection lost — displayed frame is stale"
 	default:
-		return "Waiting for Windows display connection\nStart cove-screen in the guest (cove-screen C:\\Cove with ENDPOINT.JSON)"
+		return "Waiting for Windows display connection\nCopy display-endpoint.json to C:\\Cove\\ENDPOINT.JSON in the guest and start cove-screen C:\\Cove"
 	}
 }

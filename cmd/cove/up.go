@@ -4,7 +4,7 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
+
 	"errors"
 	"flag"
 	"fmt"
@@ -917,7 +917,7 @@ func runWindowsVZUpBoot(cfg upConfig, target vmSelection) error {
 	}
 	server := newVZDisplayServer(ep.Token)
 	defer server.close()
-	listener, err := vzDisplayListen(vzDisplayDefault)
+	listener, err := server.listen(vzDisplayDefault)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", vzDisplayDefault, err)
 	}
@@ -932,11 +932,11 @@ func runWindowsVZUpBoot(cfg upConfig, target vmSelection) error {
 	}
 	httpServer := newVZDisplayHTTPServer(server.handler())
 	httpServer.TLSConfig = srvTLS
-	go httpServer.Serve(tls.NewListener(listener, srvTLS))
+	go serveVZDisplay(httpServer, listener)
 	defer httpServer.Close()
 	if loopbackListener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
 		defer loopbackListener.Close()
-		go httpServer.Serve(tls.NewListener(loopbackListener, srvTLS))
+		go serveVZDisplay(httpServer, loopbackListener)
 	}
 	fmt.Printf("vz-display listening on https://%s\n", listener.Addr().String())
 	return runWindowsVM()

@@ -130,7 +130,7 @@ func (s *ControlServer) NewDaemonAgentClient(dial func(context.Context) (net.Con
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
 	if err != nil {
-		return nil, fmt.Errorf("read windows daemon agent tls pin: %w", err)
+		return nil, fmt.Errorf("read windows daemon agent tls pin: %w (restore the matching certificate from this VM’s tls directory backup or reprovision the guest)", err)
 	}
 	return agentstate.NewAgentClientWithTLSAndBearerToken(dial, pin, token)
 }
@@ -146,7 +146,7 @@ func (s *ControlServer) NewUserAgentClient(dial func(context.Context) (net.Conn,
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
 	if err != nil {
-		return nil, fmt.Errorf("read windows user agent tls pin: %w", err)
+		return nil, fmt.Errorf("read windows user agent tls pin: %w (restore the matching certificate from this VM’s tls directory backup or reprovision the guest)", err)
 	}
 	return agentstate.NewUserAgentClientWithTLSAndBearerToken(dial, pin, token)
 }

@@ -66,6 +66,7 @@ type vzDisplayMetricsSnapshot struct {
 	FullFrames    uint64         `json:"full_frames"`
 	Heartbeats    uint64         `json:"heartbeats"`
 	BytesReceived uint64         `json:"bytes_received"`
+	RejectedPeers uint64         `json:"rejected_peers"`
 	Reconnects    uint64         `json:"reconnects"`
 	InputDelivery vzLatencyStats `json:"input_delivery"`
 	FrameIngest   vzLatencyStats `json:"frame_ingest"`
@@ -78,6 +79,8 @@ type vzDisplayMetrics struct {
 	fullFrames    uint64
 	heartbeats    uint64
 	bytesReceived uint64
+	rejectedPeers uint64
+	lastRejectLog time.Time
 	reconnects    uint64
 	inputDelivery vzLatencyRing
 	frameIngest   vzLatencyRing
@@ -129,8 +132,20 @@ func (m *vzDisplayMetrics) snapshot() vzDisplayMetricsSnapshot {
 		Heartbeats:    m.heartbeats,
 		BytesReceived: m.bytesReceived,
 		Reconnects:    m.reconnects,
+		RejectedPeers: m.rejectedPeers,
 		InputDelivery: m.inputDelivery.stats(),
 		FrameIngest:   m.frameIngest.stats(),
 		FramePresent:  m.framePresent.stats(),
 	}
+}
+
+func (m *vzDisplayMetrics) recordRejectedPeer(now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rejectedPeers++
+	if now.Sub(m.lastRejectLog) < 30*time.Second {
+		return false
+	}
+	m.lastRejectLog = now
+	return true
 }

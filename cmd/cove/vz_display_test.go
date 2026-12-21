@@ -425,7 +425,7 @@ func TestVZDisplayFallbackAddr(t *testing.T) {
 
 func TestVZDisplayListenBinds(t *testing.T) {
 	// A directly bindable address returns a listener without falling back.
-	l, err := vzDisplayListen("127.0.0.1:0")
+	l, err := new(vzDisplayServer).listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("vzDisplayListen: %v", err)
 	}
@@ -442,7 +442,7 @@ func TestVZDisplayListenPortInUse(t *testing.T) {
 	}
 	defer existing.Close()
 
-	_, err = vzDisplayListen(existing.Addr().String())
+	_, err = new(vzDisplayServer).listen(existing.Addr().String())
 	if err == nil {
 		t.Fatal("expected error on port collision, got nil")
 	}
@@ -2110,4 +2110,15 @@ func vzTestPost(target, contentType string, body io.Reader) (*http.Response, err
 	}
 	req.Header.Set("Content-Type", contentType)
 	return http.DefaultClient.Do(req)
+}
+
+func TestVZDisplayPeerRejection(t *testing.T) {
+	var m vzDisplayMetrics
+	now := time.Now()
+	if !m.recordRejectedPeer(now) || m.recordRejectedPeer(now.Add(time.Second)) || !m.recordRejectedPeer(now.Add(30*time.Second)) {
+		t.Error("rejection log rate limit")
+	}
+	if n := m.snapshot().RejectedPeers; n != 3 {
+		t.Errorf("rejected peers = %d, want 3", n)
+	}
 }

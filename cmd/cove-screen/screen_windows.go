@@ -265,7 +265,7 @@ func main() {
 
 	cfg, err := readEndpointConfig(outRoot)
 	if err != nil {
-		fmt.Fprintf(log, "read ENDPOINT.JSON: %v\n", wintransport.RedactError(err))
+		fmt.Fprintf(log, "read ENDPOINT.JSON: %v; copy this VM’s display-endpoint.json to the capture directory as ENDPOINT.JSON and restart cove-screen\n", wintransport.RedactError(err))
 		return
 	}
 	endpoint := cfg.BaseURL()
@@ -661,8 +661,9 @@ func downloadFileFromHost(ctx context.Context, client *http.Client, endpoint, tr
 		return
 	}
 	fileClient := &http.Client{
-		Transport: client.Transport,
-		Timeout:   60 * time.Second,
+		Transport:     client.Transport,
+		CheckRedirect: client.CheckRedirect,
+		Timeout:       60 * time.Second,
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/file/data?id="+url.QueryEscape(transferID), nil)
 	if err != nil {
@@ -695,8 +696,9 @@ func uploadFileToHost(ctx context.Context, client *http.Client, endpoint, transf
 		return
 	}
 	fileClient := &http.Client{
-		Transport: client.Transport,
-		Timeout:   60 * time.Second,
+		Transport:     client.Transport,
+		CheckRedirect: client.CheckRedirect,
+		Timeout:       60 * time.Second,
 	}
 	f, err := transferRoot.Open(name)
 	if err != nil {

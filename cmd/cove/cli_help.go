@@ -905,7 +905,7 @@ Common flags:
   -desktop                with -linux, install Ubuntu Desktop
   -nested                 with -linux, enable nested virtualization on supported hosts
   -windows                install Windows ARM64 instead of macOS
-  -windows-backend <name> Windows backend: qemu (default, Beta) or vz (research-only)
+  -windows-backend <name> Windows backend: qemu (default, Beta) or vz (experimental)
   -iso <path>             use a local Linux or Windows ISO instead of auto-download
   -cpu N                  CPU count (default 2)
   -memory N               memory in GB (default 4)
@@ -934,7 +934,8 @@ func printGUIUsage(w io.Writer) {
 Show or control the native VM display window.
 For Windows QEMU VMs launched with -vnc, gui open reopens the local VNC
 console and gui diagnose captures the current screen into the VM support
-directory. For Windows-on-VZ VMs (-windows-backend vz), use 'cove vz-display'.
+directory. For Windows on VZ, use 'cove vz-display' for guest capture.
+Use 'cove gui open' for native display with the signed VirtIO driver.
 With no action, cove gui defaults to open.
 
 Examples:
@@ -974,7 +975,7 @@ Common flags:
   -gui / -headless        show or hide the VM display window
   -linux                  run a Linux VM
   -windows                run a Windows ARM64 VM
-  -windows-backend <name> Windows backend: qemu (default, Beta) or vz (research-only)
+  -windows-backend <name> Windows backend: qemu (default, Beta) or vz (experimental)
   -nested                 with -linux, enable nested virtualization on supported hosts
   -recovery               boot macOS into recovery mode
   -no-resume / -cold-boot discard saved suspend state and cold boot

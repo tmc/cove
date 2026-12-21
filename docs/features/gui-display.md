@@ -62,10 +62,11 @@ A VM's display comes from one of four paths. For a QEMU Windows VM,
 the window directly, including the toolbar, menu, frame persistence, display
 configuration, and capture backends described above.
 
-**`cove vz-display` (Windows-on-VZ, research-only).** Windows VMs launched
-with `-windows-backend vz` do not use `cove gui open`; they pair the in-guest
+**`cove vz-display` (Windows-on-VZ, experimental).** Windows VMs launched
+with `-windows-backend vz` pair the in-guest
 `cove-screen` capture agent with the `cove vz-display -vm <name>` AppKit viewer
-over the VZ NAT gateway (`192.168.64.1:49191`).
+over the VZ NAT gateway (`192.168.64.1:49191`). With the signed VirtIO display
+driver, use `cove gui open` for the native view.
 
 **`qemu-vnc-cove`** — the default for a QEMU Windows VM started with `-vnc`.
 Cove renders the guest's localhost RFB stream in its own AppKit window, using

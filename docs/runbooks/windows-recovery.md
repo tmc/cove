@@ -8,6 +8,21 @@ icon: wrench
 Use this runbook to diagnose and recover Windows 11 ARM64 VMs on Apple Silicon
 without corrupting source disk images or weakening host security.
 
+## macOS firewall
+
+After a rebuild or signature change, macOS may prompt again for incoming
+connections. A loopback status check can succeed while the guest cannot
+reach the receiver. Check the exact executable from the logged-in desktop.
+
+```sh
+/usr/libexec/ApplicationFirewall/socketfilterfw --getappblocked "$(command -v cove)"
+```
+
+Verify the binary and its path before accepting a prompt. If local policy
+permits, allow that executable in System Settings → Network → Firewall →
+Options. Leave the firewall enabled. Retry the viewer and check that the
+frame count increases.
+
 ## Safety invariants
 
 1. **Never boot or mutate a golden/source disk directly.** Always verify the

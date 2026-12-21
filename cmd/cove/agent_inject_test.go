@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/tmc/cove/internal/wintransport"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,8 +306,15 @@ func TestWindowsAgentUpgradeScript(t *testing.T) {
 		`C:\ProgramData\cove\agent-user.token.new`,
 		1024,
 		1025,
+		"check-pairs", "digest",
 	)
+	if strings.Index(script, "check-pairs") > strings.Index(script, "Stop-ScheduledTask") {
+		t.Fatal("TLS checked after shutdown")
+	}
 	for _, want := range []string{
+		"check-pairs", "Get-FileHash -LiteralPath $New",
+		`-tls-cert-file "' + $DaemonCert + '" -tls-key-file "' + $DaemonKey`,
+		`-tls-cert-file "' + $UserCert + '" -tls-key-file "' + $UserKey`,
 		"Stop-ScheduledTask -TaskName 'cove-vz-agent-user'",
 		"Stop-ScheduledTask -TaskName 'cove-vz-agent'",
 		"Move-Item -Force $New $Agent",
@@ -360,5 +368,38 @@ func TestAgentBuildLDFlagsUseResolvedHostVersion(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("agentBuildLDFlags() = %q, missing %q", got, want)
 		}
+	}
+}
+
+func TestWindowsAgentTLSChecks(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := windowsAgentTLSChecks(dir); err == nil {
+		t.Fatal("missing credentials accepted")
+	}
+	creds, err := wintransport.EnsureAgentCredentials(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := windowsAgentTLSChecks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"agent-daemon.crt", "agent-daemon.key", "agent-user.crt", "agent-user.key"} {
+		if !strings.Contains(script, name) {
+			t.Errorf("missing check for %s", name)
+		}
+	}
+	cert, key := wintransport.AgentTLSPaths(dir, wintransport.AgentRoleUser)
+	if err := os.WriteFile(key, creds.Daemon.KeyPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := windowsAgentTLSChecks(dir); err == nil {
+		t.Fatal("mismatched key accepted")
+	}
+	if err := os.WriteFile(cert, creds.Daemon.CertPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := windowsAgentTLSChecks(dir); err == nil {
+		t.Fatal("shared key accepted")
 	}
 }

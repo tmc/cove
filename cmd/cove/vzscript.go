@@ -377,6 +377,13 @@ func qemuGuestWaitCmd(cfg vzscriptConfig) script.Cmd {
 }
 
 func qemuAgentTokenForVMDir(vmDir string, user bool) (string, error) {
+	if windowsVZCTLVM(vmDir) {
+		role := "daemon"
+		if user {
+			role = "user"
+		}
+		return loadWindowsVZAgentToken(vmDir, role)
+	}
 	if vmDir != "" {
 		var (
 			token string
@@ -421,7 +428,7 @@ func qemuAgentClientAt(address, vmDir string) (*agentstate.AgentClient, error) {
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
 	if err != nil {
-		return nil, fmt.Errorf("read qemu agent tls pin: %w", err)
+		return nil, fmt.Errorf("read qemu agent tls pin: %w (restore the matching certificate from this VM’s tls directory backup or reprovision the guest)", err)
 	}
 	token, err := qemuAgentTokenForVMDir(vmDir, false)
 	if err != nil {
@@ -451,7 +458,7 @@ func qemuUserAgentClientAt(address, vmDir string) (*agentstate.UserAgentClient, 
 	}
 	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
 	if err != nil {
-		return nil, fmt.Errorf("read qemu user agent tls pin: %w", err)
+		return nil, fmt.Errorf("read qemu user agent tls pin: %w (restore the matching certificate from this VM’s tls directory backup or reprovision the guest)", err)
 	}
 	token, err := qemuAgentTokenForVMDir(vmDir, true)
 	if err != nil {
