@@ -201,3 +201,60 @@ func TestDisplayDrivers(t *testing.T) {
 		t.Fatalf("modified driver: files=%v, err=%v", files, err)
 	}
 }
+
+func TestManifestOutPassesVerifyToolsDir(t *testing.T) {
+	dir := t.TempDir()
+	screenPath := filepath.Join(dir, "cove-screen.exe")
+	agentPath := filepath.Join(dir, "vz-agent.exe")
+	audioPath := filepath.Join(dir, "cove-audio.exe")
+	shimPath := filepath.Join(dir, "INSTALLED.EFI")
+
+	for p, sub := range map[string]uint16{
+		screenPath: 2,
+		agentPath:  2,
+		audioPath:  3,
+		shimPath:   10,
+	} {
+		if err := os.WriteFile(p, syntheticARM64PE(sub), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	o := options{
+		version:   "v0.7.0",
+		toolsOnly: true,
+		screen:    screenPath,
+		agent:     agentPath,
+		audio:     audioPath,
+		shim:      shimPath,
+	}
+	files, manifest, err := buildPayloadAndManifest(o)
+	if err != nil {
+		t.Fatalf("buildPayloadAndManifest: %v", err)
+	}
+	manifestPath := filepath.Join(dir, winsetup.ToolsManifestFileName)
+	if err := writeHostManifestArtifacts(manifestPath, files, manifest); err != nil {
+		t.Fatalf("writeHostManifestArtifacts: %v", err)
+	}
+	verified, err := winsetup.VerifyManifestDir(dir)
+	if err != nil {
+		t.Fatalf("VerifyManifestDir: %v", err)
+	}
+	if verified.Version != "v0.7.0" {
+		t.Fatalf("verified version = %q, want v0.7.0", verified.Version)
+	}
+	resolved, err := winsetup.ResolveTools(winsetup.ToolResolveOptions{ToolsDir: dir})
+	if err != nil {
+		t.Fatalf("ResolveTools: %v", err)
+	}
+	if resolved.Screen == "" || resolved.Agent == "" || resolved.Audio == "" || resolved.Shim == "" {
+		t.Fatalf("expected all resolved tools, got %+v", resolved)
+	}
+	gotScript, err := os.ReadFile(filepath.Join(dir, "install.ps1"))
+	if err != nil {
+		t.Fatalf("read emitted install.ps1: %v", err)
+	}
+	if !strings.Contains(string(gotScript), "\r\n") {
+		t.Fatal("expected emitted install.ps1 to be CRLF-normalized")
+	}
+}

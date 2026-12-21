@@ -387,9 +387,19 @@ func build(o options) error {
 		return err
 	}
 	if o.manifestOut != "" {
-		if err := winsetup.WriteManifest(o.manifestOut, manifest); err != nil {
+		if err := writeHostManifestArtifacts(o.manifestOut, files, manifest); err != nil {
 			return fmt.Errorf("write manifest-out: %w", err)
 		}
 	}
 	return nil
+}
+
+func writeHostManifestArtifacts(manifestOut string, files map[string][]byte, manifest *winsetup.ToolsManifest) error {
+	if script, ok := files["install.ps1"]; ok {
+		scriptPath := filepath.Join(filepath.Dir(manifestOut), "install.ps1")
+		if err := os.WriteFile(scriptPath, script, 0o644); err != nil {
+			return fmt.Errorf("write install.ps1: %w", err)
+		}
+	}
+	return winsetup.WriteManifest(manifestOut, manifest)
 }

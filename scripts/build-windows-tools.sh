@@ -71,8 +71,8 @@ go run ./cmd/cove-windows-tools "${TOOLS_ARGS[@]}"
 
 (
     cd "$OUT_DIR"
-    shasum -a 256 ./*.exe ./*.cdr ./manifest.json ./*.EFI 2>/dev/null > checksums.txt || \
-        shasum -a 256 ./*.exe ./*.cdr ./manifest.json > checksums.txt
+    shasum -a 256 ./*.exe ./*.cdr ./install.ps1 ./manifest.json ./*.EFI 2>/dev/null > checksums.txt || \
+        shasum -a 256 ./*.exe ./*.cdr ./install.ps1 ./manifest.json > checksums.txt
 )
 
 echo ">>> ready: $OUT_DIR"
