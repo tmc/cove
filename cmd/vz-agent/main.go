@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -43,6 +44,8 @@ func main() {
 	port := flag.Int("port", 0, "vsock port to listen on (overrides mode default)")
 	tcpListen := flag.String("tcp-listen", os.Getenv("VZ_AGENT_TCP_LISTEN"), "TCP address to listen on (windows default :port)")
 	authTokenFile := flag.String("auth-token-file", os.Getenv("VZ_AGENT_AUTH_TOKEN_FILE"), "path to file containing Bearer auth token for TCP listeners")
+	tlsCertFile := flag.String("tls-cert-file", os.Getenv("VZ_AGENT_TLS_CERT_FILE"), "path to PEM TLS certificate for TCP listeners")
+	tlsKeyFile := flag.String("tls-key-file", os.Getenv("VZ_AGENT_TLS_KEY_FILE"), "path to PEM TLS private key for TCP listeners")
 	copyPublishCapable := flag.Bool("copy-publish-capable", false, "report atomic copy publication support and exit")
 	copyPublish := flag.String("copy-publish", "", "publish a staged copy and exit")
 	copyDestination := flag.String("copy-destination", "", "destination for copy-publish")
@@ -137,7 +140,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	h2cHandler, err := newAgentHTTPHandler(*mode, *tcpListen, authToken)
+	tlsCfg, err := resolveAgentTLSConfig(*tcpListen, *tlsCertFile, *tlsKeyFile)
+	if err != nil {
+		slog.Error("tls", slog.Any("err", err))
+		os.Exit(1)
+	}
+
+	httpHandler, err := newAgentHTTPHandlerWithTLS(*mode, *tcpListen, authToken, tlsCfg != nil)
 	if err != nil {
 		slog.Error("handler", slog.Any("err", err))
 		os.Exit(1)
@@ -150,7 +159,10 @@ func main() {
 	}
 	defer lis.Close()
 
-	srv := &http.Server{Handler: h2cHandler}
+	srv := &http.Server{Handler: httpHandler, TLSConfig: tlsCfg}
+	if tlsCfg != nil {
+		lis = tls.NewListener(lis, tlsCfg)
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

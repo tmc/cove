@@ -14,6 +14,7 @@ import (
 	"connectrpc.com/connect"
 	"golang.org/x/net/http2"
 
+	"github.com/tmc/cove/internal/wintransport"
 	pb "github.com/tmc/cove/proto/agentpb"
 	"github.com/tmc/cove/proto/agentpbconnect"
 )
@@ -170,3 +171,61 @@ func TestAgentHTTPHandlerBearerAuthGRPC(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAgentPinnedTLSAndBearerAuth(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "agent.crt")
+	keyPath := filepath.Join(dir, "agent.key")
+	_, _, pin, err := wintransport.RotateTLSCertFiles(certPath, keyPath, "cove-vz-agent-test", []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("RotateTLSCertFiles: %v", err)
+	}
+	tlsCfg, err := resolveAgentTLSConfig("127.0.0.1:0", certPath, keyPath)
+	if err != nil {
+		t.Fatalf("resolveAgentTLSConfig: %v", err)
+	}
+	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	handler, err := newAgentHTTPHandlerWithTLS("daemon", "127.0.0.1:0", token, true)
+	if err != nil {
+		t.Fatalf("newAgentHTTPHandlerWithTLS: %v", err)
+	}
+	rawLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis := tls.NewListener(rawLis, tlsCfg)
+	srv := &http.Server{Handler: handler, TLSConfig: tlsCfg}
+	go srv.Serve(lis)
+	t.Cleanup(func() { srv.Close() })
+
+	// Valid pinned TLS 1.3 + Bearer token succeeds.
+	clientTLS, err := wintransport.ClientTLSConfig(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientTLS.NextProtos = []string{"h2"}
+	tr := &http2.Transport{TLSClientConfig: clientTLS}
+	t.Cleanup(tr.CloseIdleConnections)
+	authed := agentpbconnect.NewAgentClient(&http.Client{Transport: wintransport.BearerTransport(tr, token)}, "https://"+rawLis.Addr().String(), connect.WithGRPC())
+	if _, err := authed.Ping(context.Background(), connect.NewRequest(&pb.PingRequest{})); err != nil {
+		t.Fatalf("pinned TLS Ping failed: %v", err)
+	}
+
+	// Wrong certificate pin must fail TLS handshake.
+	badPinTLS, err := wintransport.ClientTLSConfig("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPinTLS.NextProtos = []string{"h2"}
+	badTr := &http2.Transport{TLSClientConfig: badPinTLS}
+	t.Cleanup(badTr.CloseIdleConnections)
+	badPinClient := agentpbconnect.NewAgentClient(&http.Client{Transport: wintransport.BearerTransport(badTr, token)}, "https://"+rawLis.Addr().String(), connect.WithGRPC())
+	if _, err := badPinClient.Ping(context.Background(), connect.NewRequest(&pb.PingRequest{})); err == nil {
+		t.Fatal("expected wrong pin Ping to fail")
+	}
+
+	// Missing key file fails closed when cert is provided.
+	if _, err := resolveAgentTLSConfig("127.0.0.1:0", certPath, ""); err == nil {
+		t.Fatal("expected missing key file to fail closed")
+	}
+}

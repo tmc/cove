@@ -1,46 +1,27 @@
 package main
 
 import (
-	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
+	"github.com/tmc/cove/internal/wintransport"
 	"github.com/tmc/cove/proto/agentpbconnect"
 )
 
-const minAuthTokenLen = 32
+const minAuthTokenLen = wintransport.MinTokenLen
 
 func loadAuthTokenFile(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", errors.New("auth token file path is empty")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read auth token file: %w", err)
-	}
-	token := strings.TrimSpace(string(data))
-	if err := validateAuthToken(token); err != nil {
-		return "", fmt.Errorf("invalid auth token in %s: %w", path, err)
-	}
-	return token, nil
+	return wintransport.ReadTokenFile(path)
 }
 
 func validateAuthToken(token string) error {
-	if len(token) < minAuthTokenLen {
-		return fmt.Errorf("token must be at least %d characters", minAuthTokenLen)
-	}
-	for i := 0; i < len(token); i++ {
-		if token[i] <= 0x20 || token[i] >= 0x7f {
-			return errors.New("token contains whitespace or non-ASCII characters")
-		}
-	}
-	return nil
+	return wintransport.ValidateToken(token)
 }
 
 func resolveAgentAuthToken(tcpAddr, tokenFile string) (string, error) {
@@ -54,24 +35,28 @@ func resolveAgentAuthToken(tcpAddr, tokenFile string) (string, error) {
 	return loadAuthTokenFile(tokenFile)
 }
 
+func resolveAgentTLSConfig(tcpAddr, certFile, keyFile string) (*tls.Config, error) {
+	certFile = strings.TrimSpace(certFile)
+	keyFile = strings.TrimSpace(keyFile)
+	required := agentTLSRequired(tcpAddr)
+	if !required && certFile == "" && keyFile == "" {
+		return nil, nil
+	}
+	if certFile == "" || keyFile == "" {
+		return nil, errors.New("TLS cert and key files required for Windows TCP listener: pass -tls-cert-file and -tls-key-file (or set VZ_AGENT_TLS_CERT_FILE and VZ_AGENT_TLS_KEY_FILE)")
+	}
+	return wintransport.LoadServerTLSConfig(certFile, keyFile)
+}
+
 func requireBearerAuth(token string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token == "" {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		scheme, got, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return wintransport.RequireBearerAuth(token, next)
 }
 
 func newAgentHTTPHandler(mode, tcpAddr, authToken string) (http.Handler, error) {
+	return newAgentHTTPHandlerWithTLS(mode, tcpAddr, authToken, false)
+}
+
+func newAgentHTTPHandlerWithTLS(mode, tcpAddr, authToken string, tlsEnabled bool) (http.Handler, error) {
 	mux := http.NewServeMux()
 	switch mode {
 	case "agent":
@@ -87,6 +72,9 @@ func newAgentHTTPHandler(mode, tcpAddr, authToken string) (http.Handler, error) 
 			return nil, fmt.Errorf("agent auth required: %w", err)
 		}
 		handler = requireBearerAuth(authToken, handler)
+	}
+	if tlsEnabled {
+		return handler, nil
 	}
 	return h2c.NewHandler(handler, &http2.Server{}), nil
 }

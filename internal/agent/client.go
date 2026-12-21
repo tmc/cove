@@ -23,6 +23,7 @@ import (
 	"golang.org/x/net/http2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/tmc/cove/internal/wintransport"
 	pb "github.com/tmc/cove/proto/agentpb"
 	"github.com/tmc/cove/proto/agentpbconnect"
 )
@@ -92,6 +93,33 @@ func NewAgentClientWithBearerToken(dial func(context.Context) (net.Conn, error),
 		return nil, fmt.Errorf("empty bearer token")
 	}
 	return newAgentClientWithDialAndToken(dial, token, closeFns...)
+}
+
+// NewAgentClientWithTLSAndBearerToken creates a client that connects over
+// pinned TLS 1.3 (verifying pinSHA256) and sends Authorization: Bearer on
+// every RPC and reconnect. It fails closed on empty token or invalid pin.
+func NewAgentClientWithTLSAndBearerToken(dial func(context.Context) (net.Conn, error), pinSHA256, token string, closeFns ...func()) (*AgentClient, error) {
+	if dial == nil {
+		return nil, fmt.Errorf("nil dialer")
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, fmt.Errorf("empty bearer token")
+	}
+	httpClient, transport, err := newPinnedH2ClientWithDialAndToken(dial, pinSHA256, token)
+	if err != nil {
+		return nil, err
+	}
+	client := agentpbconnect.NewAgentClient(
+		httpClient,
+		"https://vsock-guest",
+		connect.WithGRPC(),
+	)
+	var closeFn func()
+	if len(closeFns) > 0 {
+		closeFn = closeFns[0]
+	}
+	return &AgentClient{client: client, transport: transport, closeFn: closeFn}, nil
 }
 
 func newAgentClientWithDialAndToken(dial func(context.Context) (net.Conn, error), token string, closeFns ...func()) (*AgentClient, error) {
@@ -642,6 +670,33 @@ func NewUserAgentClientWithBearerToken(dial func(context.Context) (net.Conn, err
 	return newUserAgentClientWithDialAndToken(dial, token, closeFns...)
 }
 
+// NewUserAgentClientWithTLSAndBearerToken creates a user-agent client that
+// connects over pinned TLS 1.3 (verifying pinSHA256) and sends
+// Authorization: Bearer on every RPC and reconnect.
+func NewUserAgentClientWithTLSAndBearerToken(dial func(context.Context) (net.Conn, error), pinSHA256, token string, closeFns ...func()) (*UserAgentClient, error) {
+	if dial == nil {
+		return nil, fmt.Errorf("nil dialer")
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, fmt.Errorf("empty bearer token")
+	}
+	httpClient, transport, err := newPinnedH2ClientWithDialAndToken(dial, pinSHA256, token)
+	if err != nil {
+		return nil, err
+	}
+	client := agentpbconnect.NewUserAgentClient(
+		httpClient,
+		"https://vsock-guest-user",
+		connect.WithGRPC(),
+	)
+	var closeFn func()
+	if len(closeFns) > 0 {
+		closeFn = closeFns[0]
+	}
+	return &UserAgentClient{client: client, transport: transport, closeFn: closeFn}, nil
+}
+
 func newUserAgentClientWithDialAndToken(dial func(context.Context) (net.Conn, error), token string, closeFns ...func()) (*UserAgentClient, error) {
 	if dial == nil {
 		return nil, fmt.Errorf("nil dialer")
@@ -739,17 +794,6 @@ func newH2CClientWithDial(dial func(context.Context) (net.Conn, error)) (*http.C
 	return newH2CClientWithDialAndToken(dial, "")
 }
 
-type bearerAuthTransport struct {
-	base  http.RoundTripper
-	token string
-}
-
-func (t *bearerAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	clone := req.Clone(req.Context())
-	clone.Header.Set("Authorization", "Bearer "+t.token)
-	return t.base.RoundTrip(clone)
-}
-
 func newH2CClientWithDialAndToken(dial func(context.Context) (net.Conn, error), token string) (*http.Client, *http2.Transport) {
 	transport := &http2.Transport{
 		AllowHTTP: true,
@@ -759,9 +803,32 @@ func newH2CClientWithDialAndToken(dial func(context.Context) (net.Conn, error), 
 	}
 	var rt http.RoundTripper = transport
 	if token != "" {
-		rt = &bearerAuthTransport{base: transport, token: token}
+		rt = wintransport.BearerTransport(transport, token)
 	}
 	return &http.Client{Transport: rt}, transport
+}
+
+func newPinnedH2ClientWithDialAndToken(dial func(context.Context) (net.Conn, error), pinSHA256, token string) (*http.Client, *http2.Transport, error) {
+	tlsCfg, err := wintransport.ClientTLSConfig(pinSHA256)
+	if err != nil {
+		return nil, nil, err
+	}
+	tlsCfg.NextProtos = []string{"h2"}
+	transport := &http2.Transport{
+		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+			raw, err := dial(ctx)
+			if err != nil {
+				return nil, err
+			}
+			tlsConn := tls.Client(raw, tlsCfg.Clone())
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = raw.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		},
+	}
+	return &http.Client{Transport: wintransport.BearerTransport(transport, token)}, transport, nil
 }
 
 func newOneShotConnDialer(netConn net.Conn) (func(context.Context) (net.Conn, error), func(), error) {
