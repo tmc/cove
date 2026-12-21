@@ -28,7 +28,38 @@ never marked passed without recorded evidence.
 | Suspend / resume & snapshots | Unsupported (gated) | Unsupported (gated); stopped APFS `clone --linked` and `fork` supported |
 | TPM 2.0 / Secure Boot | Bypassed in unattended install | No virtual TPM 2.0; bypassed in unattended install |
 
-## Current baseline evidence ledger
+## Phase 2 integrated QA evidence ledger
+
+Integrated QA on `windows-vz-clean` (`3787e14f`, 2026-12-21, physical Mac
+`Mac16,8`, macOS `27.2.1` (`26B131`), custom SIP `Debugging Restrictions:
+disabled`, ad-hoc signed with `cmd/cove/vz.entitlements`, ~18.8 GiB free on `/`)
+recorded:
+
+- **Automated gates (`tools/windows-qa/run-gates.sh`)**: `go build ./...`,
+  `go vet ./...`, host `codesign` entitlement verification, Windows ARM64
+  `CGO_ENABLED=0` build/vet/`go test -c` (`vz-agent.test.exe`,
+  `cove-screen.test.exe`, `cove-audio.test.exe`, `internal/winclipboard`),
+  targeted `-race` suites, and full `go test ./... -count=1` all **PASS**.
+- **Reproducible ARM64 GOP shims (`scripts/build-windows-tools.sh` /
+  `tools/windows-gop/build.sh --verify-reproducible`)**: **PASS**
+  (`INSTALLED.EFI` `2b4be919...`, `SHIM.EFI` `c67f16de...`).
+- **Support bundle redaction**: host `cove support bundle` **PASS** (redacted
+  without screenshots).
+- **Live disposable APFS clone smoke** (fresh `cp -c` clone of offline
+  `target.img`, source inode/size/mtime verified unchanged before and after):
+  Cycle 1 booted (`control_sock_ms=1034`, `pmu-selector=true,
+  pmu-validated=true`, DHCP lease acquired, screenshot at 36.66s), but ACPI
+  `request-stop` timed out at 45s and required forced `stop`. Cycle 2 (reusing
+  `efi.nvram` after forced stop) exited early before the 35s screenshot probe.
+  Live updated-guest E2E (TLS `ENDPOINT.JSON` + `vz-agent` + `install.ps1`
+  upgrade/rollback), clean installs (`>= 30-40 GiB` free required), 24h soak,
+  and multi-generation stock-SIP + Developer ID notarized + Windows
+  Authenticode signing checks remain **BLOCKED** / **NOT RUN**.
+
+**Tier readiness**: Preview tier gates are **PASS**; Beta and Production tiers
+remain **BLOCKED** pending live updated-guest E2E, `>= 40 GiB` free disk space
+for clean installs, `>= 2` stock-SIP Apple Silicon Macs, Developer ID
+notarization, and Windows Authenticode signing.
 
 Prior physical-Mac research evidence (`~/.vz/research/windows-vz-next-808e05ff`
 and `~/.vz/research/windows-vz-reboot-20261220`, summarized in
@@ -58,23 +89,23 @@ evaluates to `PASS`.
 
 | Gate ID | Min tier | Target | Current status |
 |---|---|---|---|
-| `build_and_vet` | Preview | `go build ./...`, `go vet ./...`, host `codesign` with `cmd/cove/vz.entitlements` | **NOT RUN** (run per integrated commit) |
-| `unit_and_race_tests` | Preview | `go test ./...` + targeted `-race` suites pass | **NOT RUN** (run per integrated commit) |
-| `windows_arm64_cross_compile` | Preview | `GOOS=windows GOARCH=arm64 CGO_ENABLED=0` build, vet, and `go test -c` | **NOT RUN** (run per integrated commit) |
-| `native_windows_guest_tests` | Beta | `vz-agent.test.exe`, `cove-screen.test.exe`, `cove-audio.test.exe` pass in guest | **BLOCKED** (Phase 2 disposable VM) |
-| `reconnect_under_5s` | Beta | Viewer and guest transport reconnect `< 5s` | **BLOCKED** (Phase 2 integrated transport) |
-| `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **BLOCKED** (Phase 2 disposable VM) |
-| `clone_isolation` | Beta | Concurrent APFS clones isolated; source disk inode/size/mtime unchanged | **BLOCKED** (Phase 2 dual-clone run) |
-| `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **BLOCKED** (Phase 2 integrated auth) |
-| `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (Phase 2 guest tools ISO) |
-| `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (Phase 2 + clean Mac) |
-| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **NOT RUN** (requires >= 30 GiB free) |
-| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **NOT RUN** |
-| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **NOT RUN** |
-| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **NOT RUN** |
-| `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **NOT RUN** |
-| `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires `-allow-host-sleep`) |
-| `stock_sip_multi_gen` | Production | `>= 2` stock-SIP Apple Silicon generations + notarized Developer ID build | **BLOCKED** (stock-SIP hardware + notarization) |
+| `build_and_vet` | Preview | `go build ./...`, `go vet ./...`, host `codesign` with `cmd/cove/vz.entitlements` | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
+| `unit_and_race_tests` | Preview | `go test ./...` + targeted `-race` suites pass | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
+| `windows_arm64_cross_compile` | Preview | `GOOS=windows GOARCH=arm64 CGO_ENABLED=0` build, vet, and `go test -c` | **PASS** (1/1 on `3787e14f`, 2026-12-21; reproducible GOP shims PASS) |
+| `native_windows_guest_tests` | Beta | `vz-agent.test.exe`, `cove-screen.test.exe`, `cove-audio.test.exe` pass in guest | **BLOCKED** (3 `*.test.exe` built; live execution requires updated guest with TLS `vz-agent`/`ENDPOINT.JSON`) |
+| `reconnect_under_5s` | Beta | Viewer and guest transport reconnect `< 5s` | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON`) |
+| `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON`) |
+| `clone_isolation` | Beta | Concurrent APFS clones isolated; source disk inode/size/mtime unchanged | **BLOCKED** (APFS distinct inodes + source invariance verified; dual-VM rotated-credential boot requires updated guest) |
+| `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON` + `vz-agent`) |
+| `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (requires live guest execution of `install.ps1 -Action Upgrade/Rollback/Uninstall`) |
+| `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (host `doctor windows-vz` & prebuilt `COVE_WINDOWS_TOOLS_DIR` verified; host disk `18.8 GiB < 40 GiB` and clean Mac without dev toolchain required) |
+| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (0/10; host `/` ~19 GiB free, below 30–40 GiB minimum) |
+| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **BLOCKED** (1/2 partial smoke cycles reached DHCP/screenshot; Cycle 1 ACPI timeout 45s, Cycle 2 early exit; 100/100 not run) |
+| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **NOT RUN** (base `target.img` runs legacy `PUSH.URL` agent rather than TLS `ENDPOINT.JSON`) |
+| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **NOT RUN** (requires dedicated host + 24h window) |
+| `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **NOT RUN** (requires dedicated host + live Windows Update run) |
+| `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires dedicated host + `-allow-host-sleep`) |
+| `stock_sip_multi_gen` | Production | `>= 2` stock-SIP Apple Silicon generations + notarized Developer ID build | **BLOCKED** (tested host is custom SIP `Mac16,8`, ad-hoc signed; requires `>= 2` stock-SIP Macs, Developer ID notarization, and Windows Authenticode cert) |
 
 ## Repeatable qualification commands
 
