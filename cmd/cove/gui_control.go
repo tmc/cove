@@ -11,6 +11,7 @@ import (
 	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
 	vz "github.com/tmc/apple/virtualization"
+	vmruntime "github.com/tmc/apple/x/vzkit/vm"
 	"github.com/tmc/cove/internal/vmrun"
 
 	controlpb "github.com/tmc/cove/proto/controlpb"
@@ -167,6 +168,8 @@ func controllerWindowTitle(target vmSelection) string {
 	osLabel := "macOS VM"
 	if linuxMode {
 		osLabel = "Linux VM"
+	} else if windowsMode {
+		osLabel = "Windows VM"
 	}
 	if target.Name == "" || target.Name == "default" {
 		return osLabel
@@ -395,6 +398,38 @@ func (c *vmGUIController) Open() error {
 			}
 		}
 		c.openOnMain()
+	})
+	if err == nil && c.rc.OS == vmrun.GuestWindows {
+		err = c.reconfigureWindowsDisplays()
+	}
+	return err
+}
+
+func (c *vmGUIController) reconfigureWindowsDisplays() error {
+	var err error
+	displays := c.rc.Displays
+	if len(displays) == 0 {
+		displays = []vmrun.DisplaySpec{{Width: 1920, Height: 1080}}
+	}
+	vmruntime.WrapQueue(c.vmQueue).Sync(func() {
+		i := 0
+		for _, device := range c.vm.GraphicsDevices() {
+			for _, display := range device.Displays() {
+				if i == len(displays) {
+					return
+				}
+				size := displays[i]
+				if _, e := display.ReconfigureWithSizeInPixelsError(corefoundation.CGSize{Width: float64(size.Width), Height: float64(size.Height)}); e != nil {
+					err = fmt.Errorf("resize windows display %d: %w", i, e)
+					return
+				}
+				if c.hc.Verbose {
+					actual := display.SizeInPixels()
+					fmt.Printf("Windows display %d: requested %dx%d, reported %.0fx%.0f\n", i, size.Width, size.Height, actual.Width, actual.Height)
+				}
+				i++
+			}
+		}
 	})
 	return err
 }
