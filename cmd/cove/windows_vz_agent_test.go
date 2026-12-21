@@ -2,55 +2,14 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/hex"
-	"encoding/pem"
-	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-)
 
-func generateTestSelfSignedCert(t *testing.T) (tls.Certificate, []byte, string) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "cove-windows-agent"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(der)
-	return tlsCert, certPEM, hex.EncodeToString(sum[:])
-}
+	"github.com/tmc/cove/internal/wintransport"
+)
 
 func TestWindowsVZCTLVMDetection(t *testing.T) {
 	vzDir := t.TempDir()
@@ -90,68 +49,57 @@ func TestLoadWindowsVZAgentTokenAndCertPin(t *testing.T) {
 		t.Fatalf("loadWindowsVZAgentToken = (%q, %v), want %q", gotToken, err, wantToken)
 	}
 
-	_, certPEM, wantPin := generateTestSelfSignedCert(t)
-	certPath := windowsVZAgentCertPath(dir, "daemon")
-	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
+	creds, err := wintransport.EnsureAgentCredentials(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(certPath, certPEM, 0600); err != nil {
-		t.Fatal(err)
-	}
-	gotPin, err := loadWindowsVZAgentCertPin(dir, "daemon")
-	if err != nil || gotPin != wantPin {
-		t.Fatalf("loadWindowsVZAgentCertPin = (%q, %v), want %q", gotPin, err, wantPin)
+	gotPin, err := wintransport.ReadAgentPin(dir, wintransport.AgentRoleDaemon)
+	if err != nil || gotPin != creds.Daemon.CertSHA256 {
+		t.Fatalf("ReadAgentPin = (%q, %v), want %q", gotPin, err, creds.Daemon.CertSHA256)
 	}
 }
 
-func TestWrapPinnedTLSDialerAcceptsMatchAndRejectsMismatch(t *testing.T) {
-	srvCert, _, goodPin := generateTestSelfSignedCert(t)
-	_, _, wrongPin := generateTestSelfSignedCert(t)
-
-	lis, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{srvCert},
-		NextProtos:   []string{"h2"},
-	})
-	if err != nil {
+func TestWindowsVZAgentClientFailsClosedWithoutTLSPin(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "windows-disk.img"), []byte("disk"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	defer lis.Close()
-
-	go func() {
-		for {
-			c, err := lis.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				_ = c.(*tls.Conn).Handshake()
-			}(c)
-		}
-	}()
-
-	rawDial := func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", lis.Addr().String())
-	}
-
-	goodDial, err := wrapPinnedTLSDialer(rawDial, goodPin)
-	if err != nil {
+	daemonTok := strings.Repeat("a", 64)
+	userTok := strings.Repeat("b", 64)
+	if err := os.WriteFile(windowsVZAgentTokenPath(dir, string(wintransport.AgentRoleDaemon)), []byte(daemonTok+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := goodDial(context.Background())
-	if err != nil {
-		t.Fatalf("goodPin dial failed: %v", err)
-	}
-	conn.Close()
-
-	badDial, err := wrapPinnedTLSDialer(rawDial, wrongPin)
-	if err != nil {
+	if err := os.WriteFile(windowsVZAgentTokenPath(dir, string(wintransport.AgentRoleUser)), []byte(userTok+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if conn, err := badDial(context.Background()); err == nil {
-		conn.Close()
-		t.Fatal("wrongPin dial succeeded, want pin mismatch error")
+
+	s := &ControlServer{vmDir: dir}
+	dummyDial := func(ctx context.Context) (net.Conn, error) {
+		return nil, net.ErrClosed
 	}
+
+	// Missing TLS cert pin must fail closed (never downgrade to plaintext h2c).
+	if c, err := s.NewDaemonAgentClient(dummyDial); err == nil {
+		c.Close()
+		t.Fatal("NewDaemonAgentClient succeeded without TLS cert pin, want fail-closed error")
+	}
+	if c, err := s.NewUserAgentClient(dummyDial); err == nil {
+		c.Close()
+		t.Fatal("NewUserAgentClient succeeded without TLS cert pin, want fail-closed error")
+	}
+
+	// Provisioning per-VM TLS certs enables pinned client creation.
+	if _, err := wintransport.EnsureAgentCredentials(dir); err != nil {
+		t.Fatal(err)
+	}
+	daemonClient, err := s.NewDaemonAgentClient(dummyDial)
+	if err != nil {
+		t.Fatalf("NewDaemonAgentClient with TLS pin failed: %v", err)
+	}
+	daemonClient.Close()
+	userClient, err := s.NewUserAgentClient(dummyDial)
+	if err != nil {
+		t.Fatalf("NewUserAgentClient with TLS pin failed: %v", err)
+	}
+	userClient.Close()
 }

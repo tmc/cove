@@ -2,13 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/hex"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -19,6 +12,7 @@ import (
 
 	agentstate "github.com/tmc/cove/internal/agent"
 	"github.com/tmc/cove/internal/vmconfig"
+	"github.com/tmc/cove/internal/wintransport"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
@@ -93,65 +87,6 @@ func loadWindowsVZAgentToken(vmDir, role string) (string, error) {
 	return token, nil
 }
 
-func loadWindowsVZAgentCertPin(vmDir, role string) (string, error) {
-	path := windowsVZAgentCertPath(vmDir, role)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	block, _ := pem.Decode(data)
-	if block == nil || block.Type != "CERTIFICATE" {
-		return "", fmt.Errorf("invalid PEM certificate in %s", path)
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return "", fmt.Errorf("parse certificate %s: %w", path, err)
-	}
-	sum := sha256.Sum256(cert.Raw)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func newPinnedTLSConfig(pinHex string) (*tls.Config, error) {
-	wantPin, err := hex.DecodeString(strings.ToLower(strings.TrimSpace(pinHex)))
-	if err != nil || len(wantPin) != sha256.Size {
-		return nil, fmt.Errorf("invalid TLS certificate pin")
-	}
-	return &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true, // Verified via exact leaf DER SHA-256 pin below.
-		NextProtos:         []string{"h2"},
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
-				return errors.New("windows agent presented no TLS certificate")
-			}
-			got := sha256.Sum256(rawCerts[0])
-			if subtle.ConstantTimeCompare(got[:], wantPin) != 1 {
-				return errors.New("windows agent TLS certificate pin mismatch")
-			}
-			return nil
-		},
-	}, nil
-}
-
-func wrapPinnedTLSDialer(base func(context.Context) (net.Conn, error), pinHex string) (func(context.Context) (net.Conn, error), error) {
-	tlsCfg, err := newPinnedTLSConfig(pinHex)
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context) (net.Conn, error) {
-		raw, err := base(ctx)
-		if err != nil {
-			return nil, err
-		}
-		conn := tls.Client(raw, tlsCfg.Clone())
-		if err := conn.HandshakeContext(ctx); err != nil {
-			raw.Close()
-			return nil, fmt.Errorf("windows agent TLS handshake: %w", err)
-		}
-		return conn, nil
-	}, nil
-}
-
 func (s *ControlServer) Windows() bool {
 	if windowsMode {
 		return true
@@ -189,21 +124,15 @@ func (s *ControlServer) NewDaemonAgentClient(dial func(context.Context) (net.Con
 		return agentstate.NewAgentClientWithDial(dial)
 	}
 	vmDir := s.effectiveVMDir()
-	token, err := loadWindowsVZAgentToken(vmDir, "daemon")
+	token, err := loadWindowsVZAgentToken(vmDir, string(wintransport.AgentRoleDaemon))
 	if err != nil {
 		return nil, err
 	}
-	pin, err := loadWindowsVZAgentCertPin(vmDir, "daemon")
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
+	if err != nil {
+		return nil, fmt.Errorf("read windows daemon agent tls pin: %w", err)
 	}
-	if pin != "" {
-		dial, err = wrapPinnedTLSDialer(dial, pin)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return agentstate.NewAgentClientWithBearerToken(dial, token)
+	return agentstate.NewAgentClientWithTLSAndBearerToken(dial, pin, token)
 }
 
 func (s *ControlServer) NewUserAgentClient(dial func(context.Context) (net.Conn, error)) (*agentstate.UserAgentClient, error) {
@@ -211,21 +140,15 @@ func (s *ControlServer) NewUserAgentClient(dial func(context.Context) (net.Conn,
 		return agentstate.NewUserAgentClientWithDial(dial)
 	}
 	vmDir := s.effectiveVMDir()
-	token, err := loadWindowsVZAgentToken(vmDir, "user")
+	token, err := loadWindowsVZAgentToken(vmDir, string(wintransport.AgentRoleUser))
 	if err != nil {
 		return nil, err
 	}
-	pin, err := loadWindowsVZAgentCertPin(vmDir, "user")
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
+	if err != nil {
+		return nil, fmt.Errorf("read windows user agent tls pin: %w", err)
 	}
-	if pin != "" {
-		dial, err = wrapPinnedTLSDialer(dial, pin)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return agentstate.NewUserAgentClientWithBearerToken(dial, token)
+	return agentstate.NewUserAgentClientWithTLSAndBearerToken(dial, pin, token)
 }
 
 func (s *ControlServer) handleWindowsVZAgentCopy(parent context.Context, cmd *controlpb.AgentCopyCommand) *controlpb.ControlResponse {
