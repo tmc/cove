@@ -53,6 +53,12 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version information")
 	clipboardGet := flag.Bool("clipboard-get", false, "print the user clipboard as UTF-8 text and exit")
 	clipboardSetBase64 := flag.String("clipboard-set-base64", "", "set the user clipboard from base64 UTF-8 text and exit")
+	runService := flag.Bool("service", false, "run as a Windows SCM SYSTEM service (daemon mode only)")
+	installService := flag.Bool("install-service", false, "install vz-agent as a Windows SCM SYSTEM service and exit")
+	uninstallService := flag.Bool("uninstall-service", false, "uninstall the vz-agent Windows SCM SYSTEM service and exit")
+	serviceName := flag.String("service-name", defaultWindowsServiceName, "Windows service name")
+	serviceDataDir := flag.String("service-data-dir", "", "data directory for service runtime/cleanup files")
+	purgeServiceData := flag.Bool("purge-service-data", false, "remove protected token files during --uninstall-service")
 	var relays relaySpecs
 	flag.Var(&relays, "relay", "TCP relay: vsockPort:tcpAddr (e.g. 2222:localhost:22)")
 	var udpRelays relaySpecs
@@ -121,6 +127,44 @@ func main() {
 		}
 	}
 
+	if *installService {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "resolve executable: %v\n", err)
+			os.Exit(1)
+		}
+		if err := installWindowsService(ServiceInstallConfig{
+			ServiceName: *serviceName,
+			Mode:        *mode,
+			BinaryPath:  exe,
+			TokenFile:   *authTokenFile,
+			TCPListen:   *tcpListen,
+			Port:        *port,
+		}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *uninstallService {
+		if err := validateModeServiceSeparation(*mode, true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := uninstallWindowsService(*serviceName, *serviceDataDir, *purgeServiceData); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	inService, _ := isWindowsServiceProcess()
+	asService := *runService || inService
+	if err := validateModeServiceSeparation(*mode, asService); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	component := "vz-agent"
 	if *mode == "agent" {
 		component = "vz-agent[user]"
@@ -132,6 +176,7 @@ func main() {
 		slog.String("version", agentVersionInfo()),
 		slog.String("mode", *mode),
 		slog.Int("port", *port),
+		slog.Bool("service", asService),
 	)
 
 	authToken, err := resolveAgentAuthToken(*tcpListen, *authTokenFile)
@@ -163,27 +208,44 @@ func main() {
 	if tlsCfg != nil {
 		lis = tls.NewListener(lis, tlsCfg)
 	}
+	tracker := newLifecycleTracker(nil)
+
+	runServer := func(ctx context.Context) error {
+		go func() {
+			<-ctx.Done()
+			slog.Info("shutting down")
+			srv.Shutdown(context.Background())
+		}()
+
+		startConfiguredRelays(ctx, *mode, relays, udpRelays, reverseRelays, udpReverseRelays)
+
+		slog.Info("listening",
+			slog.Int("port", *port),
+			slog.String("addr", lis.Addr().String()),
+			slog.String("network", lis.Addr().Network()),
+		)
+		if err := srv.Serve(lis); err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	}
+
+	if asService {
+		if err := runAsWindowsService(*serviceName, tracker, runServer); err != nil {
+			slog.Error("service", slog.Any("err", err))
+			os.Exit(1)
+		}
+		return
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-
-	go func() {
-		<-ctx.Done()
-		slog.Info("shutting down")
-		srv.Shutdown(context.Background())
-	}()
-
-	startConfiguredRelays(ctx, *mode, relays, udpRelays, reverseRelays, udpReverseRelays)
-
-	slog.Info("listening",
-		slog.Int("port", *port),
-		slog.String("addr", lis.Addr().String()),
-		slog.String("network", lis.Addr().Network()),
-	)
-	if err := srv.Serve(lis); err != nil && err != http.ErrServerClosed {
+	tracker.MarkRunning()
+	if err := runServer(ctx); err != nil {
 		slog.Error("serve", slog.Any("err", err))
 		os.Exit(1)
 	}
+	tracker.MarkStopped()
 }
 
 func startConfiguredRelays(ctx context.Context, mode string, relays, udpRelays, reverseRelays, udpReverseRelays []string) {
