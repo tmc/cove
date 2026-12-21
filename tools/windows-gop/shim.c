@@ -17,6 +17,7 @@ typedef void *EFI_HANDLE;
 #define EFI_INVALID_PARAMETER  EFIERR(2)
 #define EFI_UNSUPPORTED        EFIERR(3)
 #define EFI_OUT_OF_RESOURCES   EFIERR(9)
+#define EFI_NOT_FOUND          EFIERR(14)
 #define EFI_ABORTED            EFIERR(21)
 #define EFI_ERROR(s)   (((s) >> 63) != 0)
 
@@ -59,12 +60,13 @@ typedef EFI_STATUS (*GOP_BLT)(struct _GOP *This, void *BltBuffer, u32 BltOperati
     uintn SrcX, uintn SrcY, uintn DstX, uintn DstY, uintn Width, uintn Height, uintn Delta);
 typedef struct _GOP { GOP_QUERY_MODE QueryMode; GOP_SET_MODE SetMode; GOP_BLT Blt; GOP_MODE *Mode; } GOP;
 
-typedef struct {
-    u32 Revision; EFI_HANDLE ParentHandle; void *SystemTable; EFI_HANDLE DeviceHandle;
-} LOADED_IMAGE;
-
 // EFI_DEVICE_PATH header; Length is a 2-byte little-endian field.
 typedef struct { u8 Type; u8 SubType; u8 Length[2]; } EFI_DEVICE_PATH;
+
+typedef struct {
+    u32 Revision; EFI_HANDLE ParentHandle; void *SystemTable; EFI_HANDLE DeviceHandle;
+    EFI_DEVICE_PATH *FilePath;
+} LOADED_IMAGE;
 
 struct _EFI_FILE;
 typedef EFI_STATUS (*EFI_FILE_OPEN)(struct _EFI_FILE *This, struct _EFI_FILE **New, c16 *Name, u64 Mode, u64 Attr);
@@ -302,7 +304,47 @@ static c16 BOOTMGFW_PATH[] = {
 #endif
 };
 
-static EFI_STATUS chainload(EFI_HANDLE image, LOADED_IMAGE *li){
+#ifdef INSTALLED_BOOT
+static c16 BOOTMGFW_FALLBACK_PATH[] = {
+    '\\','E','F','I','\\','M','i','c','r','o','s','o','f','t','\\',
+    'B','o','o','t','\\','b','o','o','t','m','g','f','w','.','e','f','i', 0
+};
+
+static c16 ascii_lower(c16 c){
+    return (c >= 'A' && c <= 'Z') ? (c16)(c + ('a' - 'A')) : c;
+}
+
+static int c16_ends_with_bootmgfw(const c16 *s, uintn len){
+    static const char suffix[] = "bootmgfw.efi";
+    const uintn slen = sizeof(suffix) - 1;
+    while (len > 0 && s[len - 1] == 0) len--;
+    if (len < slen) return 0;
+    uintn start = len - slen;
+    if (start > 0 && s[start - 1] != '\\' && s[start - 1] != '/') return 0;
+    for (uintn i = 0; i < slen; i++){
+        if (ascii_lower(s[start + i]) != (c16)(u8)suffix[i]) return 0;
+    }
+    return 1;
+}
+
+static int loaded_from_bootmgfw(LOADED_IMAGE *li){
+    if (!li || !li->FilePath) return 0;
+    u8 *p = (u8*)li->FilePath;
+    for (;;){
+        EFI_DEVICE_PATH *n = (EFI_DEVICE_PATH*)p;
+        uintn l = (uintn)n->Length[0] | ((uintn)n->Length[1] << 8);
+        if (l < 4) break;
+        if (n->Type == 0x7F && n->SubType == 0xFF) break;
+        if (n->Type == 0x04 && n->SubType == 0x04 && l > 4){
+            if (c16_ends_with_bootmgfw((const c16*)(p + 4), (l - 4) / 2)) return 1;
+        }
+        p += l;
+    }
+    return 0;
+}
+#endif
+
+static EFI_STATUS chainload_path(EFI_HANDLE image, LOADED_IMAGE *li, const c16 *target_path){
     EFI_DEVICE_PATH *base = 0;
     if (EFI_ERROR(BS->HandleProtocol(li->DeviceHandle, &DEVPATH_GUID, (void**)&base)) || !base){
         emit("chainload: no device path on boot volume\n");
@@ -310,7 +352,7 @@ static EFI_STATUS chainload(EFI_HANDLE image, LOADED_IMAGE *li){
     }
     uintn baselen = dp_len_no_end(base);
 
-    uintn plen = 0; while (BOOTMGFW_PATH[plen]) plen++;   // CHAR16 count, excl NUL
+    uintn plen = 0; while (target_path[plen]) plen++;      // CHAR16 count, excl NUL
     uintn nodelen = 4 + (plen + 1) * 2;                    // hdr + string incl NUL
     uintn total = baselen + nodelen + 4;                   // + END node
 
@@ -328,7 +370,7 @@ static EFI_STATUS chainload(EFI_HANDLE image, LOADED_IMAGE *li){
     fn->SubType = 0x04;                                    // MEDIA_FILEPATH_DP
     fn->Length[0] = (u8)(nodelen & 0xff);
     fn->Length[1] = (u8)(nodelen >> 8);
-    memcpy(dp + baselen + 4, BOOTMGFW_PATH, (plen + 1) * 2);
+    memcpy(dp + baselen + 4, target_path, (plen + 1) * 2);
     EFI_DEVICE_PATH *end = (EFI_DEVICE_PATH*)(dp + baselen + nodelen);
     end->Type = 0x7F; end->SubType = 0xFF; end->Length[0] = 4; end->Length[1] = 0;
 
@@ -343,6 +385,18 @@ static EFI_STATUS chainload(EFI_HANDLE image, LOADED_IMAGE *li){
     EFI_STATUS ss = BS->StartImage(child, 0, 0);
     emit("StartImage returned "); emit_u64(ss, 1); emit(" (bootmgfw exited)\n");
     return ss;
+}
+
+static EFI_STATUS chainload(EFI_HANDLE image, LOADED_IMAGE *li){
+    EFI_STATUS st = chainload_path(image, li, BOOTMGFW_PATH);
+#ifdef INSTALLED_BOOT
+    if (st == EFI_NOT_FOUND && !loaded_from_bootmgfw(li)){
+        emit("bootmgfw-real.efi missing; falling back to bootmgfw.efi\n");
+        flush_report();
+        st = chainload_path(image, li, BOOTMGFW_FALLBACK_PATH);
+    }
+#endif
+    return st;
 }
 
 EFI_STATUS efi_main(EFI_HANDLE image, SYSTEM_TABLE *st){
