@@ -60,8 +60,9 @@ const (
 var errVZControlQueueFull = errors.New("control queue full")
 
 type vzQueuedCommand struct {
-	seq uint64
-	cmd string
+	seq      uint64
+	cmd      string
+	queuedAt time.Time
 }
 
 // Pointer command flags understood by the guest agent. A single pointer command
@@ -214,6 +215,7 @@ type vzDisplayServer struct {
 	needKeyframe atomic.Bool
 	playAudio    func(context.Context, io.Reader) error
 	audioActive  atomic.Bool
+	metrics      vzDisplayMetrics
 
 	controlNotify chan struct{}
 
@@ -425,6 +427,7 @@ func (s *vzDisplayServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"height":  hPx,
 		"queued":  queued,
 		"session": session,
+		"metrics": s.metrics.snapshot(),
 	})
 }
 
@@ -1377,6 +1380,7 @@ func (s *vzDisplayServer) handleFileStatus(w http.ResponseWriter, r *http.Reques
 // A change in session (a fresh guest agent launch, e.g. after a warm restart)
 // clears any pending input so stale commands never reach the new session.
 func (s *vzDisplayServer) ingestFrame(session string, body []byte) error {
+	start := time.Now()
 	if len(body) < 8 {
 		return fmt.Errorf("frame too short")
 	}
@@ -1416,6 +1420,9 @@ func (s *vzDisplayServer) ingestFrame(session string, body []byte) error {
 
 	s.mu.Lock()
 	if session != s.session {
+		if s.session != "" {
+			s.metrics.recordReconnect()
+		}
 		s.clearQueuesLocked()
 		s.needKeyframe.Store(true)
 	}
@@ -1440,6 +1447,7 @@ func (s *vzDisplayServer) ingestFrame(session string, body []byte) error {
 	s.recordFPS(now)
 	onFrame := s.onFrame
 	s.mu.Unlock()
+	s.metrics.recordFrame(format, len(body), time.Since(start))
 	if onFrame != nil {
 		onFrame()
 	}
@@ -1458,6 +1466,7 @@ func vzValidFrameSize(w, h int) bool {
 }
 
 func (s *vzDisplayServer) ingestDirtyRects(session string, body []byte) error {
+	start := time.Now()
 	if len(body) < 14 {
 		return fmt.Errorf("dirty rect header too short")
 	}
@@ -1537,6 +1546,12 @@ func (s *vzDisplayServer) ingestDirtyRects(session string, body []byte) error {
 		s.mu.Unlock()
 		return nil
 	}
+	if len(rects) == 0 {
+		s.frameTime = s.now()
+		s.mu.Unlock()
+		s.metrics.recordFrame("heartbeat", len(body), time.Since(start))
+		return nil
+	}
 
 	for _, r := range rects {
 		if r.format == 1 && r.jpegImg != nil {
@@ -1580,6 +1595,7 @@ func (s *vzDisplayServer) ingestDirtyRects(session string, body []byte) error {
 	s.recordFPS(now)
 	onFrame := s.onFrame
 	s.mu.Unlock()
+	s.metrics.recordFrame("tiles", len(body), time.Since(start))
 
 	if onFrame != nil {
 		onFrame()
@@ -1668,7 +1684,7 @@ func (s *vzDisplayServer) enqueueReliableLocked(command string) error {
 		return errVZControlQueueFull
 	}
 	s.flushPendingMoveLocked()
-	s.reliableQueue = append(s.reliableQueue, vzQueuedCommand{seq: s.nextSeqLocked(), cmd: command})
+	s.reliableQueue = append(s.reliableQueue, vzQueuedCommand{seq: s.nextSeqLocked(), cmd: command, queuedAt: s.clockNow()})
 	return nil
 }
 
@@ -1691,23 +1707,36 @@ func (s *vzDisplayServer) takeControl(session string, limit int) []string {
 	return s.takeCommandsLocked(limit)
 }
 
+func (s *vzDisplayServer) clockNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
 func (s *vzDisplayServer) takeCommandsLocked(limit int) []string {
 	n := min(limit, s.queuedCountLocked())
+	now := s.clockNow()
 	commands := make([]string, 0, n)
 	for range n {
+		var item vzQueuedCommand
 		switch {
 		case len(s.reliableQueue) > 0 && (len(s.inputQueue) == 0 || s.reliableQueue[0].seq < s.inputQueue[0].seq):
-			commands = append(commands, s.reliableQueue[0].cmd)
+			item = s.reliableQueue[0]
 			s.reliableQueue[0] = vzQueuedCommand{}
 			s.reliableQueue = s.reliableQueue[1:]
 		case len(s.inputQueue) > 0:
-			commands = append(commands, s.inputQueue[0].cmd)
+			item = s.inputQueue[0]
 			s.inputQueue[0] = vzQueuedCommand{}
 			s.inputQueue = s.inputQueue[1:]
 		default:
-			commands = append(commands, s.pendingMove.cmd)
+			item = *s.pendingMove
 			s.pendingMove = nil
 		}
+		if !item.queuedAt.IsZero() {
+			s.metrics.recordInputDelivery(now.Sub(item.queuedAt))
+		}
+		commands = append(commands, item.cmd)
 	}
 	return commands
 }
@@ -1736,11 +1765,12 @@ func (s *vzDisplayServer) enqueueCommand(command string, replaceableMove bool) {
 		return
 	}
 	s.mu.Lock()
+	now := s.clockNow()
 	if replaceableMove {
-		s.pendingMove = &vzQueuedCommand{seq: s.nextSeqLocked(), cmd: command}
+		s.pendingMove = &vzQueuedCommand{seq: s.nextSeqLocked(), cmd: command, queuedAt: now}
 	} else {
 		s.flushPendingMoveLocked()
-		s.appendInputItemLocked(vzQueuedCommand{seq: s.nextSeqLocked(), cmd: command})
+		s.appendInputItemLocked(vzQueuedCommand{seq: s.nextSeqLocked(), cmd: command, queuedAt: now})
 	}
 	s.mu.Unlock()
 	s.notifyControl()
@@ -1749,14 +1779,22 @@ func (s *vzDisplayServer) enqueueCommand(command string, replaceableMove bool) {
 // snapshot returns the latest decoded frame and the running frame count, used
 // by the viewer to update the window only when a new frame has arrived.
 func (s *vzDisplayServer) snapshot(after int64) (*image.RGBA, int64) {
+	return s.snapshotInto(after, nil)
+}
+
+func (s *vzDisplayServer) snapshotInto(after int64, dst *image.RGBA) (*image.RGBA, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.latestRGBA == nil || s.frames == after {
 		return nil, s.frames
 	}
-	img := *s.latestRGBA
-	img.Pix = bytes.Clone(img.Pix)
-	return &img, s.frames
+	if dst == nil || dst.Rect != s.latestRGBA.Rect || dst.Stride != s.latestRGBA.Stride || len(dst.Pix) != len(s.latestRGBA.Pix) {
+		img := *s.latestRGBA
+		img.Pix = bytes.Clone(img.Pix)
+		return &img, s.frames
+	}
+	copy(dst.Pix, s.latestRGBA.Pix)
+	return dst, s.frames
 }
 
 // latestPNGBytes returns the most recent raw PNG frame, encoding an immutable
@@ -2381,8 +2419,12 @@ func vzDisplayImage(img *image.RGBA) appkit.NSImage {
 	}
 	stride := rep.BytesPerRow()
 	pixels := unsafe.Slice(planes[0], stride*h)
-	for y := range h {
-		copy(pixels[y*stride:][:4*w], img.Pix[y*img.Stride:][:4*w])
+	if stride == img.Stride && stride == 4*w && img.Rect.Min == (image.Point{}) {
+		copy(pixels, img.Pix[:stride*h])
+	} else {
+		for y := range h {
+			copy(pixels[y*stride:][:4*w], img.Pix[y*img.Stride:][:4*w])
+		}
 	}
 	frame := appkit.NewImageWithSize(corefoundation.CGSize{Width: float64(w), Height: float64(h)})
 	frame.AddRepresentation(&rep.NSImageRep)
@@ -2408,6 +2450,7 @@ func vzDisplayRefreshLoop(ctx context.Context, server *vzDisplayServer, refresh 
 	t := time.NewTicker(refresh)
 	defer t.Stop()
 	var lastFrames int64
+	var reuse *image.RGBA
 	for {
 		select {
 		case <-ctx.Done():
@@ -2418,12 +2461,15 @@ func vzDisplayRefreshLoop(ctx context.Context, server *vzDisplayServer, refresh 
 		if closed.Load() {
 			return
 		}
-		img, frames := server.snapshot(lastFrames)
+		start := time.Now()
+		img, frames := server.snapshotInto(lastFrames, reuse)
 		if img == nil || frames == lastFrames {
 			continue
 		}
+		reuse = img
 		lastFrames = frames
 		update(img)
+		server.metrics.recordPresent(time.Since(start))
 	}
 }
 
@@ -2438,8 +2484,9 @@ func vzDisplayPlaceholder(w, h int) image.Image {
 // the receiver. It reads the live frame size so pointer coordinates always
 // match the frame the user is looking at.
 type vzDisplayInput struct {
-	server  *vzDisplayServer
-	pressed [128]bool
+	server     *vzDisplayServer
+	pressed    [128]bool
+	markedText string
 }
 
 func (i *vzDisplayInput) sendPointer(self objc.ID, event appkit.NSEvent, flags int) {
@@ -2466,7 +2513,7 @@ func (i *vzDisplayInput) sendWheel(event appkit.NSEvent) {
 }
 
 func (i *vzDisplayInput) sendKey(event appkit.NSEvent) {
-	i.key(event.KeyCode(), event.Characters(), true)
+	i.keyWithModifiers(event.KeyCode(), event.Characters(), event.ModifierFlags(), true)
 }
 
 // vzSpecialKey maps the non-text keys the guest needs as virtual-key codes.
@@ -2530,6 +2577,44 @@ func newVZDisplayImageView(frame corefoundation.CGRect, input *vzDisplayInput) a
 		{Cmd: objc.RegisterName("flagsChanged:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) {
 			event := appkit.NSEventFromID(e)
 			input.modifiers(event.KeyCode(), event.ModifierFlags())
+		}},
+		{Cmd: objc.RegisterName("insertText:replacementRange:"), Fn: func(_ objc.ID, _ objc.SEL, str objc.ID, _ foundation.NSRange) {
+			if str == 0 {
+				return
+			}
+			// NSTextInputClient passes either NSString or NSAttributedString.
+			if objc.Send[bool](str, objc.Sel("respondsToSelector:"), objc.Sel("string")) {
+				str = objc.Send[objc.ID](str, objc.Sel("string"))
+			}
+			input.insertText(foundation.NSStringFromID(str).String())
+		}},
+		{Cmd: objc.RegisterName("setMarkedText:selectedRange:replacementRange:"), Fn: func(_ objc.ID, _ objc.SEL, str objc.ID, _ foundation.NSRange, _ foundation.NSRange) {
+			if str == 0 {
+				input.unmarkText()
+				return
+			}
+			if objc.Send[bool](str, objc.Sel("respondsToSelector:"), objc.Sel("string")) {
+				str = objc.Send[objc.ID](str, objc.Sel("string"))
+			}
+			input.setMarkedText(foundation.NSStringFromID(str).String())
+		}},
+		{Cmd: objc.RegisterName("unmarkText"), Fn: func(objc.ID, objc.SEL) {
+			input.unmarkText()
+		}},
+		{Cmd: objc.RegisterName("hasMarkedText"), Fn: func(objc.ID, objc.SEL) bool {
+			return input.hasMarkedText()
+		}},
+		{Cmd: objc.RegisterName("markedRange"), Fn: func(objc.ID, objc.SEL) foundation.NSRange {
+			if !input.hasMarkedText() {
+				return foundation.NSRange{Location: ^uint(0), Length: 0}
+			}
+			return foundation.NSRange{Location: 0, Length: uint(len(input.markedText))}
+		}},
+		{Cmd: objc.RegisterName("selectedRange"), Fn: func(objc.ID, objc.SEL) foundation.NSRange {
+			return foundation.NSRange{Location: 0, Length: 0}
+		}},
+		{Cmd: objc.RegisterName("validAttributesForMarkedText"), Fn: func(objc.ID, objc.SEL) objc.ID {
+			return foundation.NewArray().ID
 		}},
 		{Cmd: objc.RegisterName("updateTrackingAreas"), Fn: func(self objc.ID, _ objc.SEL) {
 			view := appkit.NSViewFromID(self)
