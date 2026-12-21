@@ -265,3 +265,12 @@ func TestRunForkPositionalChild(t *testing.T) {
 		t.Fatal("accepted conflicting child names")
 	}
 }
+
+func TestCLIPositionalVMFlagName(t *testing.T) {
+	cmd := exec.Command(doctorE2EBinary(t), "run", "--", "-gui")
+	cmd.Env = doctorE2EEnv(t.TempDir())
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), `no VM named "-gui"`) {
+		t.Fatalf("run -- -gui: %v\n%s", err, out)
+	}
+}

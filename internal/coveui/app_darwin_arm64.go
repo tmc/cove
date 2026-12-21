@@ -130,16 +130,13 @@ func (a *coveApp) launchVM(name string) {
 	if name == "" {
 		return
 	}
-	coveBin := resolveCoveBinary()
-	a.statusMessage.Set(fmt.Sprintf("Launching %s via %s…", name, coveBin))
-	go func() {
-		cmd := exec.Command(coveBin, "run", name)
-		if err := cmd.Start(); err != nil {
-			a.statusMessage.Set(fmt.Sprintf("Launch failed: %v", err))
-			return
-		}
-		a.statusMessage.Set(fmt.Sprintf("Started %s (pid %d)", name, cmd.Process.Pid))
-	}()
+	cmd := exec.Command(resolveCoveBinary(), "run", "--", name)
+	if err := cmd.Start(); err != nil {
+		a.statusMessage.Set(fmt.Sprintf("Launch failed: %v", err))
+		return
+	}
+	go cmd.Wait()
+	a.statusMessage.Set(fmt.Sprintf("Started %s (pid %d)", name, cmd.Process.Pid))
 }
 
 func resolveCoveBinary() string {
