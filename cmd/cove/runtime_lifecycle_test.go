@@ -200,6 +200,13 @@ func TestRunCurrentVMCleansUpDisposableCloneAfterError(t *testing.T) {
 	if vmDir != "/tmp/research-base" {
 		t.Fatalf("vmDir after run = %q, want %q", vmDir, "/tmp/research-base")
 	}
+
+	cleanupCalled = false
+	lockErr := errors.New("lock failed")
+	cfg.Hooks.AcquireRunLock = func(string) (*RunLock, error) { return nil, lockErr }
+	if err := runVMWithConfig(cfg); !errors.Is(err, lockErr) || !cleanupCalled {
+		t.Fatalf("lock failure: err = %v, cleanup = %v", err, cleanupCalled)
+	}
 }
 
 func TestRunVMWithConfigEnforcesRunBudgetBeforeBoot(t *testing.T) {

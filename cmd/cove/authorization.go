@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -22,7 +23,7 @@ import (
 
 var (
 	authCreate      func(rights *security.AuthorizationRights, environment *security.AuthorizationEnvironment, flags uint32, authRef *uintptr) int32
-	authExecute     func(authRef uintptr, pathToTool uintptr, options uint32, arguments uintptr, communicationsPipe *uintptr) int32
+	authExecute     func(authRef uintptr, pathToTool *byte, options uint32, arguments **byte, communicationsPipe *uintptr) int32
 	authFree        func(authRef uintptr, flags uint32) int32
 	authInitialized bool
 
@@ -134,12 +135,6 @@ func runElevatedManifestNative(manifestPath, sha256Hex, prompt string) error {
 	if onUIThread() {
 		return fmt.Errorf("%w; run provisioning from a worker goroutine", ErrAuthorizationOnUIThread)
 	}
-	authRef, err := createAuthorization(prompt)
-	if err != nil {
-		return err
-	}
-	defer authFree(authRef, kAuthorizationFlagDestroyRights)
-
 	exePath, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate cove binary for elevated exec: %w", err)
@@ -162,17 +157,24 @@ func runElevatedManifestNative(manifestPath, sha256Hex, prompt string) error {
 	}
 
 	argv := []*byte{subcmdArg, manifestArg, hashArg, nil}
-	return executeAuthorizedTool(authRef, uintptr(unsafe.Pointer(toolPath)), uintptr(unsafe.Pointer(&argv[0])))
+	authRef, err := createAuthorization(prompt)
+	if err != nil {
+		return err
+	}
+	return executeAuthorizedTool(authRef, toolPath, argv)
 }
 
-func executeAuthorizedTool(authRef, toolPath, argv uintptr) error {
+// executeAuthorizedTool owns authRef even if the caller stops waiting.
+func executeAuthorizedTool(authRef uintptr, toolPath *byte, argv []*byte) error {
 	type executeResult struct {
 		status int32
 	}
 	done := make(chan executeResult, 1)
 	go func() {
 		var commPipe uintptr
-		status := authExecute(authRef, toolPath, 0, argv, &commPipe)
+		status := authExecute(authRef, toolPath, 0, &argv[0], &commPipe)
+		runtime.KeepAlive(toolPath)
+		runtime.KeepAlive(argv)
 		if commPipe != 0 && libcFread != nil {
 			var buf [4096]byte
 			for {
@@ -186,6 +188,7 @@ func executeAuthorizedTool(authRef, toolPath, argv uintptr) error {
 				libcFclose(commPipe)
 			}
 		}
+		authFree(authRef, kAuthorizationFlagDestroyRights)
 		done <- executeResult{status: status}
 	}()
 
@@ -284,6 +287,9 @@ func createAuthorization(prompt string) (uintptr, error) {
 	var authRef uintptr
 	var status int32
 	done := make(chan struct{})
+	abandoned := make(chan struct{})
+	defer close(abandoned)
+	free := authFree
 	go func() {
 		status = authCreate(
 			&rights,
@@ -291,7 +297,17 @@ func createAuthorization(prompt string) (uintptr, error) {
 			kAuthorizationFlagInteractionAllowed|kAuthorizationFlagExtendRights|kAuthorizationFlagPreAuthorize,
 			&authRef,
 		)
-		close(done)
+		runtime.KeepAlive(&rights)
+		runtime.KeepAlive(&env)
+		runtime.KeepAlive(rightName)
+		runtime.KeepAlive(envKey)
+		select {
+		case done <- struct{}{}:
+		case <-abandoned:
+			if status == 0 && authRef != 0 {
+				free(authRef, kAuthorizationFlagDestroyRights)
+			}
+		}
 	}()
 	ticker := time.NewTicker(authCreatePollInterval)
 	defer ticker.Stop()

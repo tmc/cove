@@ -332,6 +332,11 @@ func runVMWithConfig(cfg RunConfig) error {
 		var err error
 		lock, err = acquireRuntimeRunLock(vmDir, hooks)
 		if err != nil {
+			if temporaryClone {
+				if cleanupErr := hooks.CleanupDisposableClone(clone.Path); cleanupErr != nil {
+					err = errors.Join(err, fmt.Errorf("cleanup disposable clone: %w", cleanupErr))
+				}
+			}
 			return fmt.Errorf("cove run: %w", err)
 		}
 		defer func() {
