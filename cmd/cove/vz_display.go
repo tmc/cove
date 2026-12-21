@@ -2052,7 +2052,8 @@ func vzDisplayListenWith(
 		}
 	}
 
-	fallbackListener, fallbackErr := listen("tcp", fallback)
+	// The NAT gateway is IPv4. An unrelated IPv6 listener may own this port.
+	fallbackListener, fallbackErr := listen("tcp4", fallback)
 	if fallbackErr != nil {
 		if errors.Is(fallbackErr, syscall.EADDRINUSE) {
 			return nil, portInUseErr(fallbackErr)

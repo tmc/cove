@@ -1585,10 +1585,13 @@ func TestVZDisplayListenStartupOrdering(t *testing.T) {
 			addr:  &net.TCPAddr{Port: 49191},
 			conns: []*fakeVZConn{badConn, goodConn},
 		}
-		l, err := vzDisplayListenWith("192.168.64.1:49191", func(_, addr string) (net.Listener, error) {
+		l, err := vzDisplayListenWith("192.168.64.1:49191", func(network, addr string) (net.Listener, error) {
 			attempts = append(attempts, addr)
 			if addr == "192.168.64.1:49191" {
 				return nil, syscall.EADDRNOTAVAIL
+			}
+			if network != "tcp4" {
+				t.Errorf("gateway fallback network = %q, want tcp4", network)
 			}
 			return fake, nil
 		}, 2, 0, func(ip netip.Addr) bool {
