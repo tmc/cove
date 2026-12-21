@@ -758,7 +758,6 @@ func TestGatewayFSNotifyAddsRoute(t *testing.T) {
 	if err := gw.startWatcher(); err != nil {
 		t.Fatalf("startWatcher: %v", err)
 	}
-	go gw.watch()
 	defer gw.Stop()
 
 	// Initially no route.
@@ -827,7 +826,6 @@ func TestGatewayLivenessAddsSymlinkRoute(t *testing.T) {
 	if err := gw.startWatcher(); err != nil {
 		t.Fatalf("startWatcher: %v", err)
 	}
-	go gw.watch()
 	defer gw.Stop()
 
 	gw.mu.RLock()
@@ -903,7 +901,6 @@ func TestGatewayFSNotifyRemovesRoute(t *testing.T) {
 	if err := gw.startWatcher(); err != nil {
 		t.Fatalf("startWatcher: %v", err)
 	}
-	go gw.watch()
 	defer gw.Stop()
 
 	// Route should be present after initial refresh (socket is listening).
@@ -1370,5 +1367,23 @@ func TestGatewaySnapshotSaveSyncStillWorks(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for control request")
+	}
+}
+
+func TestGatewayStopDuringStart(t *testing.T) {
+	g, err := NewGateway(t.TempDir(), "", false, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.startWatcher(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { g.Stop(); close(done) }()
+	g.Stop()
+	<-done
+	if err := g.startWatcher(); err == nil {
+		g.Stop()
+		t.Fatal("restarted watcher after stop")
 	}
 }

@@ -273,6 +273,9 @@ func applySandboxDefaults() error {
 		return nil
 	}
 
+	if windowsSharedDirFlag != "" {
+		return fmt.Errorf("-sandbox-level %s does not allow -windows-shared-dir", policy.Level)
+	}
 	if len(volumes) > 0 || strings.TrimSpace(shareDir) != "" {
 		return fmt.Errorf("-sandbox-level %s does not allow -vol or -share-dir", policy.Level)
 	}
@@ -424,22 +427,30 @@ func requireAppleAppSandboxMediaGrant(flagName, rawPath, kind string) error {
 	return nil
 }
 
+func checkRuntimeHostDevice(action string) error {
+	policy, err := currentSandboxPolicy()
+	if err != nil {
+		return err
+	}
+	if policy.Active() || hardenedRun {
+		return fmt.Errorf("%s is disabled for sandboxed VMs", action)
+	}
+	return denyAppleAppSandboxHostAccess(action)
+}
+
 // sharedFoldersDeviceAllowed reports whether a run attaches the
 // shared-folders VirtioFS device. The device lets the GUI and control
 // socket add host folders while the guest runs, so a sandboxed run,
 // which never permits shared folders, must not carry it.
 func sharedFoldersDeviceAllowed() bool {
 	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return true
-	}
-	return policy.AllowsSharedFolders()
+	return err == nil && policy.AllowsSharedFolders()
 }
 
 func effectiveSharedFolders(vmDirectory string) []SharedFolderEntry {
 	policy, err := currentSandboxPolicy()
 	if err != nil {
-		return LoadSharedFolders(vmDirectory)
+		return nil
 	}
 	return policy.EffectiveSharedFolders(LoadSharedFolders(vmDirectory))
 }

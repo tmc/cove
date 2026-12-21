@@ -1075,6 +1075,14 @@ func pickFreeLocalTCPPort() (int, error) {
 // one that has since been deleted or renamed is reported on warn and skipped
 // rather than failing the boot.
 func windowsQEMUSharedDirectory(warn io.Writer, flagValue, persisted string) (string, error) {
+	policy, err := currentSandboxPolicy()
+	if err != nil {
+		return "", err
+	}
+	if !policy.AllowsSharedFolders() || hardenedRun {
+		return "", nil
+	}
+
 	for _, src := range []struct {
 		name     string
 		path     string

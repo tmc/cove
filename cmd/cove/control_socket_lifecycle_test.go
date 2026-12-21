@@ -44,3 +44,10 @@ func TestControlServerLifecycleContextShutdown(t *testing.T) {
 		t.Fatalf("lifecycleContext after shutdown = %v, want Background", got)
 	}
 }
+
+func TestAgentHealthMonitorAfterShutdown(t *testing.T) {
+	s := new(ControlServer)
+	ctx := s.startLifecycleContext()
+	s.shutdownLifecycleContext()
+	s.agentHealthMonitor(ctx)
+}

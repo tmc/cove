@@ -145,14 +145,13 @@ func hostClipboardChangeCount() int {
 	return appkit.GetNSPasteboardClass().GeneralPasteboard().ChangeCount()
 }
 
-func (s *ControlServer) monitorHostClipboard() {
+func (s *ControlServer) monitorHostClipboard(ctx context.Context) {
 	s.mu.Lock()
 	enabled := s.runConfig.EnableClipboard && s.hostConfig.RuntimeProfile != "minimal" && agentstate.Platform(s.vmDir) == agentstate.PlatformMacOS
 	s.mu.Unlock()
 	if !enabled {
 		return
 	}
-	ctx := s.lifecycleContext()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	var state clipboardPushState

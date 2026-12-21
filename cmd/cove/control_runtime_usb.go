@@ -266,6 +266,9 @@ func (s *ControlServer) runtimeUSBList() (runtimeUSBListResponse, error) {
 }
 
 func (s *ControlServer) runtimeUSBAttachMassStorage(req runtimeUSBRequest) (runtimeUSBDeviceInfo, error) {
+	if err := checkRuntimeHostDevice("USB attach"); err != nil {
+		return runtimeUSBDeviceInfo{}, err
+	}
 	controller, err := s.runtimeUSBControllerAtIndex(req.ControllerIndex)
 	if err != nil {
 		return runtimeUSBDeviceInfo{}, err
@@ -304,6 +307,9 @@ func (s *ControlServer) runtimeUSBAttachMassStorage(req runtimeUSBRequest) (runt
 }
 
 func (s *ControlServer) runtimeUSBAttachPassthrough(req runtimeUSBRequest) (runtimeUSBDeviceInfo, error) {
+	if err := checkRuntimeHostDevice("USB attach"); err != nil {
+		return runtimeUSBDeviceInfo{}, err
+	}
 	controller, err := s.runtimeUSBControllerAtIndex(req.ControllerIndex)
 	if err != nil {
 		return runtimeUSBDeviceInfo{}, err

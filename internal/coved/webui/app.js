@@ -76,10 +76,10 @@ function renderEvents(events) {
 }
 
 function updateStatusPills(status, metrics) {
-  const storageWarn = Object.keys(metrics).some(k => k.includes('coved_storage_state{state="warn"}'));
-  const storageCrit = Object.keys(metrics).some(k => k.includes('coved_storage_state{state="critical"}') || k.includes('coved_storage_state{state="error"}'));
-  const stopErrors = Number(metrics.coved_lifecycle_stop_errors_total || status.lifecycle_errors || 0);
-  if (storageCrit || stopErrors > 0) {
+  const storageWarn = Number(metrics['coved_storage_state{state="warn"}']) > 0;
+  const storageHard = Number(metrics['coved_storage_state{state="hard"}']) > 0;
+  const stopErrors = Number(metrics.coved_lifecycle_stop_errors_total ?? status.lifecycle_stop_errors ?? 0);
+  if (storageHard || stopErrors > 0) {
     setHealthPill("error", "Error");
   } else if (storageWarn) {
     setHealthPill("warning", "Warning");

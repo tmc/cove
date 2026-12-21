@@ -444,10 +444,13 @@ func resolveAgentHealthInterval() time.Duration {
 }
 
 // agentHealthMonitor runs the proactive health monitor for the bridge.
-func (s *ControlServer) agentHealthMonitor() {
-	go s.monitorHostClipboard()
-	go s.monitorHostMemoryPressure()
-	go s.monitorNetworkVolumeApproval()
+func (s *ControlServer) agentHealthMonitor(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	go s.monitorHostClipboard(ctx)
+	go s.monitorHostMemoryPressure(ctx)
+	go s.monitorNetworkVolumeApproval(ctx)
 	s.bridge.HealthMonitor(resolveAgentHealthInterval())
 }
 

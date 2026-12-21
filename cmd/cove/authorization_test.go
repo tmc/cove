@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tmc/apple/security"
 )
 
 func TestPreWarmUsesAuthorizationCreate(t *testing.T) {
@@ -23,8 +25,11 @@ func TestPreWarmUsesAuthorizationCreate(t *testing.T) {
 	var createCalled bool
 	var freeCalled bool
 	authInitialized = true
-	authCreate = func(_ uintptr, _ uintptr, flags uint32, authRef *uintptr) int32 {
+	authCreate = func(rights *security.AuthorizationRights, env *security.AuthorizationEnvironment, flags uint32, authRef *uintptr) int32 {
 		createCalled = true
+		if rights == nil || rights.Count != 1 || rights.Items == nil || env == nil || env.Count != 1 || env.Items == nil {
+			t.Error("missing authorization rights or prompt")
+		}
 		if flags&(kAuthorizationFlagInteractionAllowed|kAuthorizationFlagExtendRights|kAuthorizationFlagPreAuthorize) == 0 {
 			t.Fatalf("flags = %#x, missing expected authorization flags", flags)
 		}
@@ -69,7 +74,7 @@ func TestRunElevatedManifestNativeRefusesNoninteractive(t *testing.T) {
 	oldAuthCreate := authCreate
 	t.Cleanup(func() { authorizationStdinIsTTY = oldTTY })
 	authorizationStdinIsTTY = func() bool { return false }
-	authCreate = func(uintptr, uintptr, uint32, *uintptr) int32 {
+	authCreate = func(*security.AuthorizationRights, *security.AuthorizationEnvironment, uint32, *uintptr) int32 {
 		t.Fatal("authCreate called for noninteractive stdin")
 		return 0
 	}
@@ -149,7 +154,7 @@ func TestPreWarmRunsAuthorizationOffUIThread(t *testing.T) {
 	})
 
 	authInitialized = true
-	authCreate = func(_ uintptr, _ uintptr, _ uint32, authRef *uintptr) int32 {
+	authCreate = func(_ *security.AuthorizationRights, _ *security.AuthorizationEnvironment, _ uint32, authRef *uintptr) int32 {
 		if onUIThread() {
 			t.Error("authCreate ran on UI thread")
 		}
@@ -182,7 +187,7 @@ func stubAuthorizationCreate(t *testing.T, promptVisible bool) func() {
 	block := make(chan struct{})
 	finished := make(chan struct{})
 	authInitialized = true
-	authCreate = func(uintptr, uintptr, uint32, *uintptr) int32 {
+	authCreate = func(*security.AuthorizationRights, *security.AuthorizationEnvironment, uint32, *uintptr) int32 {
 		defer close(finished)
 		<-block
 		return 0
@@ -226,7 +231,7 @@ func stubAuthorizationExecute(t *testing.T, promptVisible bool) func() {
 	block := make(chan struct{})
 	finished := make(chan struct{})
 	authInitialized = true
-	authCreate = func(_ uintptr, _ uintptr, _ uint32, authRef *uintptr) int32 {
+	authCreate = func(_ *security.AuthorizationRights, _ *security.AuthorizationEnvironment, _ uint32, authRef *uintptr) int32 {
 		*authRef = 42
 		return 0
 	}

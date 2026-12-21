@@ -154,7 +154,7 @@ final class CoveAppModel: ObservableObject {
         guard FileManager.default.isExecutableFile(atPath: coveBin) else { return }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: coveBin)
-        proc.arguments = ["run", vm.name]
+        proc.arguments = ["run", "--", vm.name]
         try? proc.run()
     }
 
