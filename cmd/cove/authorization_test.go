@@ -36,7 +36,7 @@ func TestPreWarmUsesAuthorizationCreate(t *testing.T) {
 		*authRef = 42
 		return 0
 	}
-	authExecute = func(uintptr, uintptr, uint32, uintptr, *uintptr) int32 { return 0 }
+	authExecute = func(uintptr, *byte, uint32, **byte, *uintptr) int32 { return 0 }
 	authFree = func(authRef uintptr, flags uint32) int32 {
 		freeCalled = true
 		if authRef != 42 {
@@ -106,7 +106,7 @@ func TestExecuteAuthorizedToolTimesOutWithoutPrompt(t *testing.T) {
 	restore := stubAuthorizationExecute(t, false)
 	defer restore()
 
-	err := executeAuthorizedTool(42, 0, 0)
+	err := executeAuthorizedTool(42, nil, []*byte{nil})
 	if err == nil {
 		t.Fatal("runElevatedManifestNative succeeded, want execute timeout")
 	}
@@ -161,7 +161,7 @@ func TestPreWarmRunsAuthorizationOffUIThread(t *testing.T) {
 		*authRef = 42
 		return 0
 	}
-	authExecute = func(uintptr, uintptr, uint32, uintptr, *uintptr) int32 { return 0 }
+	authExecute = func(uintptr, *byte, uint32, **byte, *uintptr) int32 { return 0 }
 	authFree = func(uintptr, uint32) int32 { return 0 }
 	authorizationStdinIsTTY = func() bool { return true }
 	uiThreadID.Store(currentUIThreadID())
@@ -192,7 +192,7 @@ func stubAuthorizationCreate(t *testing.T, promptVisible bool) func() {
 		<-block
 		return 0
 	}
-	authExecute = func(uintptr, uintptr, uint32, uintptr, *uintptr) int32 { return 0 }
+	authExecute = func(uintptr, *byte, uint32, **byte, *uintptr) int32 { return 0 }
 	authFree = func(uintptr, uint32) int32 { return 0 }
 	authCreateNoUITimeout = 5 * time.Millisecond
 	authCreatePromptTimeout = 5 * time.Millisecond
@@ -235,12 +235,19 @@ func stubAuthorizationExecute(t *testing.T, promptVisible bool) func() {
 		*authRef = 42
 		return 0
 	}
-	authExecute = func(uintptr, uintptr, uint32, uintptr, *uintptr) int32 {
-		defer close(finished)
+	authExecute = func(uintptr, *byte, uint32, **byte, *uintptr) int32 {
 		<-block
 		return 0
 	}
-	authFree = func(uintptr, uint32) int32 { return 0 }
+	authFree = func(uintptr, uint32) int32 {
+		select {
+		case <-block:
+		default:
+			t.Error("authorization freed during execute")
+		}
+		close(finished)
+		return 0
+	}
 	authCreateNoUITimeout = 5 * time.Millisecond
 	authCreatePromptTimeout = 5 * time.Millisecond
 	authCreatePollInterval = time.Millisecond
