@@ -81,6 +81,33 @@ None of the long-horizon or multi-host production gates have been executed on
 the integrated branch yet; their status remains `NOT RUN` or `BLOCKED` until
 Phase 2 integrated QA and dedicated soak/hardware runs complete.
 
+## Disposable desktop check, 2026-12-21 UTC
+
+A Windows 11 ARM64 APFS clone with fresh EFI booted under the public
+virtualization entitlement on macOS 27.2.1. A temporary receiver restricted
+to the clone's DHCP address used the installed legacy screen agent to start
+the TLS agent from read-only media. The guest IP matched the lease for the
+clone's MAC and the receiver's established connections.
+
+The host receiver was built from the merge of `14e9e0a6` and `effa5ecc`.
+The guest tools and tests were rebuilt at `7f1659e2`. All three native
+test binaries passed. The screen suite skipped ten opt-in or helper tests.
+Desktop capture and key release passed separately with
+`COVE_TEST_DESKTOP=1`. The agent suite included clipboard tests.
+
+With the legacy receiver stopped, the permitted TLS receiver resumed
+1920×1080 frames in 0.61 s after restart. A control-driven file round
+trip completed by 0.85 s. A separate 1 MiB round trip matched SHA-256.
+An interrupted host upload left no readable guest file and retry succeeded.
+A parent-directory escape returned HTTP 403. Windows shut down from the
+guest. The source disk inode, size and modification time were unchanged.
+
+These are single-run observations. A newly signed host build at `7f1659e2`
+reached the loopback status API but macOS queued guest connections pending
+a firewall decision. The timing above excludes that build. The test used
+foreground capture and did not qualify unattended provisioning, Windows
+agent services, or release upgrades.
+
 ## Executable qualification gates
 
 Gate IDs match `internal/winqa/gates.go` and `tools/windows-qa`. A gate with
@@ -92,9 +119,9 @@ evaluates to `PASS`.
 | `build_and_vet` | Preview | `go build ./...`, `go vet ./...`, host `codesign` with `cmd/cove/vz.entitlements` | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
 | `unit_and_race_tests` | Preview | `go test ./...` + targeted `-race` suites pass | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
 | `windows_arm64_cross_compile` | Preview | `GOOS=windows GOARCH=arm64 CGO_ENABLED=0` build, vet, and `go test -c` | **PASS** (1/1 on `3787e14f`, 2026-12-21; reproducible GOP shims PASS) |
-| `native_windows_guest_tests` | Beta | `vz-agent.test.exe`, `cove-screen.test.exe`, `cove-audio.test.exe` pass in guest | **BLOCKED** (3 `*.test.exe` built; live execution requires updated guest with TLS `vz-agent`/`ENDPOINT.JSON`) |
-| `reconnect_under_5s` | Beta | Viewer and guest transport reconnect `< 5s` | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON`) |
-| `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON`) |
+| `native_windows_guest_tests` | Beta | `vz-agent.test.exe`, `cove-screen.test.exe`, `cove-audio.test.exe` pass in guest | **PASS** (3/3 native binaries, see disposable desktop check) |
+| `reconnect_under_5s` | Beta | Viewer and guest transport reconnect `< 5s` | **PASS** (one permitted receiver restart, frames and control by 0.85 s) |
+| `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **PASS** (1 MiB, interrupted upload and retry, traversal rejected) |
 | `clone_isolation` | Beta | Concurrent APFS clones isolated; source disk inode/size/mtime unchanged | **BLOCKED** (APFS distinct inodes + source invariance verified; dual-VM rotated-credential boot requires updated guest) |
 | `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON` + `vz-agent`) |
 | `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (requires live guest execution of `install.ps1 -Action Upgrade/Rollback/Uninstall`) |
