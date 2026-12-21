@@ -306,7 +306,7 @@ func (s *vzDisplayServer) handleFrame(w http.ResponseWriter, r *http.Request) {
 	// one queued command inline.
 	reply := ""
 	if r.Header.Get("X-Control-Poll") != "1" {
-		if cmds := s.drainControl(session); len(cmds) > 0 {
+		if cmds := s.takeControl(session, 1); len(cmds) > 0 {
 			reply = cmds[0]
 		}
 	}
@@ -470,7 +470,9 @@ func (s *vzDisplayServer) handleInput(w http.ResponseWriter, r *http.Request) {
 }
 
 func getDarwinClipboard() (string, error) {
-	cmd := exec.Command("pbpaste")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pbpaste")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -479,7 +481,9 @@ func getDarwinClipboard() (string, error) {
 }
 
 func setDarwinClipboard(text string) error {
-	cmd := exec.Command("pbcopy")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pbcopy")
 	cmd.Stdin = strings.NewReader(text)
 	return cmd.Run()
 }
@@ -1610,50 +1614,25 @@ func (s *vzDisplayServer) enqueueReliableLocked(command string) error {
 	if len(s.reliableQueue) >= vzDisplayReliableQueueMax {
 		return errVZControlQueueFull
 	}
+	// Keep the encoded batch below the guest's 16 MiB control limit.
+	remaining := 14 << 20
+	for _, item := range s.reliableQueue {
+		remaining -= len(item.cmd)
+	}
+	if len(command) > remaining {
+		return errVZControlQueueFull
+	}
 	s.flushPendingMoveLocked()
 	s.reliableQueue = append(s.reliableQueue, vzQueuedCommand{seq: s.nextSeqLocked(), cmd: command})
 	return nil
 }
 
-func (s *vzDisplayServer) mergeQueuesLocked() []string {
-	total := s.queuedCountLocked()
-	if total == 0 {
-		return nil
-	}
-	out := make([]string, 0, total)
-	i, j := 0, 0
-	for i < len(s.reliableQueue) && j < len(s.inputQueue) {
-		if s.reliableQueue[i].seq < s.inputQueue[j].seq {
-			out = append(out, s.reliableQueue[i].cmd)
-			i++
-		} else {
-			out = append(out, s.inputQueue[j].cmd)
-			j++
-		}
-	}
-	for ; i < len(s.reliableQueue); i++ {
-		out = append(out, s.reliableQueue[i].cmd)
-	}
-	for ; j < len(s.inputQueue); j++ {
-		out = append(out, s.inputQueue[j].cmd)
-	}
-	if s.pendingMove != nil {
-		out = append(out, s.pendingMove.cmd)
-	}
-	return out
-}
-
-func (s *vzDisplayServer) queuedCommands() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.mergeQueuesLocked()
-}
-
-// drainControl returns and clears the queued input for a matching, fresh guest
-// session. It returns an empty slice when no frame has arrived within
-// vzDisplayStale or the session does not match the active frame session, which
-// prevents input from leaking to a stale or unknown guest.
+// Only a matching guest with recent frame or control activity can receive input.
 func (s *vzDisplayServer) drainControl(session string) []string {
+	return s.takeControl(session, vzDisplayQueueMax+vzDisplayReliableQueueMax+1)
+}
+
+func (s *vzDisplayServer) takeControl(session string, limit int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if session != s.session {
@@ -1664,11 +1643,27 @@ func (s *vzDisplayServer) drainControl(session string) []string {
 	if !freshFrame && !freshControl {
 		return []string{}
 	}
-	commands := s.mergeQueuesLocked()
-	if len(commands) == 0 {
-		return []string{}
+	return s.takeCommandsLocked(limit)
+}
+
+func (s *vzDisplayServer) takeCommandsLocked(limit int) []string {
+	n := min(limit, s.queuedCountLocked())
+	commands := make([]string, 0, n)
+	for range n {
+		switch {
+		case len(s.reliableQueue) > 0 && (len(s.inputQueue) == 0 || s.reliableQueue[0].seq < s.inputQueue[0].seq):
+			commands = append(commands, s.reliableQueue[0].cmd)
+			s.reliableQueue[0] = vzQueuedCommand{}
+			s.reliableQueue = s.reliableQueue[1:]
+		case len(s.inputQueue) > 0:
+			commands = append(commands, s.inputQueue[0].cmd)
+			s.inputQueue[0] = vzQueuedCommand{}
+			s.inputQueue = s.inputQueue[1:]
+		default:
+			commands = append(commands, s.pendingMove.cmd)
+			s.pendingMove = nil
+		}
 	}
-	s.clearQueuesLocked()
 	return commands
 }
 

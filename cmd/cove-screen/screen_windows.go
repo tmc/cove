@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"image/jpeg"
 	"io"
@@ -287,7 +286,7 @@ func main() {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		pollInput(ctx, endpoint, commands)
+		pollInput(ctx, endpoint, session, commands)
 	}()
 	go func() {
 		defer wg.Done()
@@ -442,54 +441,6 @@ func main() {
 					forceKeyframe = true
 				}
 			}
-		}
-	}
-}
-
-func pollInput(ctx context.Context, endpoint string, commands chan<- string) {
-	client := &http.Client{
-		Transport: &http.Transport{
-			MaxIdleConns:        10,
-			MaxIdleConnsPerHost: 10,
-			DisableKeepAlives:   false,
-		},
-		Timeout: 5 * time.Second,
-	}
-	u := endpoint + "/control"
-	for ctx.Err() == nil {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err == nil {
-			req.Header.Set("X-Session", session)
-			req.Header.Set("X-Control-Wait", "1")
-			resp, err := client.Do(req)
-			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					var cmds []string
-					if err := json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&cmds); err == nil {
-						for _, c := range cmds {
-							select {
-							case commands <- c:
-							case <-ctx.Done():
-								io.Copy(io.Discard, resp.Body)
-								resp.Body.Close()
-								return
-							}
-						}
-						if len(cmds) > 0 {
-							io.Copy(io.Discard, resp.Body)
-							resp.Body.Close()
-							continue
-						}
-					}
-				}
-				io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(2 * time.Millisecond):
 		}
 	}
 }

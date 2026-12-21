@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -122,5 +123,41 @@ func TestVZDisplayReliableQueueOverflowRejectsExplicitly(t *testing.T) {
 	}
 	if s.clipboardSeq != 0 || s.clipboardText != "" {
 		t.Fatalf("failed POST /clipboard mutated clipboard state: seq=%d text=%q", s.clipboardSeq, s.clipboardText)
+	}
+}
+
+func (s *vzDisplayServer) queuedCommands() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := vzDisplayServer{inputQueue: slices.Clone(s.inputQueue), reliableQueue: slices.Clone(s.reliableQueue), pendingMove: s.pendingMove}
+	return q.takeCommandsLocked(q.queuedCountLocked())
+}
+
+func TestVZDisplayInlineControl(t *testing.T) {
+	s := newVZDisplayServer("tok")
+	if err := s.ingestFrame("s", vzTestFrame(t, 8, 8)); err != nil {
+		t.Fatal(err)
+	}
+	s.enqueue("key:1")
+	if err := s.enqueueReliable("paste:2"); err != nil {
+		t.Fatal(err)
+	}
+	s.enqueue("key:3")
+	if got := s.takeControl("s", 1); !slices.Equal(got, []string{"key:1"}) {
+		t.Fatalf("inline = %q", got)
+	}
+	if got := s.drainControl("s"); !slices.Equal(got, []string{"paste:2", "key:3"}) {
+		t.Fatalf("remaining = %q", got)
+	}
+}
+
+func TestVZDisplayClipboardBatchLimit(t *testing.T) {
+	s := newVZDisplayServer("tok")
+	command := "clip:" + strings.Repeat("A", (vzMaxClipboard+2)/3*4)
+	if err := s.enqueueReliable(command); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.enqueueReliable(command); !errors.Is(err, errVZControlQueueFull) {
+		t.Fatalf("second large clipboard item: %v", err)
 	}
 }
