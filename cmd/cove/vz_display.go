@@ -2111,8 +2111,22 @@ func vzDisplayFallbackAddr(listenAddr string) string {
 	return net.JoinHostPort("", port)
 }
 
-func vzDisplayListen(listenAddr string) (net.Listener, error) {
-	return vzDisplayListenWith(listenAddr, net.Listen, 3, 50*time.Millisecond, vzAllowedPeerIP)
+func serveVZDisplay(s *http.Server, l net.Listener) {
+	if err := s.Serve(tls.NewListener(l, s.TLSConfig)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(os.Stderr, "vz-display: serve %s: %v\n", l.Addr(), err)
+	}
+}
+
+func (s *vzDisplayServer) listen(listenAddr string) (net.Listener, error) {
+	return vzDisplayListenWith(listenAddr, net.Listen, 3, 50*time.Millisecond, func(ip netip.Addr) bool {
+		if vzAllowedPeerIP(ip) {
+			return true
+		}
+		if s.metrics.recordRejectedPeer(time.Now()) {
+			fmt.Fprintf(os.Stderr, "vz-display: rejected peer %s\n", ip)
+		}
+		return false
+	})
 }
 
 func vzDisplayListenWith(
@@ -2201,7 +2215,7 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		opt(server)
 	}
 
-	listener, err := vzDisplayListen(listenAddr)
+	listener, err := server.listen(listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
@@ -2229,12 +2243,12 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 	}
 	httpServer := newVZDisplayHTTPServer(server.handler())
 	httpServer.TLSConfig = srvTLS
-	go httpServer.Serve(tls.NewListener(listener, srvTLS))
+	go serveVZDisplay(httpServer, listener)
 	defer httpServer.Close()
 
 	if loopbackListener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
 		defer loopbackListener.Close()
-		go httpServer.Serve(tls.NewListener(loopbackListener, srvTLS))
+		go serveVZDisplay(httpServer, loopbackListener)
 	}
 
 	input := &vzDisplayInput{server: server}
