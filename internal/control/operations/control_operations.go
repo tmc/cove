@@ -189,9 +189,9 @@ func (r *OperationRegistry) update(id string, mutator func(*Operation)) error {
 	if terminal {
 		e.subs = nil
 	}
-	r.mu.Unlock()
-
-	// Broadcast to subscribers without holding the lock.
+	// Sends are nonblocking. Keep the lock so cancellation cannot remove
+	// a subscriber or close its channel during delivery.
+	defer r.mu.Unlock()
 	for _, ch := range subs {
 		select {
 		case ch <- &snapshot:
