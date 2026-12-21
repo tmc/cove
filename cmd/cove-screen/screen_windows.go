@@ -3,13 +3,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"image/jpeg"
 	"io"
 	"net/http"
 	"net/url"
@@ -308,34 +306,39 @@ func main() {
 		}
 	}()
 
+	encoder := newAdaptiveEncoder()
+	backoff := newReconnectBackoff()
+
 	// Initial full frame with network wait
 	for {
 		if stopping() {
 			return
 		}
 		if err := captureSession.capture(); err == nil {
-			img := captureSession.toRGBAImage()
-			var buf bytes.Buffer
-			_ = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 75})
-			if _, err := uploadFrameContext(ctx, client, endpoint, session, buf.Bytes(), "image/jpeg"); err == nil {
-				captureSession.commitAll()
-				fmt.Fprintf(log, "initial frame uploaded (%d bytes)\n", buf.Len())
-				log.Sync()
-				break
+			start := time.Now()
+			frame, err := encoder.encode(&captureSession.screenFrame, start, true)
+			if err == nil {
+				if _, err := uploadFrameContext(ctx, client, endpoint, session, frame.payload, frame.contentType); err == nil {
+					captureSession.commitAll()
+					encoder.recordDelivery(time.Now(), time.Since(start), frame.kind)
+					backoff.onSuccess()
+					fmt.Fprintf(log, "initial frame uploaded (%d bytes)\n", len(frame.payload))
+					log.Sync()
+					break
+				}
 			}
 		}
+		delay := backoff.onFailure()
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(delay):
 		}
 	}
 
-	frameInterval := 16 * time.Millisecond // 60 Hz target
+	frameInterval := 16 * time.Millisecond // 60 Hz poll, 30+ FPS active content
 	ticker := time.NewTicker(frameInterval)
 	defer ticker.Stop()
-	keepAliveTicker := time.NewTicker(2 * time.Second)
-	defer keepAliveTicker.Stop()
 
 	var frameIdx int
 	forceKeyframe := false
@@ -370,9 +373,6 @@ func main() {
 			select {
 			case <-ctx.Done():
 				return
-			case <-keepAliveTicker.C:
-				preventSleep()
-				forceKeyframe = true
 			case cmd := <-commands:
 				apply(cmd)
 				remaining--
@@ -404,48 +404,40 @@ func main() {
 			drawAnimateBox(captureSession.curPixels, captureSession.width, captureSession.height, frameIdx)
 		}
 
-		if forceKeyframe {
-			img := captureSession.toRGBAImage()
-			var buf bytes.Buffer
-			_ = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70})
-			needKeyframe, err := uploadFrameContext(ctx, client, endpoint, session, buf.Bytes(), "image/jpeg")
-			if err == nil {
-				captureSession.commitAll()
-				forceKeyframe = needKeyframe
+		start := time.Now()
+		frame, err := encoder.encode(&captureSession.screenFrame, start, forceKeyframe)
+		if err != nil || frame.kind == encodedNone {
+			continue
+		}
+		if frame.kind == encodedHeartbeat {
+			preventSleep()
+		}
+		needKeyframe, err := uploadFrameContext(ctx, client, endpoint, session, frame.payload, frame.contentType)
+		if err != nil {
+			delay := backoff.onFailure()
+			forceKeyframe = true
+			transport.CloseIdleConnections()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
 			}
 			continue
 		}
-
-		dirty := captureSession.findDirtyTiles()
-		if len(dirty) == 0 {
-			continue // screen idle: zero bytes transmitted
+		if backoff.onSuccess() {
+			fmt.Fprintln(log, "display stream reconnected")
+			log.Sync()
 		}
-
-		if len(dirty) <= maxDirtyTiles {
-			// Send dirty tiles via COVERECT binary protocol
-			payload := captureSession.buildCoverectPayload(dirty)
-			needKeyframe, err := uploadFrameContext(ctx, client, endpoint, session, payload, "application/x-cove-rect")
-			if err == nil {
-				for _, r := range dirty {
-					captureSession.commitTile(r)
-				}
-				if needKeyframe {
-					forceKeyframe = true
-				}
+		encoder.recordDelivery(time.Now(), time.Since(start), frame.kind)
+		switch frame.kind {
+		case encodedRawTiles, encodedJPEGTiles:
+			for _, r := range frame.dirty {
+				captureSession.commitTile(r)
 			}
-		} else {
-			// Large update: encode full frame as JPEG
-			img := captureSession.toRGBAImage()
-			var buf bytes.Buffer
-			_ = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70})
-			needKeyframe, err := uploadFrameContext(ctx, client, endpoint, session, buf.Bytes(), "image/jpeg")
-			if err == nil {
-				captureSession.commitAll()
-				if needKeyframe {
-					forceKeyframe = true
-				}
-			}
+		case encodedFullJPEG, encodedSettleJPEG:
+			captureSession.commitAll()
 		}
+		forceKeyframe = needKeyframe
 	}
 }
 
