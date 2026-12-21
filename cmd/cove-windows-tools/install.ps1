@@ -8,6 +8,17 @@ if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
 $drivers = @('vioser')
 if ($Display) {
     $drivers += 'viogpudo'
+    if (Get-Service -Name vgpusrv -ErrorAction SilentlyContinue) {
+        throw 'vgpusrv already exists.'
+    }
+    foreach ($name in 'vgpusrv.exe','viogpuap.exe') {
+        if ((Get-AuthenticodeSignature (Join-Path $PSScriptRoot $name)).Status -ne 'Valid') {
+            throw "Missing or invalid $name signature."
+        }
+        if (Test-Path -LiteralPath (Join-Path $env:SystemRoot "System32\$name")) {
+            throw "System32\$name already exists."
+        }
+    }
 }
 foreach ($name in $drivers) {
     $catalog = Join-Path $PSScriptRoot "$name.cat"
@@ -19,6 +30,16 @@ foreach ($name in $drivers) {
     & "$env:SystemRoot\System32\pnputil.exe" /add-driver (Join-Path $PSScriptRoot "$name.inf") /install
     if ($LASTEXITCODE -ne 0) {
         throw "pnputil returned $LASTEXITCODE for $name"
+    }
+}
+
+if ($Display) {
+    foreach ($name in 'vgpusrv.exe','viogpuap.exe') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $env:SystemRoot "System32\$name")
+    }
+    & "$env:SystemRoot\System32\vgpusrv.exe" -i
+    if ((Get-Service -Name vgpusrv).Status -ne 'Running') {
+        throw 'VioGpu resolution service did not start.'
     }
 }
 
