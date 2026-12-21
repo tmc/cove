@@ -420,6 +420,18 @@ func (c *vmGUIController) reconfigureWindowsDisplays() error {
 					return
 				}
 				size := displays[i]
+				if e := validateVirtIODisplaySize(size.Width, size.Height); e != nil {
+					err = fmt.Errorf("resize windows display %d: %w", i, e)
+					return
+				}
+				current := display.SizeInPixels()
+				if !needsDisplayReconfigure(current.Width, current.Height, size.Width, size.Height) {
+					if c.hc.Verbose {
+						fmt.Printf("Windows display %d: already %.0fx%.0f, skipping redundant reconfigure\n", i, current.Width, current.Height)
+					}
+					i++
+					continue
+				}
 				if _, e := display.ReconfigureWithSizeInPixelsError(corefoundation.CGSize{Width: float64(size.Width), Height: float64(size.Height)}); e != nil {
 					err = fmt.Errorf("resize windows display %d: %w", i, e)
 					return
