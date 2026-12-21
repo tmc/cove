@@ -166,33 +166,53 @@ func ClientTLSConfig(pinSHA256 string) (*tls.Config, error) {
 			if err != nil {
 				return fmt.Errorf("parse peer certificate: %w", err)
 			}
-			now := time.Now().UTC()
-			if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-				return errors.New("tls peer certificate is expired or not yet valid")
-			}
 			sum := sha256.Sum256(cert.Raw)
 			got := []byte(hex.EncodeToString(sum[:]))
 			if subtle.ConstantTimeCompare(got, wantBytes) != 1 {
-				return errors.New("tls certificate pin mismatch")
+				return fmt.Errorf("tls certificate pin mismatch: got %.8s, want %.8s", got, wantBytes)
 			}
-			return nil
+			return checkValidity(cert, time.Now().UTC())
 		},
 	}, nil
 }
 
-// EnsureTLSCertFiles loads an existing TLS cert/key pair from certPath and
-// keyPath, or generates and persists a new pair (mode 0600) if either is absent.
+func checkValidity(cert *x509.Certificate, now time.Time) error {
+	if now.Before(cert.NotBefore) {
+		return fmt.Errorf("tls certificate not yet valid: clock %s, valid from %s", now.Format(time.RFC3339), cert.NotBefore.Format(time.RFC3339))
+	}
+	if now.After(cert.NotAfter) {
+		return fmt.Errorf("tls certificate expired: clock %s, valid until %s", now.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// EnsureTLSCertFiles creates a pair only on first use. Replacing a damaged
+// or expired pair would invalidate the pin already installed in the guest.
 func EnsureTLSCertFiles(certPath, keyPath, commonName string, hosts []string) (certPEM, keyPEM []byte, pinSHA256 string, err error) {
 	certPEM, errCert := os.ReadFile(certPath)
 	keyPEM, errKey := os.ReadFile(keyPath)
-	if errCert == nil && errKey == nil {
-		if _, err := tls.X509KeyPair(certPEM, keyPEM); err == nil {
-			if pin, err := CertFingerprintSHA256(certPEM); err == nil {
-				return certPEM, keyPEM, pin, nil
-			}
-		}
+	if os.IsNotExist(errCert) && os.IsNotExist(errKey) {
+		return RotateTLSCertFiles(certPath, keyPath, commonName, hosts)
 	}
-	return RotateTLSCertFiles(certPath, keyPath, commonName, hosts)
+	if errCert != nil {
+		return nil, nil, "", fmt.Errorf("read tls certificate: %w", errCert)
+	}
+	if errKey != nil {
+		return nil, nil, "", fmt.Errorf("read tls key: %w", errKey)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("load tls keypair: %w", err)
+	}
+	cert, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("parse tls certificate: %w", err)
+	}
+	if err := checkValidity(cert, time.Now().UTC()); err != nil {
+		return nil, nil, "", err
+	}
+	sum := sha256.Sum256(cert.Raw)
+	return certPEM, keyPEM, hex.EncodeToString(sum[:]), nil
 }
 
 // RotateTLSCertFiles always generates a fresh per-VM TLS certificate and key

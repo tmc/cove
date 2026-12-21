@@ -101,10 +101,58 @@ func TestPinnedTLSAndBearerAuth(t *testing.T) {
 	}
 }
 
-func TestExpiredCertRejected(t *testing.T) {
-	// Generate a cert whose NotAfter is in the past by creating one with a short window?
-	// GenerateSelfSignedCert clamps validFor <= 0 to DefaultCertValidity, so test
-	// that ClientTLSConfig rejects invalid pin strings.
+func TestTLSCertFiles(t *testing.T) {
+	dir := t.TempDir()
+	crt, key := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
+	ensure := func() error { _, _, _, err := EnsureTLSCertFiles(crt, key, "test", nil); return err }
+	if err := ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensure(); err == nil {
+		t.Fatal("replaced incomplete keypair")
+	}
+	if err := os.Mkdir(key, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensure(); err == nil {
+		t.Fatal("ignored key read failure")
+	}
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, pin, err := GenerateSelfSignedCert("test", nil, time.Nanosecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(crt, certPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, keyPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensure(); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expired pair: %v", err)
+	}
+	cfg, err := ClientTLSConfig(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.VerifyPeerCertificate(pair.Certificate, nil); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expired peer: %v", err)
+	}
+}
+
+func TestInvalidPin(t *testing.T) {
 	if _, err := ClientTLSConfig("not-a-pin"); err == nil {
 		t.Fatal("expected invalid pin error")
 	}
