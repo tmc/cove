@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"net"
 	"testing"
 
 	controlpb "github.com/tmc/cove/proto/controlpb"
@@ -69,5 +71,26 @@ func TestPopulateLegacyRequestPayloads_LegacyTokenField(t *testing.T) {
 	populateLegacyRequestPayloads(line, req)
 	if req.AuthToken != "legacy-token" {
 		t.Fatalf("auth_token = %q, want legacy-token", req.AuthToken)
+	}
+}
+
+func TestAgentExecStreamDispatch(t *testing.T) {
+	for _, typ := range []string{"agent-exec-stream", "agent-exec-stream-auto", "agent-user-exec-stream"} {
+		t.Run(typ, func(t *testing.T) {
+			req := &controlpb.ControlRequest{Type: typ}
+			populateLegacyRequestPayloads(`{"args":["echo"]}`, req)
+			if len(req.GetAgentExec().GetArgs()) != 1 {
+				t.Fatal("missing exec arguments")
+			}
+			// Omit the payload to exercise dispatch without starting a guest command.
+			server, client := net.Pipe()
+			defer server.Close()
+			defer client.Close()
+			go io.Copy(io.Discard, client)
+			handled, closeConn := new(ControlServer).HandleStream(server, &controlpb.ControlRequest{Type: typ}, nil)
+			if !handled || closeConn {
+				t.Fatalf("HandleStream = %v, %v", handled, closeConn)
+			}
+		})
 	}
 }
