@@ -377,6 +377,13 @@ func qemuGuestWaitCmd(cfg vzscriptConfig) script.Cmd {
 }
 
 func qemuAgentTokenForVMDir(vmDir string, user bool) (string, error) {
+	if windowsVZCTLVM(vmDir) {
+		role := "daemon"
+		if user {
+			role = "user"
+		}
+		return loadWindowsVZAgentToken(vmDir, role)
+	}
 	if vmDir != "" {
 		var (
 			token string

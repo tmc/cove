@@ -16,18 +16,20 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/tmc/cove/internal/wintransport"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -299,8 +301,8 @@ func handleAgentUpgradeCommand(args []string) error {
 			return err
 		}
 	}
-	if windowsQEMUCTLVM(target.Directory) {
-		return upgradeWindowsQEMUAgent(target.Directory)
+	if windowsQEMUCTLVM(target.Directory) || windowsVZCTLVM(target.Directory) {
+		return upgradeWindowsAgent(target.Directory)
 	}
 	return upgradeAgentAt(target.controlSocketPath())
 }
@@ -1041,14 +1043,47 @@ func upgradeAgentAt(sock string) error {
 	return nil
 }
 
-func upgradeWindowsQEMUAgent(vmDir string) error {
-	address := qemuAgentAddressForVMDir(vmDir)
-	if strings.TrimSpace(address) == "" {
-		return fmt.Errorf("qemu windows agent endpoint is unavailable")
+func upgradeWindowsAgent(vmDir string) error {
+	var address, userAddress string
+	var daemonPort, userPort int
+	if windowsVZCTLVM(vmDir) {
+		var resolver windowsVZGuestResolver
+		ip, err := resolver.Resolve(vmDir)
+		if err != nil {
+			return err
+		}
+		daemonPort, userPort = windowsVZAgentPort("daemon"), windowsVZAgentPort("user")
+		address = net.JoinHostPort(ip, strconv.Itoa(daemonPort))
+		userAddress = net.JoinHostPort(ip, strconv.Itoa(userPort))
+		registerQEMUAgentAddressVMDir(address, vmDir)
+		registerQEMUAgentAddressVMDir(userAddress, vmDir)
+	} else {
+		address = qemuAgentAddressForVMDir(vmDir)
+		userAddress = qemuUserAgentAddressForVMDir(vmDir)
+		meta := qemuMetadataForVMDir(vmDir)
+		daemonPort, userPort = meta.AgentGuestPort, meta.UserAgentGuestPort
+	}
+	if address == "" || userAddress == "" {
+		return fmt.Errorf("windows upgrade requires both agent endpoints")
+	}
+	daemonToken, err := qemuAgentTokenForVMDir(vmDir, false)
+	if err != nil {
+		return err
+	}
+	userToken, err := qemuAgentTokenForVMDir(vmDir, true)
+	if err != nil {
+		return err
+	}
+	if daemonToken == "" || userToken == "" || daemonToken == userToken {
+		return fmt.Errorf("windows upgrade requires distinct agent tokens")
+	}
+	checks, err := windowsAgentTLSChecks(vmDir)
+	if err != nil {
+		return err
 	}
 	oldVersion, err := qemuAgentPing(address, 10*time.Second)
 	if err != nil {
-		return fmt.Errorf("agent not reachable (is the QEMU Windows VM running?): %w", err)
+		return fmt.Errorf("agent not reachable (is the Windows VM running?): %w", err)
 	}
 	oldSHA := ""
 	if info, err := qemuAgentInfo(address, 10*time.Second); err == nil {
@@ -1056,20 +1091,29 @@ func upgradeWindowsQEMUAgent(vmDir string) error {
 	}
 	fmt.Printf("Current agent version: %s\n", oldVersion)
 
-	tmpBinary := filepath.Join(os.TempDir(), agentBinaryName+"-windows-arm64.exe")
-	defer os.Remove(tmpBinary)
+	dir, err := os.MkdirTemp("", "cove-upgrade-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	tmpBinary := filepath.Join(dir, agentBinaryName+".exe")
 	if err := buildAgentBinaryForOS(tmpBinary, "windows"); err != nil {
 		return err
 	}
 
-	guestTmpPath := fmt.Sprintf(`C:\ProgramData\cove\%s-upgrade-%d.tmp`, agentBinaryName, time.Now().UnixNano())
+	const staging = `C:\Windows\System32\config\systemprofile\`
+	guestTmpPath := fmt.Sprintf("%svz-agent-upgrade-%d.tmp", staging, time.Now().UnixNano())
+	digest, err := fileSHA256(tmpBinary)
+	if err != nil {
+		return err
+	}
 	fmt.Println("Copying Windows agent to guest...")
 	client, err := qemuAgentClient(address)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	err = copyWindowsQEMUAgentToGuest(ctx, address, client, tmpBinary, guestTmpPath, 0644)
+	err = copyWindowsAgentToGuest(ctx, client, tmpBinary, guestTmpPath, 0644)
 	cancel()
 	client.Close()
 	if err != nil {
@@ -1077,21 +1121,6 @@ func upgradeWindowsQEMUAgent(vmDir string) error {
 	}
 	fmt.Println("Copied.")
 
-	meta := qemuMetadataForVMDir(vmDir)
-	daemonPort := meta.AgentGuestPort
-	if daemonPort == 0 {
-		daemonPort = agentstate.DaemonPort
-	}
-	userPort := meta.UserAgentGuestPort
-	if userPort == 0 {
-		userPort = agentstate.UserPort
-	}
-	daemonToken, userToken, err := ensureWindowsQEMUAgentTokens(vmDir)
-	if err != nil {
-		return fmt.Errorf("ensure windows agent auth tokens: %w", err)
-	}
-	// Windows ignores Unix permission bits. Stage secrets under SYSTEM's profile.
-	const staging = `C:\Windows\System32\config\systemprofile\`
 	daemonTokenTmpPath := staging + "cove-daemon.token.new"
 	userTokenTmpPath := staging + "cove-user.token.new"
 	if err := qemuAgentWriteFile(address, daemonTokenTmpPath, []byte(daemonToken+"\n"), 0600); err != nil {
@@ -1102,7 +1131,7 @@ func upgradeWindowsQEMUAgent(vmDir string) error {
 	}
 
 	scriptPath := staging + "upgrade-vz-agent.ps1"
-	upgradeScript := windowsAgentUpgradeScript(guestTmpPath, daemonTokenTmpPath, userTokenTmpPath, daemonPort, userPort)
+	upgradeScript := windowsAgentUpgradeScript(guestTmpPath, daemonTokenTmpPath, userTokenTmpPath, daemonPort, userPort, checks, digest)
 	if err := qemuAgentWriteFile(address, scriptPath, []byte(upgradeScript), 0644); err != nil {
 		return fmt.Errorf("write upgrade script: %w", err)
 	}
@@ -1131,7 +1160,7 @@ func upgradeWindowsQEMUAgent(vmDir string) error {
 	if info, err := qemuAgentInfo(address, 10*time.Second); err == nil {
 		newSHA = info.GetAgentSha256()
 	}
-	if err := waitWindowsQEMUUserAgentAfterUpgrade(vmDir); err != nil {
+	if err := waitWindowsUserAgentAfterUpgrade(userAddress); err != nil {
 		return err
 	}
 	if oldSHA != "" || newSHA != "" {
@@ -1142,67 +1171,13 @@ func upgradeWindowsQEMUAgent(vmDir string) error {
 	return nil
 }
 
-func copyWindowsQEMUAgentToGuest(ctx context.Context, address string, client *agentstate.AgentClient, hostPath, guestPath string, mode os.FileMode) error {
+func copyWindowsAgentToGuest(ctx context.Context, client *agentstate.AgentClient, hostPath, guestPath string, mode os.FileMode) error {
 	if err := client.CopyToGuest(ctx, hostPath, guestPath, mode); err == nil {
 		return nil
 	} else {
-		fmt.Printf("streaming copy failed (%v); retrying with host HTTP transfer...\n", err)
-	}
-	if err := copyWindowsQEMUAgentToGuestHTTP(ctx, address, hostPath, guestPath); err == nil {
-		return nil
-	} else {
-		fmt.Printf("host HTTP transfer failed (%v); retrying with chunked writes...\n", err)
+		fmt.Printf("streaming copy failed (%v); retrying with chunked writes...\n", err)
 	}
 	return copyWindowsQEMUAgentToGuestChunked(ctx, client, hostPath, guestPath, mode)
-}
-
-func copyWindowsQEMUAgentToGuestHTTP(ctx context.Context, address, hostPath, guestPath string) error {
-	ln, err := net.Listen("tcp", "0.0.0.0:0")
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-	defer ln.Close()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/vz-agent", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, hostPath)
-	})
-	srv := &http.Server{Handler: mux}
-	done := make(chan error, 1)
-	go func() {
-		err := srv.Serve(ln)
-		if err == http.ErrServerClosed {
-			err = nil
-		}
-		done <- err
-	}()
-	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-		<-done
-	}()
-
-	_, port, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		return fmt.Errorf("host transfer address: %w", err)
-	}
-	url := "http://10.0.2.2:" + port + "/vz-agent"
-	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri '%s' -OutFile '%s'`, url, psSingleQuote(guestPath))
-	stdout, stderr, exitCode, err := qemuAgentExecStream(
-		vzscriptConfig{qemuAgentAddress: address},
-		[]string{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script},
-		5*time.Minute,
-		nil,
-		nil,
-	)
-	if err != nil {
-		return err
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("download exited with code %d\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
-	}
-	return nil
 }
 
 func copyWindowsQEMUAgentToGuestChunked(ctx context.Context, client *agentstate.AgentClient, hostPath, guestPath string, mode os.FileMode) error {
@@ -1280,8 +1255,7 @@ func waitWindowsQEMUAgentVersion(address, expected string) (string, error) {
 	return "", fmt.Errorf("%s: %w", agentUpgradeReconnectTimeoutMessage(), lastErr)
 }
 
-func waitWindowsQEMUUserAgentAfterUpgrade(vmDir string) error {
-	address := qemuUserAgentAddressForVMDir(vmDir)
+func waitWindowsUserAgentAfterUpgrade(address string) error {
 	if strings.TrimSpace(address) == "" {
 		return nil
 	}
@@ -1308,7 +1282,37 @@ func windowsStartPowerShellScriptCommand(scriptPath string) []string {
 	return []string{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script}
 }
 
-func windowsAgentUpgradeScript(newPath, daemonTokenNewPath, userTokenNewPath string, daemonPort, userPort int) string {
+// Verify the installed pairs before stopping either task. Private keys stay in place.
+func windowsAgentTLSChecks(vmDir string) (string, error) {
+	var checks strings.Builder
+	var previous string
+	for _, role := range []wintransport.AgentRole{wintransport.AgentRoleDaemon, wintransport.AgentRoleUser} {
+		cert, key := wintransport.AgentTLSPaths(vmDir, role)
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return "", fmt.Errorf("verify %s agent TLS files before upgrade: %w", role, err)
+		}
+		now := time.Now()
+		if pair.Leaf == nil || now.Before(pair.Leaf.NotBefore) || now.After(pair.Leaf.NotAfter) {
+			return "", fmt.Errorf("renew %s agent TLS certificate before upgrade", role)
+		}
+		if string(pair.Leaf.RawSubjectPublicKeyInfo) == previous {
+			return "", fmt.Errorf("windows agent roles must use separate TLS keys")
+		}
+		previous = string(pair.Leaf.RawSubjectPublicKeyInfo)
+		for _, path := range []string{cert, key} {
+			digest, err := fileSHA256(path)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&checks, `if ((Get-FileHash -LiteralPath (Join-Path $Root '%s') -Algorithm SHA256).Hash -ne '%s') { throw 'verify installed %s TLS files before upgrading' }
+`, filepath.Base(path), digest, role)
+		}
+	}
+	return checks.String(), nil
+}
+
+func windowsAgentUpgradeScript(newPath, daemonTokenNewPath, userTokenNewPath string, daemonPort, userPort int, checks, digest string) string {
 	if daemonPort == 0 {
 		daemonPort = agentstate.DaemonPort
 	}
@@ -1323,6 +1327,12 @@ $DaemonTokenNew = '%s'
 $UserTokenNew = '%s'
 $DaemonToken = Join-Path $Root 'agent-daemon.token'
 $UserToken = Join-Path $Root 'agent-user.token'
+$DaemonCert = Join-Path $Root 'agent-daemon.crt'
+$DaemonKey = Join-Path $Root 'agent-daemon.key'
+$UserCert = Join-Path $Root 'agent-user.crt'
+$UserKey = Join-Path $Root 'agent-user.key'
+%s
+if ((Get-FileHash -LiteralPath $New -Algorithm SHA256).Hash -ne '%s') { throw 'agent binary checksum mismatch' }
 $Log = Join-Path $Root 'upgrade-vz-agent.log'
 try { Start-Transcript -Path $Log -Force | Out-Null } catch {}
 $TaskUser = (Get-ScheduledTask -TaskName 'cove-vz-agent-user').Principal.UserId
@@ -1356,8 +1366,8 @@ if (-not $Installed) {
 }
 Move-Item -Force $DaemonTokenNew $DaemonToken
 Move-Item -Force $UserTokenNew $UserToken
-$DaemonArg = '-mode daemon -tcp-listen 0.0.0.0:%d -auth-token-file "' + $DaemonToken + '"'
-$UserArg = '-mode agent -tcp-listen 0.0.0.0:%d -auth-token-file "' + $UserToken + '"'
+$DaemonArg = '-mode daemon -tcp-listen 0.0.0.0:%d -auth-token-file "' + $DaemonToken + '" -tls-cert-file "' + $DaemonCert + '" -tls-key-file "' + $DaemonKey + '"'
+$UserArg = '-mode agent -tcp-listen 0.0.0.0:%d -auth-token-file "' + $UserToken + '" -tls-cert-file "' + $UserCert + '" -tls-key-file "' + $UserKey + '"'
 $Action = New-ScheduledTaskAction -Execute $Agent -Argument $DaemonArg
 Set-ScheduledTask -TaskName 'cove-vz-agent' -Action $Action | Out-Null
 $UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
@@ -1367,7 +1377,7 @@ Start-ScheduledTask -TaskName 'cove-vz-agent-user' -ErrorAction Stop
 New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Program $Agent -Protocol TCP -LocalPort %d,%d -Profile Any | Out-Null
 Set-Content -LiteralPath (Join-Path $PSScriptRoot 'cove-upgrade.done') -Value $New -Encoding ASCII
 try { Stop-Transcript | Out-Null } catch {}
-`, psSingleQuote(newPath), psSingleQuote(daemonTokenNewPath), psSingleQuote(userTokenNewPath), daemonPort, userPort, daemonPort, userPort)
+`, psSingleQuote(newPath), psSingleQuote(daemonTokenNewPath), psSingleQuote(userTokenNewPath), checks, digest, daemonPort, userPort, daemonPort, userPort)
 }
 
 func psSingleQuote(s string) string {
