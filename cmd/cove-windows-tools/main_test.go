@@ -2,12 +2,34 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	winsetup "github.com/tmc/cove/internal/windows"
 )
+
+func syntheticARM64PE(subsystem uint16) []byte {
+	const peOffset = 0x80
+	buf := make([]byte, peOffset+4+20+240)
+	buf[0] = 'M'
+	buf[1] = 'Z'
+	binary.LittleEndian.PutUint32(buf[0x3c:], peOffset)
+	copy(buf[peOffset:], []byte{'P', 'E', 0, 0})
+	coff := peOffset + 4
+	binary.LittleEndian.PutUint16(buf[coff+0:], 0xaa64)
+	binary.LittleEndian.PutUint16(buf[coff+16:], 240)
+	binary.LittleEndian.PutUint16(buf[coff+18:], 0x0002)
+	opt := coff + 20
+	binary.LittleEndian.PutUint16(buf[opt+0:], 0x20b)
+	binary.LittleEndian.PutUint16(buf[opt+68:], subsystem)
+	binary.LittleEndian.PutUint32(buf[opt+108:], 16)
+	return buf
+}
 
 func TestInputs(t *testing.T) {
 	for _, tt := range []struct {
@@ -42,7 +64,7 @@ func TestExistingOutput(t *testing.T) {
 }
 
 func TestPayload(t *testing.T) {
-	o := options{vioser: t.TempDir(), spice: t.TempDir()}
+	o := options{vioser: t.TempDir(), spice: t.TempDir(), version: "v0.7.0"}
 	for dir, pins := range map[string]map[string]string{o.vioser: drivers, o.spice: agents} {
 		for name, pin := range pins {
 			t.Cleanup(func() { pins[name] = pin })
@@ -55,12 +77,15 @@ func TestPayload(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(o.spice, "autorun.inf"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	files, err := payload(o)
+	files, manifest, err := buildPayloadAndManifest(o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 6 || len(files["install.ps1"]) == 0 {
+	if len(files) != 7 || len(files["install.ps1"]) == 0 || len(files["manifest.json"]) == 0 {
 		t.Fatalf("unexpected media contents (%d files)", len(files))
+	}
+	if manifest.Version != "v0.7.0" || !manifest.RedistributionPolicy.NoWindowsMedia || !manifest.RedistributionPolicy.NoVBCable {
+		t.Fatalf("unexpected manifest: %+v", manifest)
 	}
 	for _, name := range []string{"vioser.cat", "vioser.inf", "vioser.sys", "vdagent.exe", "vdservice.exe"} {
 		if string(files[name]) != name {
@@ -82,6 +107,71 @@ func TestPayload(t *testing.T) {
 		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestToolsOnlyManifestAndReproducibility(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "1766275200")
+	dir := t.TempDir()
+	screenPath := filepath.Join(dir, "cove-screen.exe")
+	agentPath := filepath.Join(dir, "vz-agent.exe")
+	audioPath := filepath.Join(dir, "cove-audio.exe")
+	shimPath := filepath.Join(dir, "INSTALLED.EFI")
+
+	for p, sub := range map[string]uint16{
+		screenPath: 2,
+		agentPath:  2,
+		audioPath:  3,
+		shimPath:   10,
+	} {
+		if err := os.WriteFile(p, syntheticARM64PE(sub), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	o := options{
+		version:       "v0.7.0",
+		toolsOnly:     true,
+		screen:        screenPath,
+		agent:         agentPath,
+		audio:         audioPath,
+		shim:          shimPath,
+		signingStatus: "signed",
+		signer:        "Cove Release",
+	}
+	files1, _, err := buildPayloadAndManifest(o)
+	if err != nil {
+		t.Fatalf("buildPayloadAndManifest #1: %v", err)
+	}
+	files2, _, err := buildPayloadAndManifest(o)
+	if err != nil {
+		t.Fatalf("buildPayloadAndManifest #2: %v", err)
+	}
+	if string(files1["manifest.json"]) != string(files2["manifest.json"]) {
+		t.Fatal("expected deterministic manifest.json with SOURCE_DATE_EPOCH")
+	}
+
+	var parsed winsetup.ToolsManifest
+	if err := json.Unmarshal(files1["manifest.json"], &parsed); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if parsed.Version != "v0.7.0" || parsed.Signing.Status != "signed" {
+		t.Fatalf("unexpected parsed manifest: %+v", parsed)
+	}
+	for _, want := range []string{"cove-screen.exe", "vz-agent.exe", "cove-audio.exe", "INSTALLED.EFI", "install.ps1"} {
+		if _, ok := parsed.Artifact(want); !ok {
+			t.Errorf("missing artifact %q in manifest", want)
+		}
+	}
+
+	// Reject proprietary VB-CABLE filename.
+	vbPath := filepath.Join(dir, "VBCABLE_Setup_ARM64.exe")
+	if err := os.WriteFile(vbPath, syntheticARM64PE(2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.audio = vbPath
+	if _, err := payload(o); err == nil || !strings.Contains(err.Error(), "redistribution prohibited") {
+		t.Fatalf("expected redistribution error, got %v", err)
 	}
 }
 

@@ -1,18 +1,30 @@
-// Command cove-windows-tools builds a GPT/FAT32 USB image for Windows ARM64.
+// Command cove-windows-tools builds a versioned GPT/FAT32 USB image and
+// verified manifest for Windows ARM64 guest tools and pinned drivers.
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"debug/pe"
 	_ "embed"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
+
+	winsetup "github.com/tmc/cove/internal/windows"
+)
+
+const (
+	virtioDriversVersion = "virtio-win-0.1.285"
+	utmGuestToolsVersion = "utm-guest-tools-0.1.276"
+	utmGuestToolsSHA256  = "3acf5b779f8bffd2e6e783bb6c7a33eca359b9eb264c8480412192d2184c817f"
 )
 
 // virtio-win 0.1.285 and the ARM64 agents from UTM guest tools 0.1.276.
@@ -37,20 +49,40 @@ var agents = map[string]string{
 var install string
 
 type options struct {
-	vioser, virtioISO, spice, utmISO, screen, audio, output string
+	version       string
+	vioser        string
+	virtioISO     string
+	spice         string
+	utmISO        string
+	screen        string
+	agent         string
+	audio         string
+	shim          string
+	toolsOnly     bool
+	signingStatus string
+	signer        string
+	manifestOut   string
+	output        string
 }
 
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("cove-windows-tools: ")
 	var o options
+	flag.StringVar(&o.version, "version", "dev", "guest tools release version embedded in manifest.json")
 	flag.StringVar(&o.vioser, "vioser", "", "directory with virtio-win 0.1.285 w11/ARM64 vioser files")
 	flag.StringVar(&o.virtioISO, "virtio-iso", "", "local virtio-win 0.1.285 ISO for serial and optional display drivers instead of -vioser")
 	flag.StringVar(&o.spice, "spice", "", "directory with ARM64 vdservice.exe and vdagent.exe from UTM guest tools 0.1.276")
 	flag.StringVar(&o.utmISO, "utm-iso", "", "local UTM guest tools 0.1.276 ISO instead of -spice (requires 7z)")
-	flag.StringVar(&o.audio, "audio", "", "optional local ARM64 cove-audio.exe to include without installing")
-	flag.StringVar(&o.screen, "screen", "", "optional local ARM64 cove-screen.exe to include without installing")
-	flag.StringVar(&o.output, "o", "", "new output image (e.g. recovery.cdr)")
+	flag.StringVar(&o.screen, "screen", "", "optional local ARM64 cove-screen.exe to include")
+	flag.StringVar(&o.agent, "agent", "", "optional local ARM64 vz-agent.exe to include")
+	flag.StringVar(&o.audio, "audio", "", "optional local ARM64 cove-audio.exe to include")
+	flag.StringVar(&o.shim, "shim", "", "optional local ARM64 GOP EFI shim (INSTALLED.EFI) to include")
+	flag.BoolVar(&o.toolsOnly, "tools-only", false, "package only Cove-owned guest tools without third-party drivers")
+	flag.StringVar(&o.signingStatus, "signing-status", "unsigned", "Authenticode signing status recorded in manifest.json (unsigned or signed)")
+	flag.StringVar(&o.signer, "signer", "", "optional Authenticode signer identity recorded in manifest.json")
+	flag.StringVar(&o.manifestOut, "manifest-out", "", "optional host path to write manifest.json alongside the image")
+	flag.StringVar(&o.output, "o", "", "new output image (e.g. cove-windows-tools.cdr)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -62,57 +94,175 @@ func main() {
 }
 
 func payload(o options) (map[string][]byte, error) {
-	if (o.vioser == "") == (o.virtioISO == "") || (o.spice == "") == (o.utmISO == "") {
-		return nil, fmt.Errorf("specify exactly one of -spice or -utm-iso and one of -vioser or -virtio-iso")
+	files, _, err := buildPayloadAndManifest(o)
+	return files, err
+}
+
+func buildPayloadAndManifest(o options) (map[string][]byte, *winsetup.ToolsManifest, error) {
+	if o.version == "" {
+		o.version = "dev"
 	}
+	if o.signingStatus == "" {
+		o.signingStatus = "unsigned"
+	}
+	if o.signingStatus != "unsigned" && o.signingStatus != "signed" {
+		return nil, nil, fmt.Errorf("invalid -signing-status %q (must be unsigned or signed)", o.signingStatus)
+	}
+
 	files := map[string][]byte{"install.ps1": []byte(strings.ReplaceAll(install, "\n", "\r\n"))}
-	if err := addDrivers(files, o, "vioserial", drivers); err != nil {
-		return nil, err
+	roles := map[string]string{"install.ps1": "script"}
+	licenses := map[string]string{"install.ps1": "MIT"}
+	redist := map[string]bool{"install.ps1": true}
+	driverPins := map[string]string{}
+
+	if !o.toolsOnly {
+		if (o.vioser == "") == (o.virtioISO == "") || (o.spice == "") == (o.utmISO == "") {
+			return nil, nil, fmt.Errorf("specify exactly one of -spice or -utm-iso and one of -vioser or -virtio-iso (or pass -tools-only)")
+		}
+		if err := addDrivers(files, o, "vioserial", drivers); err != nil {
+			return nil, nil, err
+		}
+		for name := range drivers {
+			roles[name] = "driver"
+			licenses[name] = "BSD-3-Clause"
+			redist[name] = false
+		}
+		driverPins["virtio-win"] = virtioDriversVersion
+		if o.virtioISO != "" {
+			if err := addDrivers(files, o, "viogpudo", displayDrivers); err != nil {
+				return nil, nil, err
+			}
+			for name := range displayDrivers {
+				roles[name] = "driver"
+				licenses[name] = "BSD-3-Clause"
+				redist[name] = false
+			}
+		}
+		if o.utmISO != "" {
+			dir, err := os.MkdirTemp("", "cove-spice-")
+			if err != nil {
+				return nil, nil, err
+			}
+			defer os.RemoveAll(dir)
+			if err := extractAgents(o.utmISO, dir); err != nil {
+				return nil, nil, err
+			}
+			o.spice = dir
+		}
+		for name, want := range agents {
+			data, err := os.ReadFile(filepath.Join(o.spice, name))
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := verify(name, data, want); err != nil {
+				return nil, nil, err
+			}
+			files[name] = data
+			roles[name] = "driver"
+			licenses[name] = "GPL-2.0-or-later"
+			redist[name] = false
+		}
+		driverPins["utm-guest-tools"] = utmGuestToolsVersion + ":" + utmGuestToolsSHA256
 	}
-	if o.virtioISO != "" {
-		if err := addDrivers(files, o, "viogpudo", displayDrivers); err != nil {
-			return nil, err
-		}
+
+	guestTools := []struct {
+		flagName   string
+		targetName string
+		path       string
+		efi        bool
+		role       string
+	}{
+		{"screen", "cove-screen.exe", o.screen, false, "guest_tool"},
+		{"agent", "vz-agent.exe", o.agent, false, "guest_tool"},
+		{"audio", "cove-audio.exe", o.audio, false, "guest_tool"},
+		{"shim", "INSTALLED.EFI", o.shim, true, "efi_shim"},
 	}
-	if o.utmISO != "" {
-		dir, err := os.MkdirTemp("", "cove-spice-")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(dir)
-		if err := extractAgents(o.utmISO, dir); err != nil {
-			return nil, err
-		}
-		o.spice = dir
-	}
-	for name, want := range agents {
-		data, err := os.ReadFile(filepath.Join(o.spice, name))
-		if err != nil {
-			return nil, err
-		}
-		if err := verify(name, data, want); err != nil {
-			return nil, err
-		}
-		files[name] = data
-	}
-	for name, path := range map[string]string{"screen": o.screen, "audio": o.audio} {
-		if path == "" {
+	includedTools := 0
+	for _, tool := range guestTools {
+		if tool.path == "" {
 			continue
 		}
-		data, err := os.ReadFile(path)
+		if err := winsetup.ValidateRedistributionName(filepath.Base(tool.path)); err != nil {
+			return nil, nil, fmt.Errorf("-%s: %w", tool.flagName, err)
+		}
+		data, err := os.ReadFile(tool.path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		f, err := pe.NewFile(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("read -%s: %w", name, err)
+		if err := winsetup.ValidateWindowsARM64PE(data, tool.efi); err != nil {
+			return nil, nil, fmt.Errorf("-%s: %w", tool.flagName, err)
 		}
-		if f.Machine != pe.IMAGE_FILE_MACHINE_ARM64 || f.Characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE == 0 || f.Characteristics&pe.IMAGE_FILE_DLL != 0 {
-			return nil, fmt.Errorf("-%s must be a Windows ARM64 executable", name)
-		}
-		files["cove-"+name+".exe"] = data
+		files[tool.targetName] = data
+		roles[tool.targetName] = tool.role
+		licenses[tool.targetName] = "MIT"
+		redist[tool.targetName] = true
+		includedTools++
 	}
-	return files, nil
+	if o.toolsOnly && includedTools == 0 {
+		return nil, nil, fmt.Errorf("-tools-only requires at least one of -screen, -agent, -audio, or -shim")
+	}
+
+	builtAt := manifestTimestamp()
+	artifacts := make([]winsetup.ArtifactEntry, 0, len(files))
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := winsetup.ValidateRedistributionName(name); err != nil {
+			return nil, nil, err
+		}
+		data := files[name]
+		sum := sha256.Sum256(data)
+		signed := false
+		if roles[name] == "guest_tool" && o.signingStatus == "signed" {
+			signed = true
+		}
+		artifacts = append(artifacts, winsetup.ArtifactEntry{
+			Name:               name,
+			Role:               roles[name],
+			SHA256:             hex.EncodeToString(sum[:]),
+			Size:               int64(len(data)),
+			License:            licenses[name],
+			Redistributable:    redist[name],
+			AuthenticodeSigned: signed,
+		})
+	}
+
+	manifest := &winsetup.ToolsManifest{
+		SchemaVersion: winsetup.ToolsManifestSchemaVersion,
+		Version:       o.version,
+		OS:            "windows",
+		Arch:          "arm64",
+		BuiltAt:       builtAt,
+		Signing: winsetup.SigningMetadata{
+			Status: o.signingStatus,
+			Signer: o.signer,
+		},
+		RedistributionPolicy: winsetup.DefaultRedistributionPolicy(),
+		DriverPins:           driverPins,
+		Artifacts:            artifacts,
+	}
+	if err := manifest.Validate(); err != nil {
+		return nil, nil, err
+	}
+	manifestJSON, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	manifestJSON = append(manifestJSON, '\n')
+	files[winsetup.ToolsManifestFileName] = manifestJSON
+	return files, manifest, nil
+}
+
+func manifestTimestamp() string {
+	if epoch := strings.TrimSpace(os.Getenv("SOURCE_DATE_EPOCH")); epoch != "" {
+		if sec, err := strconv.ParseInt(epoch, 10, 64); err == nil {
+			return time.Unix(sec, 0).UTC().Format(time.RFC3339)
+		}
+	}
+	return time.Now().UTC().Format(time.RFC3339)
 }
 
 func addDrivers(files map[string][]byte, o options, device string, pins map[string]string) error {
@@ -140,7 +290,7 @@ func extractAgents(iso, dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := verify(iso, data, "3acf5b779f8bffd2e6e783bb6c7a33eca359b9eb264c8480412192d2184c817f"); err != nil {
+	if err := verify(iso, data, utmGuestToolsSHA256); err != nil {
 		return err
 	}
 	// Extract only the pinned installer and its ARM64 agents, never run it.
@@ -187,7 +337,7 @@ func build(o options) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	files, err := payload(o)
+	files, manifest, err := buildPayloadAndManifest(o)
 	if err != nil {
 		return err
 	}
@@ -233,5 +383,13 @@ func build(o options) error {
 	if err := hdiutil("convert", dmg, "-format", "UDTO", "-o", image); err != nil {
 		return err
 	}
-	return os.Link(image+".cdr", output)
+	if err := os.Link(image+".cdr", output); err != nil {
+		return err
+	}
+	if o.manifestOut != "" {
+		if err := winsetup.WriteManifest(o.manifestOut, manifest); err != nil {
+			return fmt.Errorf("write manifest-out: %w", err)
+		}
+	}
+	return nil
 }
