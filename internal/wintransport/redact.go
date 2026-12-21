@@ -1,6 +1,7 @@
 package wintransport
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"strings"
@@ -8,7 +9,7 @@ import (
 
 var (
 	rePEMPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reBearerHeader  = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	reBearerHeader  = regexp.MustCompile(`(?i)\bBearer\s+[^\s]+`)
 	reTokenInURL    = regexp.MustCompile(`(https?://[^/\s"']+)/[0-9a-fA-F]{32,}\b`)
 	reSecretKV      = regexp.MustCompile(`(?i)\b(pass|password|defaultpassword|token|secret|auth_token|guestpassword)(["'=:\s]+)([^\s,"'&}]+)`)
 	reQuerySecret   = regexp.MustCompile(`(?i)([?&](?:token|auth|auth_token|access_token|bearer|password)=)([^&\s"']+)`)
@@ -35,5 +36,19 @@ func RedactError(err error, extraSecrets ...string) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(RedactText(err.Error(), extraSecrets...))
+	msg := RedactText(err.Error(), extraSecrets...)
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return redactedContextError{msg, cause}
+		}
+	}
+	return errors.New(msg)
 }
+
+type redactedContextError struct {
+	msg   string
+	cause error
+}
+
+func (e redactedContextError) Error() string { return e.msg }
+func (e redactedContextError) Unwrap() error { return e.cause }

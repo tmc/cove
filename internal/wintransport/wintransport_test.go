@@ -1,6 +1,7 @@
 package wintransport
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
@@ -311,5 +312,14 @@ func TestRedactTextAndError(t *testing.T) {
 	err := RedactError(errors.New("failed with Bearer "+tok), tok)
 	if strings.Contains(err.Error(), tok) {
 		t.Fatalf("RedactError leaked token: %v", err)
+	}
+}
+
+func TestRedactCancellation(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := RedactError(errors.Join(errors.New("Bearer x!@#$%&*,secret"), cause))
+		if !errors.Is(err, cause) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("redaction = %v", err)
+		}
 	}
 }
