@@ -637,6 +637,15 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 		return fmt.Errorf("stat windows disk image: %w", err)
 	}
 
+	if !windowsDisposable {
+		archived, err := ensureFreshWindowsNVRAMForDisk(hc.VMDir, resolvedDiskPath)
+		if err != nil {
+			return fmt.Errorf("check Windows EFI variable store: %w", err)
+		}
+		if archived {
+			fmt.Println("  Archived stale EFI variable store for new Windows disk")
+		}
+	}
 	fmt.Printf("Configuring VM: %d CPUs, %d GB RAM\n", rc.CPUCount, rc.MemoryGB)
 	if windowsDisposable {
 		dir, err := os.MkdirTemp("", "cove-windows-")
@@ -711,6 +720,7 @@ func installWindowsVZVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quota
 
 // A prior BootOrder can bypass BOOTAA64.EFI on a replacement disk.
 func archiveWindowsNVRAM(dir string) error {
+	_ = os.Remove(filepath.Join(dir, windowsNVRAMDiskMarker))
 	path := filepath.Join(dir, "efi.nvram")
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return nil
@@ -801,6 +811,15 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 		return fmt.Errorf("create disk image: %w", err)
 	}
 
+	if !windowsDisposable {
+		archived, err := ensureFreshWindowsNVRAMForDisk(hc.VMDir, resolvedDiskPath)
+		if err != nil {
+			return fmt.Errorf("check Windows EFI variable store: %w", err)
+		}
+		if archived {
+			fmt.Println("  Archived stale EFI variable store for new Windows disk")
+		}
+	}
 	fmt.Printf("Configuring VM: %d CPUs, %d GB RAM\n", rc.CPUCount, rc.MemoryGB)
 	config, err := buildWindowsInstallConfiguration(rc, hc, resolvedDiskPath, windowsMedia, bootImage)
 	if err != nil {
