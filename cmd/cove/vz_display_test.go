@@ -1071,7 +1071,13 @@ func TestVZDisplayFileStatusEmptySHARejected(t *testing.T) {
 
 func TestVZDisplayClipboardSecurity(t *testing.T) {
 	server := newVZDisplayServer("tok")
-	server.now = time.Now
+	now := time.Unix(1000, 0)
+	server.now = func() time.Time { return now }
+	var copied []string
+	server.setHostClipboard = func(text string) error {
+		copied = append(copied, text)
+		return nil
+	}
 	var getHostCalled bool
 	server.getHostClipboard = func() (string, error) {
 		getHostCalled = true
@@ -1132,6 +1138,22 @@ func TestVZDisplayClipboardSecurity(t *testing.T) {
 	handler.ServeHTTP(rrPostGuest2, reqPostGuest2)
 	if rrPostGuest2.Code != http.StatusTooManyRequests {
 		t.Fatalf("rapid guest post 2 code = %d, want 429 Too Many Requests", rrPostGuest2.Code)
+	}
+
+	if len(copied) != 1 || copied[0] != "clip1" {
+		t.Fatalf("copied clipboard = %q, want [clip1]", copied)
+	}
+
+	now = now.Add(time.Second)
+	reqPostGuest3 := httptest.NewRequest(http.MethodPost, "/tok/clipboard", strings.NewReader("clip3"))
+	reqPostGuest3.RemoteAddr = "192.168.64.2:54321"
+	rrPostGuest3 := httptest.NewRecorder()
+	handler.ServeHTTP(rrPostGuest3, reqPostGuest3)
+	if rrPostGuest3.Code != http.StatusOK {
+		t.Fatalf("guest post after interval code = %d, want 200", rrPostGuest3.Code)
+	}
+	if len(copied) != 2 || copied[1] != "clip3" {
+		t.Fatalf("copied clipboard after interval = %q, want [clip1 clip3]", copied)
 	}
 }
 
