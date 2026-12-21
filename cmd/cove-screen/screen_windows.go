@@ -291,7 +291,7 @@ func main() {
 	}()
 	go func() {
 		defer wg.Done()
-		clipboardSyncLoop(ctx, client, endpoint)
+		clipboardSyncLoop(ctx, client, endpoint, log)
 	}()
 
 	captureSession, err := newGDICapture()
@@ -308,23 +308,28 @@ func main() {
 	encoder := newAdaptiveEncoder()
 	backoff := newReconnectBackoff()
 
+	failures := retryLog{file: log}
 	// Initial full frame with network wait
 	for {
 		if stopping() {
 			return
 		}
-		if err := captureSession.capture(); err == nil {
+		if err := captureSession.capture(); err != nil {
+			failures.report("capture", err)
+		} else {
 			start := time.Now()
 			frame, err := encoder.encode(&captureSession.screenFrame, start, true)
-			if err == nil {
-				if _, err := uploadFrameContext(ctx, client, endpoint, session, frame.payload, frame.contentType); err == nil {
-					captureSession.commitAll()
-					encoder.recordDelivery(time.Now(), time.Since(start), frame.kind)
-					backoff.onSuccess()
-					fmt.Fprintf(log, "initial frame uploaded (%d bytes)\n", len(frame.payload))
-					log.Sync()
-					break
-				}
+			if err != nil {
+				failures.report("encode", err)
+			} else if _, err := uploadFrameContext(ctx, client, endpoint, session, frame.payload, frame.contentType); err != nil {
+				failures.report("upload", err)
+			} else {
+				captureSession.commitAll()
+				encoder.recordDelivery(time.Now(), time.Since(start), frame.kind)
+				backoff.onSuccess()
+				fmt.Fprintf(log, "initial frame uploaded (%d bytes)\n", len(frame.payload))
+				log.Sync()
+				break
 			}
 		}
 		delay := backoff.onFailure()
@@ -393,6 +398,7 @@ func main() {
 		}
 		if animateFrames == 0 {
 			if err := captureSession.capture(); err != nil {
+				failures.report("capture", err)
 				continue
 			}
 		}
@@ -406,6 +412,7 @@ func main() {
 		start := time.Now()
 		frame, err := encoder.encode(&captureSession.screenFrame, start, forceKeyframe)
 		if err != nil || frame.kind == encodedNone {
+			failures.report("encode", err)
 			continue
 		}
 		if frame.kind == encodedHeartbeat {
@@ -413,6 +420,7 @@ func main() {
 		}
 		needKeyframe, err := uploadFrameContext(ctx, client, endpoint, session, frame.payload, frame.contentType)
 		if err != nil {
+			failures.report("upload", err)
 			delay := backoff.onFailure()
 			forceKeyframe = true
 			transport.CloseIdleConnections()
@@ -554,7 +562,8 @@ func applyInput(ctx context.Context, client *http.Client, endpoint string, trans
 	return nil
 }
 
-func clipboardSyncLoop(ctx context.Context, client *http.Client, endpoint string) {
+func clipboardSyncLoop(ctx context.Context, client *http.Client, endpoint string, log *os.File) {
+	failures := retryLog{file: log}
 	var lastWinSeq uint32
 	var lastHostSeq uint64
 	var lastSyncedText string
@@ -576,7 +585,7 @@ func clipboardSyncLoop(ctx context.Context, client *http.Client, endpoint string
 				lastWinSeq = seq
 				if text != "" && text != lastSyncedText {
 					lastSyncedText = text
-					_ = postGuestClipboard(ctx, client, endpoint, text)
+					failures.report("clipboard upload", postGuestClipboard(ctx, client, endpoint, text))
 				}
 			}
 		}
@@ -587,6 +596,7 @@ func clipboardSyncLoop(ctx context.Context, client *http.Client, endpoint string
 
 		// 2. Check if host clipboard changed
 		hostText, hostSeq, err := fetchHostClipboard(ctx, client, endpoint)
+		failures.report("clipboard download", err)
 		if err == nil && hostSeq != lastHostSeq && hostText != lastSyncedText {
 			lastHostSeq = hostSeq
 			lastSyncedText = hostText
