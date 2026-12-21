@@ -251,3 +251,56 @@ red and blue channels. EnumDisplaySettings offered 640×480, 1024×768
 and 1024×800 at 32 bits per pixel despite a 1920×1080 VZ configuration.
 This verifies display output only. It does not establish hardware 3D
 acceleration, native 1080p or stock SIP compatibility.
+
+### Native color and resize follow-up
+
+The screenshot conversion in the pinned Apple capture helper assumed BGRA
+bytes for every CGImage. Cove now draws into an explicit premultiplied RGBA
+bitmap before encoding. Synthetic RGBA and BGRA images, alpha and image
+orientation pass unit tests. A native-only guest rendered adjacent pure
+`#FF0000` and `#0000FF` panels; the host PNG contained more than 150,000
+exact pixels of each color in the expected positions. No guest driver
+patch or presentation-layer channel swizzle was required.
+
+On an APFS clone, the signed 0.1.285 `vgpusrv.exe` service and
+`viogpuap.exe` session helper started after registration. The recovery
+installer now verifies their signatures and registers the service.
+The service launches its session helper by name, so both executables
+must be available in System32. Existing services and helper files are
+rejected rather than overwritten.
+
+Opening the Windows VZ window now requests the configured pixel dimensions
+through `VZGraphicsDisplay.ReconfigureWithSizeInPixelsError`. VZ reported
+1920×1080 after accepting the request, but Windows initially remained at
+1024×768. The mode became enumerable with the resolution service running.
+Explicitly selecting 1920×1080 changed both WinForms screen bounds and
+Win32_VideoController to that size, but produced striped native output.
+Both window capture and view capture showed the corruption. The color
+conversion fix does not fix this rendering problem. Native 1080p,
+dynamic HiDPI resizing and a repeatable cold-boot limit of 45 seconds
+remain open qualification requirements.
+
+A follow-up fetched the ARM64 display files from the official virtio-win
+0.1.302 archive over HTTPS. Elevated PowerShell stalled before producing
+an upgrade transcript. The guest stopped during a subsequent pnputil
+attempt; no completed installation or working desktop was captured.
+This does not qualify 0.1.302 or identify the cause of the stop. The
+recovery image continues to pin 0.1.285.
+
+### Windows clone and agent scope
+
+`cove clone --linked` and `cove fork` now recognize the Windows VZ disk
+layout. Tests cover fresh or preserved machine identity, disk overrides,
+EFI copying, fork metadata, excluded suspend state and isolated child
+writes. A CLI smoke test used APFS clonefile, and a clone of the prepared
+Windows disk booted to the native desktop. That new guest identity
+performed device discovery on first boot; it is not a comparable cold
+boot measurement. All guest writes in these probes targeted disposable
+APFS clones, never the source disk.
+
+Windows `vz-agent` retains Bearer-authenticated TCP. The pinned host
+`x/vzkit/vsock` adapter does not supply a Windows AF_VSOCK listener or
+relay. Installing `viosock` alone would not connect the existing agent
+protocol. Windows VZ agent discovery and the CLI exec/shell/cp routing
+remain unqualified; the QEMU localhost forwarding results do not prove
+the VZ path. No stock-SIP claim follows from these tests.

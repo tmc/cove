@@ -180,15 +180,25 @@ optional executables separately. Detach with
 When building with `-virtio-iso`, the recovery image also includes the
 ARM64 Red Hat display-only driver. From elevated Windows PowerShell on
 the mounted drive, run `.\install.ps1 -Display` to install it alongside
-VirtIO serial. The driver can change which monitor Windows uses. Test it
+VirtIO serial and register the signed `vgpusrv` resolution service.
+The helper programs are installed in System32 because the service launches
+`viogpuap.exe` by name. The script refuses to overwrite an existing service
+or helper. The driver can change which monitor Windows uses. Test it
 on a disposable boot first.
 
 On the test VM, Windows extended the desktop to the VirtIO monitor.
 `DisplaySwitch.exe /internal` selected VirtIO alone. After shutdown and
 restart, `cove ctl -socket "$vm/control.sock" screenshot -o desktop.jpg`
 showed sign-in and the desktop without a running display receiver.
-The native screenshots had red and blue reversed. Windows offered
-1024×768 and 1024×800 on this monitor. For the 1920×1080 capture path,
+Cove now converts captured images to an explicit RGBA bitmap; the earlier
+red/blue reversal came from assuming every CGImage used BGRA bytes. Pure
+red and blue patches pass the native screenshot check.
+
+With virtio-win 0.1.285, Windows initially used 1024×768. Registering
+the resolution service exposed 1920×1080, but forcing that mode produced
+striped native output. A successful VZ resize response does not prove
+that the guest accepted or rendered the mode correctly. Native 1080p and
+dynamic HiDPI resizing remain unqualified. For the 1920×1080 capture path,
 use the basic display. With both adapters present,
 `DisplaySwitch.exe /external` selected it in this test. Check the monitor
 assignments in Windows before switching. This driver supplies no 3D
@@ -204,6 +214,39 @@ device. With `ffplay` on the host PATH, start the receiver with
 `cove-audio.exe --url-file C:\Cove\PUSH.URL`. This sends the virtual
 cable's stereo output to the host at 48 kHz over the display connection.
 Stop the sender with Ctrl+C. The VirtIO sound device can remain unconfigured.
+
+### Clone a Windows VZ disk
+
+Stop the parent VM, then clone or fork its registered name:
+
+```bash
+cove clone windows windows-test --linked
+cove fork windows windows-fork
+```
+
+Both commands use APFS copy-on-write for `windows-disk.img`, copy
+`efi.nvram` and the saved configuration, and generate a new Windows
+machine identifier and MAC address. A fork also records its parent.
+Suspend state is excluded. QEMU `windows.qcow2` layouts are not supported
+by this clone path.
+
+Installed guest credentials and capture endpoints remain inside the disk.
+Prepare separate endpoints before running parent and child together.
+
+### Windows VZ agent transport
+
+This branch retains Bearer-authenticated TCP for Windows `vz-agent`.
+The Windows listener and relay implementations do not implement
+`AF_VSOCK`. The pinned `x/vzkit/vsock` package is a Darwin host adapter;
+it does not provide a Windows listener for the `viosock` driver.
+Installing that driver alone does not enable the agent protocol.
+
+The tested `exec`, interactive ConPTY shell and `cp` routing uses the
+QEMU backend's localhost TCP forwards. Equivalent Windows VZ agent
+discovery and routing remain unverified. Use the display receiver's
+confined file transfer for the Windows VZ workflow described here.
+Keep separate daemon and user Bearer tokens and restrict TCP access to
+a trusted network. TCP transport is plaintext HTTP.
 
 ## QEMU install media
 
@@ -273,9 +316,12 @@ cove gui -vm windows close      # close the Cove window, leave QEMU running
 cove gui -vm windows diagnose   # screenshot plus detected screen state
 ```
 
-`cove gui` manages QEMU/HVF (`qemu-vnc-cove`) and native VZ macOS/Linux
-windows; for Apple VZ Windows VMs (`-windows-backend vz`), use `cove vz-display`
-below instead of `cove gui open`.
+`cove gui` manages QEMU/HVF (`qemu-vnc-cove`) and native VZ windows,
+including Windows VZ with the signed VirtIO display driver installed.
+For Windows VZ, opening the window requests the configured `-display`
+dimensions through the public VZ display resize API. The guest driver
+must support the requested mode. Keep `cove vz-display` and `cove-screen`
+available as the basic-display fallback.
 
 Launch the viewer from a logged-in graphical session. From an SSH or otherwise
 non-Aqua context the AppKit viewer cannot attach to the window server; start it
