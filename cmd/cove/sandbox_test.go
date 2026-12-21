@@ -723,3 +723,34 @@ func TestHostContainmentRejectsHostEscapeFeatures(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxHostDevices(t *testing.T) {
+	old := sandboxLevel
+	t.Cleanup(func() { sandboxLevel = old })
+	dir := t.TempDir()
+	t.Setenv("COVE_QEMU_SMB_DIR", dir)
+	for _, level := range []string{"minimal", "strict", "host-containment", "invalid"} {
+		t.Run(level, func(t *testing.T) {
+			sandboxLevel = level
+			if sharedFoldersDeviceAllowed() {
+				t.Error("shared folders allowed")
+			}
+			for _, persisted := range []string{"", dir} {
+				path, err := windowsQEMUSharedDirectory(nil, "", persisted)
+				if path != "" || (err != nil) != (level == "invalid") {
+					t.Errorf("SMB path = %q, err = %v", path, err)
+				}
+			}
+			s := new(ControlServer)
+			if _, err := s.runtimeUSBAttachMassStorage(runtimeUSBRequest{}); err == nil || !strings.Contains(err.Error(), "sandbox") {
+				t.Errorf("mass storage: %v", err)
+			}
+			if _, err := s.runtimeUSBAttachPassthrough(runtimeUSBRequest{}); err == nil || !strings.Contains(err.Error(), "sandbox") {
+				t.Errorf("passthrough: %v", err)
+			}
+			if msg := s.handleDiskSwap(RuntimeDiskActionRequest{}).Error; !strings.Contains(msg, "sandbox") {
+				t.Errorf("disk swap: %s", msg)
+			}
+		})
+	}
+}

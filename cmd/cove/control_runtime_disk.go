@@ -255,7 +255,7 @@ func (s *ControlServer) handleDiskList() *controlpb.ControlResponse {
 }
 
 func (s *ControlServer) handleDiskSwap(req RuntimeDiskActionRequest) *controlpb.ControlResponse {
-	if err := denyAppleAppSandboxHostAccess("disk swap"); err != nil {
+	if err := checkRuntimeHostDevice("disk swap"); err != nil {
 		return &controlpb.ControlResponse{Error: err.Error()}
 	}
 	idx, ok := req.targetIndex()
