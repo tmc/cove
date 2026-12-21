@@ -19,6 +19,7 @@ import (
 	"github.com/tmc/cove/internal/controlserver"
 	"github.com/tmc/cove/internal/vmconfig"
 	"github.com/tmc/cove/internal/vmrun"
+	winsetup "github.com/tmc/cove/internal/windows"
 	"github.com/tmc/cove/internal/wintransport"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 	"golang.org/x/tools/txtar"
@@ -52,6 +53,7 @@ type upConfig struct {
 	windowsBackendSet        bool
 	windowsDisplaySize       string
 	windowsSharedDir         string
+	acceptWindowsLicense     bool
 	isoPath                  string
 	desktop                  bool
 	desktopInstaller         string
@@ -125,12 +127,15 @@ func parseUpFlags(env commandEnv, args []string) (upConfig, error) {
 	if cfg.nested && !cfg.cpuExplicit && cfg.cpuCount < 4 {
 		cfg.cpuCount = 4
 	}
-	// For Linux, user is optional.
-	if cfg.user == "" && !cfg.linux {
+	// For Linux and Windows, user is optional (defaults to distro user or "cove").
+	if cfg.user == "" && !cfg.linux && !cfg.windows {
 		return upConfig{}, fmt.Errorf("missing required flag: -user\n  try: cove up -user <name>")
 	}
 	if cfg.linux && cfg.user == "" {
 		cfg.user = defaultLinuxUser(variant)
+	}
+	if cfg.windows && cfg.user == "" {
+		cfg.user = "cove"
 	}
 	if cfg.windows {
 		if _, err := parseWindowsBackend(cfg.windowsBackend); err != nil {
@@ -190,8 +195,15 @@ func parseUpFlags(env commandEnv, args []string) (upConfig, error) {
 	cfg.vmDir = dir
 	vzlog("parseUpFlags: resolved cfg.vmDir=%q", cfg.vmDir)
 
-	// Prompt for password if not provided (skip for Linux with defaults).
-	if cfg.password == "" && !cfg.linux {
+	// Prompt for password if not provided (skip for Linux with defaults, and
+	// generate a per-VM password in <vmDir>/windows-password for Windows).
+	if cfg.password == "" && cfg.windows {
+		pw, _, err := ensureWindowsPerVMPassword(cfg.vmDir)
+		if err != nil {
+			return upConfig{}, err
+		}
+		cfg.password = pw
+	} else if cfg.password == "" && !cfg.linux {
 		preferPasswordDialog = cfg.gui
 		pw, err := readPassword(fmt.Sprintf("Password for %s: ", cfg.user))
 		if err != nil {
@@ -255,6 +267,7 @@ func newUpFlagSet(errOut io.Writer) (*flag.FlagSet, *upConfig, *bool) {
 	fs.StringVar(&cfg.windowsBackend, "windows-backend", cfg.windowsBackend, "Windows VM backend: qemu (default, Beta) or vz (research-only)")
 	fs.StringVar(&cfg.windowsDisplaySize, "windows-display-size", cfg.windowsDisplaySize, "Windows guest display size WxH (default 1280x800; overrides COVE_QEMU_DISPLAY_SIZE)")
 	fs.StringVar(&cfg.windowsSharedDir, "windows-shared-dir", cfg.windowsSharedDir, "host directory shared with the Windows guest over SMB (overrides COVE_QEMU_SMB_DIR)")
+	fs.BoolVar(&cfg.acceptWindowsLicense, "accept-windows-license", false, "accept Microsoft Windows 11 license terms for unattended setup")
 	fs.StringVar(&cfg.isoPath, "iso", cfg.isoPath, "Path to Windows ISO when using -windows")
 	fs.BoolVar(&cfg.desktop, "desktop", false, "Use Ubuntu Desktop ISO (implies -linux)")
 	fs.StringVar(&cfg.desktopInstaller, "desktop-installer", "oem", "ubuntu desktop install path: 'oem' (default Desktop ISO autoinstall) or 'server' (boot Server ISO + apt install ubuntu-desktop)")
@@ -622,11 +635,45 @@ func requireRootForMacOSUpProvisioning(cfg upConfig, target vmSelection, install
 }
 
 func runWindowsUpPipeline(cfg upConfig) error {
-	backend, err := parseWindowsBackend(cfg.windowsBackend)
+	target := currentVMSelection()
+	backend, err := resolveWindowsBackend(cfg.windowsBackend, target.Directory, cfg.windowsBackendSet)
 	if err != nil {
 		return err
 	}
+	if cfg.force {
+		if err := winsetup.ResetSetupState(target.Directory); err != nil {
+			return fmt.Errorf("reset windows setup state: %w", err)
+		}
+	}
+	state, err := winsetup.LoadOrCreateSetupState(target.Directory, string(backend))
+	if err != nil {
+		return fmt.Errorf("load windows setup state: %w", err)
+	}
+
+	if !state.PhaseCompleted(winsetup.PhasePreflight) {
+		_ = state.StartPhase(target.Directory, winsetup.PhasePreflight, "checking disk space and media")
+		if _, err := winsetup.CheckDiskSpace(target.Directory, windowsMinimumFreeBytes); err != nil {
+			_ = state.FailPhase(target.Directory, winsetup.PhasePreflight, err)
+			return err
+		}
+		if cfg.isoPath != "" && !isURL(cfg.isoPath) {
+			v, err := winsetup.VerifyMedia(cfg.isoPath, winsetup.MediaVerifyOptions{})
+			if err != nil {
+				_ = state.FailPhase(target.Directory, winsetup.PhasePreflight, err)
+				return err
+			}
+			state.MediaPath = v.Path
+		}
+		_ = state.CompletePhase(target.Directory, winsetup.PhasePreflight, "ok")
+	}
+
 	if backend == windowsBackendVZ {
+		installed := windowsVZUpDiskExists(target.Directory)
+		if cfg.force || !installed || state.Phases[winsetup.PhaseDiskApplied].Status == winsetup.PhaseFailed {
+			if err := ensureWindowsUpLicense(target.Directory, state, cfg); err != nil {
+				return err
+			}
+		}
 		return runWindowsVZUpPipeline(cfg)
 	}
 	if backend != windowsBackendQEMU {
@@ -636,8 +683,13 @@ func runWindowsUpPipeline(cfg upConfig) error {
 		return err
 	}
 
-	target := currentVMSelection()
 	installed := windowsQEMUUpDiskExists(target.Directory)
+	if !installed || cfg.force {
+		if err := ensureWindowsUpLicense(target.Directory, state, cfg); err != nil {
+			return err
+		}
+	}
+
 	recipes := splitRecipes(cfg.vzscripts)
 	if !installed || cfg.force {
 		if len(recipes) == 0 {
@@ -646,7 +698,17 @@ func runWindowsUpPipeline(cfg upConfig) error {
 		fmt.Println("=== Step 1/2: Installing Windows (QEMU/HVF) ===")
 		fmt.Println()
 		fmt.Printf("=== Step 2/2: Boot + vzscripts (%s) ===\n", strings.Join(recipes, ", "))
-		return runWindowsQEMUUpWithVZScripts(true, recipes, cfg.noShutdown, cfg.verbose)
+		_ = state.StartPhase(target.Directory, winsetup.PhaseDiskApplied, "qemu unattended install")
+		err := runWindowsQEMUUpWithVZScripts(true, recipes, cfg.noShutdown, cfg.verbose)
+		if err != nil {
+			_ = state.FailPhase(target.Directory, winsetup.PhaseDiskApplied, err)
+			return err
+		}
+		_ = state.CompletePhase(target.Directory, winsetup.PhaseDiskApplied, "ok")
+		_ = state.CompletePhase(target.Directory, winsetup.PhaseFirstBoot, "ok")
+		_ = state.CompletePhase(target.Directory, winsetup.PhaseAgentProvisioned, "ok")
+		_ = state.CompletePhase(target.Directory, winsetup.PhaseReady, "ok")
+		return nil
 	}
 
 	fmt.Println("=== Step 1/2: Install (Windows QEMU disk exists) ===")
@@ -735,23 +797,60 @@ var (
 // removal and installWindowsVZVMWithConfigLocked (lock order:
 // mutationguard(coveRoot) -> run.lock(vmDir) -> release mutationguard) so no
 // competing run or install can interleave between removal and install.
+func ensureWindowsUpLicense(vmDir string, state *winsetup.SetupState, cfg upConfig) error {
+	if state.PhaseCompleted(winsetup.PhaseLicenseAccepted) {
+		return nil
+	}
+	_ = state.StartPhase(vmDir, winsetup.PhaseLicenseAccepted, "awaiting license acceptance")
+	if _, err := winsetup.EnsureLicenseAccepted(vmDir, winsetup.LicenseOptions{
+		AcceptFlag:  cfg.acceptWindowsLicense,
+		MediaSource: cfg.isoPath,
+		IsTTY:       stdinIsTTY(),
+	}); err != nil {
+		_ = state.FailPhase(vmDir, winsetup.PhaseLicenseAccepted, err)
+		return err
+	}
+	_ = state.CompletePhase(vmDir, winsetup.PhaseLicenseAccepted, "accepted")
+	return nil
+}
+
 func runWindowsVZUpPipeline(cfg upConfig) error {
 	target := currentVMSelection()
+	state, err := winsetup.LoadOrCreateSetupState(target.Directory, "vz")
+	if err != nil {
+		return fmt.Errorf("load windows setup state: %w", err)
+	}
+
 	installed := windowsVZUpDiskExists(target.Directory)
-	if !installed || cfg.force {
+	needsInstall := cfg.force || !installed || (state.Phases[winsetup.PhaseDiskApplied].Status == winsetup.PhaseFailed)
+	if needsInstall {
 		if err := runWindowsVZUpInstallStep(cfg, target); err != nil {
 			return err
 		}
+		if reloaded, err := winsetup.LoadSetupState(target.Directory); err == nil {
+			state = reloaded
+		}
+		if !state.PhaseCompleted(winsetup.PhaseDiskApplied) {
+			_ = state.CompletePhase(target.Directory, winsetup.PhaseDiskApplied, "disk applied")
+		}
 	} else {
-		fmt.Println("=== Step 1/2: Install (Windows VZ disk exists) ===")
+		fmt.Println("=== Step 1/2: Install (Windows VZ disk exists; resuming boot) ===")
 	}
 
 	fmt.Println()
 	fmt.Println("=== Step 2/2: Booting Windows (Apple VZ) ===")
+	_ = state.StartPhase(target.Directory, winsetup.PhaseFirstBoot, "booting installed disk")
 	savedISO := isoPath
 	isoPath = ""
 	defer func() { isoPath = savedISO }()
-	return windowsVZUpBoot(cfg, target)
+	if err := windowsVZUpBoot(cfg, target); err != nil {
+		_ = state.FailPhase(target.Directory, winsetup.PhaseFirstBoot, err)
+		return err
+	}
+	_ = state.CompletePhase(target.Directory, winsetup.PhaseFirstBoot, "boot completed")
+	_ = state.CompletePhase(target.Directory, winsetup.PhaseAgentProvisioned, "viewer/agent session active")
+	_ = state.CompletePhase(target.Directory, winsetup.PhaseReady, "ready")
+	return nil
 }
 
 func runWindowsVZUpInstallStep(cfg upConfig, target vmSelection) error {

@@ -750,6 +750,9 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	if err := checkWindowsInstallDisk(resolvedDiskPath); err != nil {
 		return err
 	}
+	if _, err := winsetup.CheckDiskSpace(hc.VMDir, windowsMinimumFreeBytes); err != nil {
+		return err
+	}
 
 	if err := checkWindowsVZDevices(rc); err != nil {
 		return err
@@ -760,18 +763,27 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 		return err
 	}
 
-	windowsMedia, err := ensureWindowsVZInstallerMedia(rc, hc)
+	screen, err := resolveWindowsScreenExecutable()
+	if err != nil {
+		return fmt.Errorf("resolve cove-screen.exe: %w", err)
+	}
+	windowsMedia, err := ensureWindowsVZInstallerMediaWithOptions(rc, hc, screen != "")
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Using Windows installer media: %s\n", windowsMedia)
+	if _, err := winsetup.VerifyMedia(windowsMedia, winsetup.MediaVerifyOptions{}); err != nil {
+		return fmt.Errorf("verify windows installer media: %w", err)
+	}
 
 	// Ensure pinned display-endpoint.json is configured and synced into the installer media.
 	ep, _, _, err := wintransport.EnsureDisplayEndpoint(hc.VMDir, "https://"+vzDisplayDefault)
 	if err != nil {
 		return fmt.Errorf("ensure installer display endpoint: %w", err)
 	}
-	screen := os.Getenv("COVE_WINDOWS_SCREEN")
+	setupState, _ := winsetup.LoadOrCreateSetupState(hc.VMDir, "vz")
+	setupState.MediaPath = windowsMedia
+	_ = setupState.StartPhase(hc.VMDir, winsetup.PhaseMediaPrepared, "preparing WinPE/EFI/NetKVM media")
 	if screen != "" {
 		if mode := os.Getenv("COVE_WINDOWS_BOOT_IMAGE_DEVICE"); mode != "" && !strings.EqualFold(mode, "usb") {
 			return fmt.Errorf("desktop installer requires a USB boot image")
@@ -786,18 +798,25 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 		defer os.RemoveAll(work)
 		windowsMedia, err = prepareWindowsDesktopInstaller(work, windowsMedia, screen)
 		if err != nil {
+			_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseMediaPrepared, err)
 			return fmt.Errorf("prepare Windows desktop installer: %w", err)
 		}
 	} else if strings.EqualFold(filepath.Ext(windowsMedia), ".esd") {
-		return fmt.Errorf("direct ESD installation requires COVE_WINDOWS_SCREEN")
+		err := fmt.Errorf("direct ESD installation requires prebuilt cove-screen.exe (install Windows guest tools bundle or set COVE_WINDOWS_SCREEN)")
+		_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseMediaPrepared, err)
+		return err
 	}
 	bootImage, err := ensureWindowsEFIBootImage(windowsMedia)
 	if err != nil {
+		_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseMediaPrepared, err)
 		return err
 	}
 	if err := syncInstallerMedia(windowsMedia, ep); err != nil {
+		_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseMediaPrepared, err)
 		return fmt.Errorf("synchronize installer media: %w", err)
 	}
+	_ = setupState.CompletePhase(hc.VMDir, winsetup.PhaseMediaPrepared, filepath.Base(windowsMedia))
+	_ = setupState.StartPhase(hc.VMDir, winsetup.PhaseDiskApplied, "applying Windows image to NVMe disk")
 
 	if err := archiveWindowsNVRAM(hc.VMDir); err != nil {
 		return fmt.Errorf("archive previous EFI variable store: %w", err)
@@ -843,14 +862,20 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 
 	fmt.Println("Starting Windows installer...")
 	if err := startVMWithQueueForRun(vm, vmQueue, nil, nil, rc, hc); err != nil {
+		_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseDiskApplied, err)
 		return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("install", rc, hc))
 	}
 	if screen != "" {
 		if err := checkWindowsDesktopInstall(windowsMedia, hc.VMDir); err != nil {
+			_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseDiskApplied, err)
 			return err
 		}
-		return archiveWindowsNVRAM(hc.VMDir)
+		if err := archiveWindowsNVRAM(hc.VMDir); err != nil {
+			_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseDiskApplied, err)
+			return err
+		}
 	}
+	_ = setupState.CompletePhase(hc.VMDir, winsetup.PhaseDiskApplied, "disk applied")
 	return nil
 }
 
@@ -877,6 +902,10 @@ func selectWindowsVZInstallerMedia(selected, vmDir string) (string, error) {
 }
 
 func ensureWindowsVZInstallerMedia(rc vmrun.RunConfig, hc vmrun.HostConfig) (string, error) {
+	return ensureWindowsVZInstallerMediaWithOptions(rc, hc, false)
+}
+
+func ensureWindowsVZInstallerMediaWithOptions(rc vmrun.RunConfig, hc vmrun.HostConfig, allowDirectESD bool) (string, error) {
 	if rc.ISOPath != "" {
 		return selectWindowsVZInstallerMedia(rc.ISOPath, hc.VMDir)
 	}
@@ -894,6 +923,16 @@ func ensureWindowsVZInstallerMedia(rc vmrun.RunConfig, hc vmrun.HostConfig) (str
 		}
 	}
 
+	if allowDirectESD {
+		result, err := esd.FetchLatest(context.Background(), esd.Options{
+			CacheDir: vmconfig.CacheDir(),
+			Output:   os.Stderr,
+		})
+		if err != nil {
+			return "", fmt.Errorf("fetch verified Microsoft Windows ESD: %w", err)
+		}
+		return result.Path, nil
+	}
 	return ensureWindowsISO()
 }
 

@@ -56,6 +56,9 @@ func prepareWindowsDesktopInstaller(work, source, screen string) (string, error)
 		cfg.Password = pw
 		fmt.Println("Windows account password saved in", winsetup.ProvisionPasswordPath(filepath.Dir(work)))
 	}
+	if _, err := winsetup.CheckDiskSpace(work, 10*1024*1024*1024); err != nil {
+		return "", fmt.Errorf("winpe staging space: %w", err)
+	}
 	image := filepath.Join(work, "installer.dmg")
 	if err := runWindowsMediaTool(work, "hdiutil", "create", "-size", "8g", "-fs", "MS-DOS FAT32", "-volname", "COVEINSTALL", "-layout", "GPTSPUD", "-o", image); err != nil {
 		return "", err
@@ -74,9 +77,25 @@ func prepareWindowsDesktopInstaller(work, source, screen string) (string, error)
 		if err := runWindowsMediaTool(work, "cp", screen, filepath.Join(mount, "screen.exe")); err != nil {
 			return err
 		}
+		if tools, toolErr := resolvePrebuiltWindowsTools(); toolErr == nil {
+			if tools.Agent != "" {
+				if err := runWindowsMediaTool(work, "cp", tools.Agent, filepath.Join(mount, "vz-agent.exe")); err != nil {
+					return err
+				}
+			}
+			if tools.Audio != "" {
+				if err := runWindowsMediaTool(work, "cp", tools.Audio, filepath.Join(mount, "cove-audio.exe")); err != nil {
+					return err
+				}
+			}
+		}
 		return writeWindowsDesktopSetup(work, mount, cfg)
 	})
-	return image, err
+	if err != nil {
+		_ = os.Remove(image)
+		return "", err
+	}
+	return image, nil
 }
 
 func checkWindowsARM64Executable(path string, shim bool) error {
@@ -251,6 +270,11 @@ copy /y %media%\EFI\BOOT\BOOTAA64.EFI S:\EFI\BOOT\BOOTAA64.EFI || exit /b 1
 mkdir W:\Cove || exit /b 1
 copy /y %media%\screen.exe W:\Cove\screen.exe || exit /b 1
 copy /y %media%\ENDPOINT.JSON W:\Cove\ENDPOINT.JSON || exit /b 1
+if exist %media%\cove-audio.exe copy /y %media%\cove-audio.exe W:\Cove\cove-audio.exe
+if exist %media%\vz-agent.exe (
+    if not exist W:\ProgramData\cove mkdir W:\ProgramData\cove
+    copy /y %media%\vz-agent.exe W:\ProgramData\cove\vz-agent.exe
+)
 if not exist W:\Windows\Panther mkdir W:\Windows\Panther
 copy /y %media%\unattend.xml W:\Windows\Panther\unattend.xml || exit /b 1
 copy /y %media%\cove.cmd "W:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\cove.cmd" || exit /b 1

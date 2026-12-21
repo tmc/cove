@@ -11,6 +11,7 @@ import (
 
 	"github.com/tmc/cove/internal/vmconfig"
 	winsetup "github.com/tmc/cove/internal/windows"
+	"golang.org/x/sys/unix"
 )
 
 func resolvePrebuiltWindowsTools() (winsetup.ResolvedTools, error) {
@@ -112,11 +113,8 @@ func ensureWindowsPerVMPassword(vmDir string) (string, string, error) {
 }
 
 func stdinIsTTY() bool {
-	info, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	_, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TIOCGETA)
+	return err == nil
 }
 
 func copyFileIfPresent(src, dst string, perm os.FileMode) (bool, error) {
