@@ -1347,6 +1347,8 @@ if ($TaskUser -match '^S-1-') {
   $TaskUser = ([System.Security.Principal.SecurityIdentifier]$TaskUser).Translate([System.Security.Principal.NTAccount]).Value
 }
 $UserPrincipal = New-ScheduledTaskPrincipal -UserId $TaskUser -LogonType Interactive -RunLevel Limited
+& icacls.exe $New /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${TaskUser}:(RX)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'cannot grant user agent execute access' }
 & icacls.exe $DaemonTokenNew /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'cannot protect daemon token' }
 & icacls.exe $UserTokenNew /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${TaskUser}:(R)" | Out-Null
