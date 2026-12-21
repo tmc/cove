@@ -67,6 +67,11 @@ func TestPlanHardenedRun(t *testing.T) {
 			wantErr: "-hardened does not allow -vol, -share-dir",
 		},
 		{
+			name:    "external boot media and SMB",
+			in:      hardenedInput{WindowsShareDir: "/host", Disk: "other.img", ISO: "install.iso", Kernel: "kernel", Initrd: "initrd"},
+			wantErr: "-hardened does not allow -windows-shared-dir, -disk, -iso, -kernel, -initrd",
+		},
+		{
 			name: "host listeners",
 			in: hardenedInput{
 				HTTP: ":7777", VNC: true, GDB: true, PortForwards: 1, Proxy: "http://p",

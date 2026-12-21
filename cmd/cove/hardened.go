@@ -27,6 +27,11 @@ type hardenedInput struct {
 	NetworkExplicit  bool
 	Volumes          int
 	ShareDir         string
+	WindowsShareDir  string
+	Disk             string
+	ISO              string
+	Kernel           string
+	Initrd           string
 	USBDevices       int
 	BlockDevices     int
 	PortForwards     int
@@ -72,6 +77,11 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 	reject(in.NetworkExplicit && network != "" && network != "none", "-network "+network)
 	reject(in.Volumes > 0, "-vol")
 	reject(strings.TrimSpace(in.ShareDir) != "", "-share-dir")
+	reject(in.WindowsShareDir != "", "-windows-shared-dir")
+	reject(in.Disk != "", "-disk")
+	reject(in.ISO != "", "-iso")
+	reject(in.Kernel != "", "-kernel")
+	reject(in.Initrd != "", "-initrd")
 	reject(in.USBDevices > 0, "-usb")
 	reject(in.BlockDevices > 0, "-block")
 	reject(in.PortForwards > 0, "-port-forward")
@@ -128,6 +138,11 @@ func applyHardenedRun() error {
 		NetworkExplicit:  flagWasSet("network") || flagWasSet("net"),
 		Volumes:          len(volumes),
 		ShareDir:         shareDir,
+		WindowsShareDir:  windowsSharedDirFlag,
+		Disk:             diskPath,
+		ISO:              isoPath,
+		Kernel:           kernelPath,
+		Initrd:           initrdPath,
 		USBDevices:       len(usbDevices),
 		BlockDevices:     len(blockDevices),
 		PortForwards:     len(startupPortForwards),
