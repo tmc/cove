@@ -370,7 +370,7 @@ func (r *harnessRunner) runSingleBootCycle(ctx context.Context, binPath, vmDir s
 		return 0, err
 	}
 	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
-	viewerCmd := exec.CommandContext(ctx, binPath, "vz-display", "-vm-dir", vmDir, "-listen", listenAddr, "-token", token)
+	viewerCmd := exec.CommandContext(ctx, binPath, "vz-display", "-vm-dir", vmDir, "-listen", listenAddr)
 	viewerLog, err := os.Create(filepath.Join(r.sess.LogsDir, fmt.Sprintf("cold-boot-%03d-viewer.log", cycle)))
 	if err != nil {
 		return 0, err
