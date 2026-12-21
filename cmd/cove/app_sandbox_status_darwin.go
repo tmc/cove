@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"sync"
 
 	"github.com/tmc/apple/corefoundation"
@@ -16,28 +17,31 @@ var (
 
 func appleAppSandboxEntitlement() bool {
 	appSandboxEntitlementOnce.Do(func() {
-		if corefoundation.KCFBooleanTrue == 0 {
-			return
-		}
-		task := security.SecTaskCreateFromSelf(0)
-		if task == 0 {
-			return
-		}
-		defer cfReleaseHandle(uintptr(task))
-
-		key := corefoundation.CFStringCreateWithCString(0, "com.apple.security.app-sandbox", corefoundation.CFStringEncoding(kCFStringEncodingUTF8))
-		if key == 0 {
-			return
-		}
-		defer cfReleaseHandle(uintptr(key))
-
-		value := security.SecTaskCopyValueForEntitlement(task, key, nil)
-		if value == nil {
-			return
-		}
-		defer corefoundation.CFRelease(value)
-
-		appSandboxEntitlementOK = value == cfTypeRef(uintptr(corefoundation.KCFBooleanTrue))
+		appSandboxEntitlementOK, _ = currentProcessHasEntitlement("com.apple.security.app-sandbox")
 	})
 	return appSandboxEntitlementOK
+}
+
+func currentProcessHasEntitlement(name string) (bool, error) {
+	task := security.SecTaskCreateFromSelf(0)
+	if task == 0 {
+		return false, fmt.Errorf("create security task")
+	}
+	defer cfReleaseHandle(uintptr(task))
+
+	key := corefoundation.CFStringCreateWithCString(0, name, corefoundation.CFStringEncoding(kCFStringEncodingUTF8))
+	if key == 0 {
+		return false, fmt.Errorf("create entitlement key %q", name)
+	}
+	defer cfReleaseHandle(uintptr(key))
+
+	value := security.SecTaskCopyValueForEntitlement(task, key, nil)
+	if value == nil {
+		return false, nil
+	}
+	defer corefoundation.CFRelease(value)
+	if corefoundation.CFGetTypeID(value) != corefoundation.CFBooleanGetTypeID() {
+		return false, nil
+	}
+	return corefoundation.CFBooleanGetValue(corefoundation.CFBooleanRef(uintptr(value))), nil
 }
