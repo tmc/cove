@@ -96,7 +96,7 @@ func readClipboardText(board applicationservices.PasteboardRef, change int) clip
 	text := clipboardText{change: change}
 	applicationservices.PasteboardSynchronize(board)
 	var count uint
-	if applicationservices.PasteboardGetItemCount(board, unsafe.Pointer(&count)) != 0 {
+	if applicationservices.PasteboardGetItemCount(board, &count) != 0 {
 		text.pending = true
 		return text
 	}
