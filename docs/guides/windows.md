@@ -167,8 +167,9 @@ cove run -windows -windows-backend vz -headless -vm-dir "$vm" \
 
 On the test Mac, updates and first sign-in took about 11 minutes.
 The viewer waits through Windows setup until the Startup folder launches
-`C:\Cove\screen.exe`. Keep the host token and guest `PUSH.URL` private.
-Use a trusted NAT network. The display protocol carries credentials over HTTP.
+`C:\Cove\screen.exe`. Keep `<vmDir>/display-endpoint.json` and guest
+`C:\Cove\ENDPOINT.JSON` private; the display transport uses pinned TLS 1.3
+with `Authorization: Bearer` header authentication.
 
 ### Disposable boots and recovery media
 
@@ -232,9 +233,10 @@ under its own license and reboot. Select **CABLE Input** as the playback
 device. With `ffplay` on the host PATH, start the receiver with
 `cove vz-display -vm-dir "$vm" -audio`. In Windows, run
 `cove-audio.exe --list` and then
-`cove-audio.exe --url-file C:\Cove\PUSH.URL`. This sends the virtual
-cable's stereo output to the host at 48 kHz over the display connection.
-Stop the sender with Ctrl+C. The VirtIO sound device can remain unconfigured.
+`cove-audio.exe --endpoint-file C:\Cove\ENDPOINT.JSON`. This sends the virtual
+cable's stereo output to the host at 48 kHz over the pinned TLS 1.3 display
+connection. Stop the sender with Ctrl+C. The VirtIO sound device can remain
+unconfigured.
 
 ### Clone a Windows VZ disk
 
@@ -266,8 +268,8 @@ The tested `exec`, interactive ConPTY shell and `cp` routing uses the
 QEMU backend's localhost TCP forwards. Equivalent Windows VZ agent
 discovery and routing remain unverified. Use the display receiver's
 confined file transfer for the Windows VZ workflow described here.
-Keep separate daemon and user Bearer tokens and restrict TCP access to
-a trusted network. TCP transport is plaintext HTTP.
+Keep separate daemon and user Bearer tokens and per-VM TLS certificates;
+Windows TCP agent transport enforces pinned TLS 1.3 and Bearer header auth.
 
 ## QEMU install media
 
@@ -387,9 +389,10 @@ at a time.
   keyboard, file transfer, and opt-in clipboard actions
   (`-clipboard-guest-to-host`, disabled by default).
 - **Security boundaries**: Remote command execution (`exec:`) was removed from
-  `cove-screen`. File transfers are strictly isolated under `<out>/files` via
-  `os.Root` with validated relative paths so transfers cannot read or overwrite
-  `PUSH.URL` or escape the transfer directory.
+  `cove-screen` and rejected at the host `/input` endpoint. File transfers are
+  strictly isolated under `<out>/files` via `os.Root` with validated relative
+  paths so transfers cannot read or overwrite `ENDPOINT.JSON` or escape the
+  transfer directory.
 - **Agent State**: While waiting for the guest agent to connect, the viewer
   shows “Waiting for Windows display connection” and instructions to start
   `cove-screen`. This state does not establish whether the agent is installed.
@@ -400,10 +403,12 @@ at a time.
   cove vz-display -vm windows
   cove vz-display -vm windows -listen 192.168.64.1:49191 -clipboard-guest-to-host
   ```
-  Key flags: `-vm <name>` or `-vm-dir <dir>`, `-token <token>` (defaults to
-  `<vmDir>/token`), `-listen <addr>` (default `192.168.64.1:49191`), `-refresh`
-  (default `16ms`), `-export-dir <dir>` (default `<vmDir>/export`),
-  `-guest-root <path>` (default `C:\Cove\files`), `-clipboard-guest-to-host`
+  Key flags: `-vm <name>` or `-vm-dir <dir>`, `-token-file <path>` (reads the
+  per-VM Bearer token from file rather than argv; defaults to
+  `<vmDir>/display-endpoint.json`), `-listen <addr>` (default
+  `192.168.64.1:49191`), `-refresh` (default `16ms`), `-export-dir <dir>`
+  (default `<vmDir>/export`), `-guest-root <path>` (default `C:\Cove\files`),
+  `-clipboard` (default `false`, opt-in), `-clipboard-guest-to-host`
   (default `false`), and `-agent-file` / `-agent-version` / `-agent-sha256` to
   serve a verified `cove-screen.exe` artifact for guest staging.
 
@@ -415,13 +420,13 @@ at a time.
   ```bash
   GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o cove-screen.exe ./cmd/cove-screen
   ```
-  Copy the viewer's `<vmDir>/PUSH.URL` to `C:\Cove\PUSH.URL` in the guest.
-  The URL is `http://192.168.64.1:49191/<token>`. Use the same token on
-  both sides, with at least 32 hexadecimal characters. The viewer creates
-  a random token in `<vmDir>/token` by default. Replace short or non-hex tokens
-  on both sides. Keep the URL private and use a trusted NAT network because
-  the transport is plaintext HTTP. For `C:\Cove`, transfer paths must be
-  under `C:\Cove\files`.
+  Copy the viewer's `<vmDir>/display-endpoint.json` to `C:\Cove\ENDPOINT.JSON`
+  in the guest. The endpoint config specifies the `https://192.168.64.1:49191`
+  base URL, the per-VM leaf certificate SHA-256 pin (`cert_sha256`), and the
+  256-bit hexadecimal Bearer token (`token`, sent only in the `Authorization:
+  Bearer` header). The display transport enforces pinned TLS 1.3 and rejects
+  tokens in URL paths or query strings. Keep `ENDPOINT.JSON` private and
+  ACL-protected. For `C:\Cove`, transfer paths must be under `C:\Cove\files`.
 
   Choose a guest capture mode.
 
@@ -430,7 +435,7 @@ at a time.
     `cove-screen.exe --install-service <data-dir> <sha256>` (copies the
     hash-verified binary into a protected `Program Files\CoveScreen-<sha256>`
     directory, registers the manual-start `CoveScreen` service running
-    `--service <data-dir>`, and hardens the service DACL and `PUSH.URL` ACL)
+    `--service <data-dir>`, and hardens the service DACL and `ENDPOINT.JSON` ACL)
   - Service worker (invoked by SCM): `cove-screen.exe --service <data-dir>`
   - Stage a hash-verified update from `cove vz-display`:
     `cove-screen.exe --stage-agent <dir> <version> <sha256>`
@@ -446,7 +451,7 @@ cove vz-display -vm windows -agent-file ./cove-screen.exe \
 ```
 
 In Windows, use the digest from the build host. Run the following from a
-trusted guest console with an existing agent and `C:\Cove\PUSH.URL`.
+trusted guest console with an existing agent and `C:\Cove\ENDPOINT.JSON`.
 
 ```powershell
 $sha = '<SHA-256 from the build host>'
@@ -647,11 +652,12 @@ and `cove ctl -vm windows agent-shutdown force` forces it.
   receive QEMU NAT forwards. Repeat custom `COVE_QEMU_AGENT_GUEST_PORT` and
   `COVE_QEMU_USER_AGENT_GUEST_PORT` overrides on each run; saved metadata does
   not restore them. Keep the guest listeners configured to match.
-  TCP uses plaintext HTTP. Restrict access to loopback forwards and a
-  trusted guest network. Keep the two Bearer tokens separate. The SYSTEM
-  daemon uses `agent-daemon.token` and the limited interactive task uses
-  `agent-user.token`. Host copies live in `<vm>/qemu` and guest copies in
-  `C:\ProgramData\cove`. Pass only the file path with `-auth-token-file`.
+  Windows TCP agent transport enforces pinned TLS 1.3 with per-VM leaf
+  certificate pinning (`<vmDir>/tls/agent-{daemon,user}.crt`) and separate
+  Bearer tokens. The SYSTEM daemon uses `agent-daemon.token` and the limited
+  interactive task uses `agent-user.token`. Host copies live in `<vm>/qemu`
+  and guest copies in `C:\ProgramData\cove`. Pass only file paths with
+  `-auth-token-file`, `-tls-cert-file`, and `-tls-key-file`.
 - QEMU guest tools require an administrator at first logon. Setup stages the
   tools in a protected directory and requests ejection of the OEMDRV disc
   before logon. If ejection fails, the agent installer stops. Treat the
