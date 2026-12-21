@@ -61,3 +61,39 @@ func TestVZLaunchOccupiedListener(t *testing.T) {
 		t.Fatalf("error = %v, VM started = %v", err, started.Load())
 	}
 }
+
+func TestVZLaunchWaitsAfterDisplayClose(t *testing.T) {
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	closed := make(chan struct{})
+	done := make(chan error, 1)
+	wantVM := errors.New("VM result")
+	wantDisplay := errors.New("display result")
+	go func() {
+		done <- runVZDisplayAndVM(func() error {
+			close(started)
+			<-stopped
+			return wantVM
+		}, func(_ context.Context, ready func()) error {
+			ready()
+			<-started
+			close(closed)
+			return wantDisplay
+		})
+	}()
+	<-closed
+	select {
+	case err := <-done:
+		t.Fatalf("returned while VM still running: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(stopped)
+	select {
+	case err := <-done:
+		if !errors.Is(err, wantVM) || !errors.Is(err, wantDisplay) {
+			t.Fatalf("lost error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not join VM")
+	}
+}

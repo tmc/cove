@@ -2100,6 +2100,8 @@ func newVZDisplayHTTPServer(h http.Handler) *http.Server {
 // that pipeline: an embedded receiver plus an AppKit window whose input events
 // are translated into agent commands.
 func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, token string, refresh time.Duration, opts ...vzDisplayOption) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if refresh <= 0 {
 		refresh = 200 * time.Millisecond
 	}
@@ -2233,19 +2235,22 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		}
 	})
 
-	go vzDisplayRefreshLoop(ctx, server, refresh, &closed, func(img *image.RGBA) {
-		runOnUIThreadSync(func() {
-			if closed.Load() || ctx.Err() != nil {
-				return
-			}
-			frame := vzDisplayImage(img)
-			if frame.ID != 0 {
-				view.SetImage(frame)
-				frame.Release()
-			}
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		vzDisplayRefreshLoop(ctx, server, refresh, &closed, func(img *image.RGBA) {
+			runOnUIThreadSync(func() {
+				if closed.Load() || ctx.Err() != nil {
+					return
+				}
+				frame := vzDisplayImage(img)
+				if frame.ID != 0 {
+					view.SetImage(frame)
+					frame.Release()
+				}
+			})
 		})
 	})
-	go func() {
+	workers.Go(func() {
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
 		previous := ""
@@ -2275,9 +2280,24 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 			})
 			previous = state
 		}
-	}()
+	})
 
 	runAppEventLoopUntil(app, func() bool { return closed.Load() || ctx.Err() != nil })
+	cancel()
+	finished := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(finished)
+	}()
+	// Workers may still be waiting for a queued UI callback.
+	runAppEventLoopUntil(app, func() bool {
+		select {
+		case <-finished:
+			return true
+		default:
+			return false
+		}
+	})
 	return nil
 }
 
