@@ -116,3 +116,16 @@ func TestGatewayHandleFSEventAllowlistFiltersRemove(t *testing.T) {
 		t.Error("Removed for VM outside allowlist should not delete the route")
 	}
 }
+
+func TestGatewayDirectoryRemoval(t *testing.T) {
+	dir := t.TempDir()
+	g := &Gateway{vmDir: dir, routes: map[string]*vmRoute{"vm": {name: "vm"}}}
+	g.handleFSEvent(fswatch.Event{Path: filepath.Join(dir, "other", "vm", "control.sock"), Flags: fswatch.Removed})
+	if g.routes["vm"] == nil {
+		t.Fatal("unrelated socket removed route")
+	}
+	g.handleFSEvent(fswatch.Event{Path: filepath.Join(dir, "vm"), Flags: fswatch.Removed | fswatch.IsDir})
+	if g.routes["vm"] != nil {
+		t.Fatal("route survived removal")
+	}
+}

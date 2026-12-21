@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -158,6 +159,17 @@ func (g *Gateway) handleFSEvent(event fswatch.Event) {
 	// An event on a directory directly under vmDir (new VM dir or coalesced dir event).
 	if sameCleanPath(parentDir, g.vmDir) {
 		info, err := os.Stat(event.Path)
+		if os.IsNotExist(err) {
+			g.mu.Lock()
+			delete(g.routes, base)
+			for target, name := range g.symlinkTargets {
+				if name == base {
+					delete(g.symlinkTargets, target)
+				}
+			}
+			g.mu.Unlock()
+			return
+		}
 		if err == nil && info.IsDir() {
 			vmName := base
 			if len(g.allowlist) > 0 && !g.allowlist[vmName] {
@@ -248,6 +260,9 @@ func (g *Gateway) vmNameForEventDir(dir string) string {
 			return name
 		}
 		g.mu.RUnlock()
+	}
+	if !sameCleanPath(filepath.Dir(cleanDir), g.vmDir) {
+		return ""
 	}
 	return filepath.Base(cleanDir)
 }
@@ -400,7 +415,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) authorizeMaster(w http.ResponseWriter, r *http.Request) bool {
 	token := bearerToken(r)
-	if token == "" || token != g.masterToken {
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(g.masterToken)) != 1 {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cove-gateway"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
@@ -410,7 +425,7 @@ func (g *Gateway) authorizeMaster(w http.ResponseWriter, r *http.Request) bool {
 
 func (g *Gateway) authorizePerVM(w http.ResponseWriter, r *http.Request, perVMToken string) bool {
 	token := bearerToken(r)
-	if token == "" || token != perVMToken {
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(perVMToken)) != 1 {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cove-vm"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
@@ -628,6 +643,7 @@ func (g *Gateway) handleAsyncSnapshotSave(route *vmRoute, w http.ResponseWriter,
 	}
 	resp, err := g.dialControl(route, req, 5*time.Second)
 	if err != nil {
+		g.evictUnreachable(route)
 		http.Error(w, fmt.Sprintf("connect to vm %q: %v", route.name, err), http.StatusBadGateway)
 		return
 	}
@@ -687,6 +703,17 @@ func (g *Gateway) dialControl(route *vmRoute, req *controlpb.ControlRequest, dea
 
 // proxyToSocket translates an HTTP request to a ControlRequest JSON line,
 // dials the VM's Unix socket, and writes the response back.
+func (g *Gateway) evictUnreachable(route *vmRoute) {
+	if socketIsReachable(route.socketPath) {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.routes[route.name] == route {
+		delete(g.routes, route.name)
+	}
+}
+
 func (g *Gateway) proxyToSocket(route *vmRoute, w http.ResponseWriter, r *http.Request) {
 	cmdType, payload, err := httpPathToControlType(route.name, w, r)
 	if err != nil {
@@ -712,6 +739,7 @@ func (g *Gateway) proxyToSocket(route *vmRoute, w http.ResponseWriter, r *http.R
 
 	conn, err := net.DialTimeout("unix", route.socketPath, 300*time.Millisecond)
 	if err != nil {
+		g.evictUnreachable(route)
 		http.Error(w, fmt.Sprintf("connect to vm %q: %v", route.name, err), http.StatusBadGateway)
 		return
 	}
