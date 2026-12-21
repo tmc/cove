@@ -732,6 +732,9 @@ func uploadFileToHost(ctx context.Context, client *http.Client, endpoint, transf
 	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		reportFileStatus(ctx, client, endpoint, transferID, "err-upload", "")
+	}
 }
 
 func reportFileStatus(ctx context.Context, client *http.Client, endpoint, transferID, status, sha256Val string) {

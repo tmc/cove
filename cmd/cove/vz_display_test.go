@@ -1816,11 +1816,28 @@ func TestVZDisplayTransferBoundsAndStagingCleanup(t *testing.T) {
 		if err := os.WriteFile(stale, []byte("orphan"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := cleanVZStagingDir(dir); err != nil {
-			t.Fatalf("cleanVZStagingDir: %v", err)
+		s := newVZDisplayServer("test")
+		defer s.close()
+		if err := s.prepareStaging(filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
 		}
 		if _, err := os.Stat(stale); !os.IsNotExist(err) {
 			t.Fatalf("stale file not removed: %v", err)
+		}
+		if err := os.WriteFile(stale, []byte("active"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		other := newVZDisplayServer("test")
+		defer other.close()
+		if err := other.prepareStaging(filepath.Dir(dir)); err == nil {
+			t.Fatal("second receiver acquired active staging directory")
+		}
+		if _, err := os.Stat(stale); err != nil {
+			t.Fatal(err)
+		}
+		s.close()
+		if err := other.prepareStaging(filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
 		}
 		info, err := os.Stat(dir)
 		if err != nil {

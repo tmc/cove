@@ -812,16 +812,18 @@ func runWindowsVZUpBoot(cfg upConfig, target vmSelection) error {
 
 	server := newVZDisplayServer(token)
 	defer server.close()
-	server.exportDir = filepath.Join(target.Directory, "export")
 	listener, err := vzDisplayListen(vzDisplayDefault)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", vzDisplayDefault, err)
 	}
 	defer listener.Close()
+	if err := server.prepareStaging(target.Directory); err != nil {
+		return fmt.Errorf("prepare staging dir: %w", err)
+	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	pushURL := fmt.Sprintf("http://%s:%d/%s", vzDisplayGateway, port, token)
 	pushPath := filepath.Join(target.Directory, "PUSH.URL")
-	if err := os.WriteFile(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
+	if err := atomicWriteFileCleanup(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write PUSH.URL: %w", err)
 	}
 	httpServer := newVZDisplayHTTPServer(server.handler())

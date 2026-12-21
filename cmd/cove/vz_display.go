@@ -206,6 +206,7 @@ type vzDisplayServer struct {
 	maxStagingBytes        int64
 	stagingDir             string
 	ownsStagingDir         bool
+	stagingLock            *os.File
 
 	needKeyframe atomic.Bool
 	playAudio    func(context.Context, io.Reader) error
@@ -657,22 +658,41 @@ func isAllowedGuestPath(guestPath, root string) bool {
 	return true
 }
 
-func cleanVZStagingDir(dir string) error {
+// A second receiver, even on another port, must not remove active transfers.
+func (s *vzDisplayServer) prepareStaging(vmDir string) error {
+	dir := filepath.Join(vmDir, "staging")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dir)
+	defer func() {
+		if s.stagingLock != f {
+			f.Close()
+		}
+	}()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("lock staging directory: %w", err)
+	}
+	if err := f.Chmod(0o700); err != nil {
+		return err
+	}
+	entries, err := f.ReadDir(-1)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "cove-file-") {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+		if strings.HasPrefix(e.Name(), "cove-file-") && !e.IsDir() {
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 		}
 	}
+	s.stagingDir = dir
+	s.stagingLock = f
+	s.exportDir = filepath.Join(vmDir, "export")
 	return nil
 }
 
@@ -699,6 +719,10 @@ func (s *vzDisplayServer) close() {
 	dir := s.stagingDir
 	owns := s.ownsStagingDir
 	s.ownsStagingDir = false
+	if s.stagingLock != nil {
+		s.stagingLock.Close()
+		s.stagingLock = nil
+	}
 	s.transfersMu.Unlock()
 	if owns && dir != "" {
 		_ = os.RemoveAll(dir)
@@ -897,6 +921,7 @@ func (s *vzDisplayServer) handleFilePush(w http.ResponseWriter, r *http.Request)
 		}
 	}()
 
+	setVZReadDeadline(w, 65*time.Second)
 	r.Body = http.MaxBytesReader(w, r.Body, vzMaxFileTransfer)
 	hasher := sha256.New()
 	size, err := io.Copy(io.MultiWriter(stagedWriter, hasher), r.Body)
@@ -1208,6 +1233,7 @@ func (s *vzDisplayServer) handleFileData(w http.ResponseWriter, r *http.Request)
 		}
 	}()
 
+	setVZReadDeadline(w, 65*time.Second)
 	r.Body = http.MaxBytesReader(w, r.Body, vzMaxFileTransfer)
 	hasher := sha256.New()
 	size, err := io.Copy(io.MultiWriter(stagedWriter, hasher), r.Body)
@@ -2082,14 +2108,6 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 	}
 	server := newVZDisplayServer(token)
 	defer server.close()
-	if vmDir != "" {
-		server.exportDir = filepath.Join(vmDir, "export")
-		stagingDir := filepath.Join(vmDir, "staging")
-		if err := cleanVZStagingDir(stagingDir); err != nil {
-			return fmt.Errorf("prepare staging dir: %w", err)
-		}
-		server.stagingDir = stagingDir
-	}
 	for _, opt := range opts {
 		opt(server)
 	}
@@ -2099,10 +2117,15 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
 	defer listener.Close()
+	if vmDir != "" {
+		if err := server.prepareStaging(vmDir); err != nil {
+			return fmt.Errorf("prepare staging dir: %w", err)
+		}
+	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	pushURL := fmt.Sprintf("http://%s:%d/%s", vzDisplayGateway, port, token)
 	pushPath := filepath.Join(vmDir, "PUSH.URL")
-	if err := os.WriteFile(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
+	if err := atomicWriteFileCleanup(pushPath, []byte(pushURL+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write PUSH.URL: %w", err)
 	}
 	httpServer := newVZDisplayHTTPServer(server.handler())
