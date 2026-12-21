@@ -488,7 +488,9 @@ func currentProcessHasEntitlement(key string) (bool, error) {
 	if task == 0 {
 		return false, fmt.Errorf("create security task")
 	}
+	defer cfReleaseHandle(uintptr(task))
 	cfKey := foundation.NewStringWithString(key)
+	defer cfKey.Release()
 	value := security.SecTaskCopyValueForEntitlement(task, corefoundation.CFStringRef(cfKey.ID), nil)
 	if value == nil {
 		return false, nil

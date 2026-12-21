@@ -8,3 +8,9 @@ check-doctor-json host qemu-system-aarch64 qemu-img efi-code efi-vars-template
 cove-any-exit doctor windows-vz -json
 stdout '"qemu_rerun_hint"'
 check-doctor-json host macos-version virtualization-entitlement pmu-emulation-selector gop-shim
+
+# Help succeeds without running the readiness checks; unknown flags fail.
+cove doctor windows-vz -h
+stdout 'Usage: cove doctor windows-vz'
+! cove doctor windows-vz -bogus
+stderr 'flag provided but not defined: -bogus'
