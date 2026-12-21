@@ -265,7 +265,10 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 	if err := enableWindowsVZExtensions(platformConfig); err != nil {
 		return config, err
 	}
-	machineID := loadOrCreateWindowsMachineIdentifier()
+	machineID, err := loadOrCreateWindowsMachineIdentifier(hc.VMDir)
+	if err != nil {
+		return config, err
+	}
 	platformConfig.SetMachineIdentifier(&machineID)
 	config.SetPlatform(&platformConfig.VZPlatformConfiguration)
 
@@ -432,18 +435,29 @@ func windowsUSBStorageDevice(path string, readOnly bool) (vz.VZStorageDeviceConf
 	return vz.VZStorageDeviceConfigurationFromID(device.ID), nil
 }
 
-func loadOrCreateWindowsMachineIdentifier() vz.VZGenericMachineIdentifier {
-	machineIDPath := filepath.Join(vmDir, "windows-machine.id")
-	machineID, created, err := platformx.LoadOrCreateGenericMachineIdentifier(machineIDPath)
-	if err != nil {
-		fmt.Printf("  warning: could not save Windows machine identifier: %v\n", err)
-	}
-	if created {
-		fmt.Println("  Created new Windows machine identifier")
-	} else {
+func loadOrCreateWindowsMachineIdentifier(dir string) (vz.VZGenericMachineIdentifier, error) {
+	path := filepath.Join(dir, "windows-machine.id")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if len(data) == 0 {
+			return vz.VZGenericMachineIdentifier{}, fmt.Errorf("empty windows machine identifier: %s", path)
+		}
+		id := vz.NewGenericMachineIdentifierWithDataRepresentation(storagex.NSDataFromBytes(data))
+		if id.ID == 0 {
+			return id, fmt.Errorf("invalid windows machine identifier: %s", path)
+		}
 		fmt.Println("  Loaded existing Windows machine identifier")
+		return id, nil
 	}
-	return machineID
+	if !os.IsNotExist(err) {
+		return vz.VZGenericMachineIdentifier{}, fmt.Errorf("read windows machine identifier: %w", err)
+	}
+	id, _, err := platformx.LoadOrCreateGenericMachineIdentifier(path)
+	if err != nil {
+		return id, fmt.Errorf("create windows machine identifier: %w", err)
+	}
+	fmt.Println("  Created new Windows machine identifier")
+	return id, nil
 }
 
 // warnWindowsVZBackend reports the prerequisites once per process.
