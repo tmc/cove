@@ -367,6 +367,13 @@ func checkSuspendConfigMatchForRun(rc vmrun.RunConfig, hc vmrun.HostConfig) erro
 var canSaveRestore bool
 
 func updateSaveRestoreSupport(config vz.VZVirtualMachineConfiguration) {
+	if windowsMode {
+		canSaveRestore = false
+		if verbose {
+			fmt.Println("  Save/restore support: disabled (unsupported for Windows guests)")
+		}
+		return
+	}
 	ok, err := config.ValidateSaveRestoreSupportWithError()
 	if ok {
 		canSaveRestore = true
@@ -1169,6 +1176,12 @@ func startConfiguredVM(vm vz.VZVirtualMachine, queue dispatch.Queue, pumpRunLoop
 		os.Remove(suspendStatePathForVM(hc.VMDir))
 		os.Remove(suspendConfigPathForVM(hc.VMDir))
 	}
+	if hasSuspendStateForVM(hc.VMDir) && (windowsMode || vmconfig.DetectOSType(hc.VMDir) == "Windows") {
+		fmt.Println("Windows suspend/resume is unsupported; moving aside stray suspend state and performing cold boot...")
+		if err := moveAsideSuspendStateForVM(hc.VMDir, "windows-unsupported"); err != nil {
+			return err
+		}
+	}
 	if hasSuspendStateForVM(hc.VMDir) && !rc.SkipResume && runRequiresColdBootForRun(rc) {
 		reason := coldBootReasonForRun(rc)
 		fmt.Printf("%s requires a cold boot; moving aside saved suspend state...\n", reason)
@@ -1791,6 +1804,9 @@ func runVMHeadless(vm vz.VZVirtualMachine, queue dispatch.Queue, bundle *RunBund
 // The VM must be in stopped state. After restore it enters paused state, then resume
 // brings it back to running.
 func restoreAndResumeVM(vm vz.VZVirtualMachine, queue dispatch.Queue, hc vmrun.HostConfig) error {
+	if windowsMode {
+		return windowsSuspendUnsupportedError("resume")
+	}
 	stateFile := suspendStatePathForVM(hc.VMDir)
 
 	// Verify the VM is in the right state for restore.
@@ -1864,6 +1880,9 @@ func restoreAndResumeVM(vm vz.VZVirtualMachine, queue dispatch.Queue, hc vmrun.H
 // suspendVM pauses the VM and saves its state to the suspend file.
 // After a successful save the VM can be restored on next launch.
 func suspendVM(vm vz.VZVirtualMachine, queue dispatch.Queue, rc vmrun.RunConfig, hc vmrun.HostConfig) error {
+	if windowsMode || vmconfig.DetectOSType(hc.VMDir) == "Windows" {
+		return windowsSuspendUnsupportedError("suspend")
+	}
 	// Pause the VM first
 	pauseCh := make(chan error, 1)
 	DispatchAsyncQueue(queue, func() {
