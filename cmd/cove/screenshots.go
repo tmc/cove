@@ -367,7 +367,7 @@ func (s *ControlServer) captureCGWindow(windowNum int) (image.Image, string) {
 	//
 	// The old behavior assumed the delta was always host title bar chrome.
 	// Live Recovery captures show that assumption is false.
-	img, err := capture.GoImageFromCGImage(cgImage, 0)
+	img, err := screenshotGoImage(cgImage)
 	if err != nil {
 		return nil, err.Error()
 	}
