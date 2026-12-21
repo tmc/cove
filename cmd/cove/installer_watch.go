@@ -83,6 +83,10 @@ func (v *vmDirWatcher) run() {
 // logEvent records a single event with the operation, path, and a
 // truncated Go stack trace from the watcher goroutine.
 func (v *vmDirWatcher) logEvent(ev fswatch.Event) {
+	r, err := filepath.Rel(v.vmDir, ev.Path)
+	if err != nil || !filepath.IsLocal(r) {
+		return
+	}
 	rel := ev.Path
 	if r, err := filepath.Rel(v.parent, ev.Path); err == nil {
 		rel = r
