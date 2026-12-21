@@ -174,6 +174,13 @@ func installWindowsService(cfg ServiceInstallConfig) error {
 	if _, err := loadAuthTokenFile(cfg.TokenFile); err != nil {
 		return fmt.Errorf("verify daemon auth token: %w", err)
 	}
+	tcpAddr := cfg.TCPListen
+	if tcpAddr == "" {
+		tcpAddr = fmt.Sprintf(":%d", daemonPort)
+	}
+	if _, err := resolveAgentTLSConfig(tcpAddr, cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+		return fmt.Errorf("verify daemon tls keypair: %w", err)
+	}
 
 	m, err := mgr.Connect()
 	if err != nil {

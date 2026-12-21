@@ -138,6 +138,8 @@ func main() {
 			Mode:        *mode,
 			BinaryPath:  exe,
 			TokenFile:   *authTokenFile,
+			TLSCertFile: *tlsCertFile,
+			TLSKeyFile:  *tlsKeyFile,
 			TCPListen:   *tcpListen,
 			Port:        *port,
 		}); err != nil {

@@ -10,12 +10,14 @@ import (
 const defaultWindowsServiceName = "CoveVZAgent"
 
 type ServiceInstallConfig struct {
-	ServiceName   string
-	Mode          string
-	BinaryPath    string
-	TokenFile     string
-	TCPListen     string
-	Port          int
+	ServiceName string
+	Mode        string
+	BinaryPath  string
+	TokenFile   string
+	TLSCertFile string
+	TLSKeyFile  string
+	TCPListen   string
+	Port        int
 }
 
 func validateModeServiceSeparation(mode string, asService bool) error {
@@ -72,6 +74,12 @@ func validateServiceInstallConfig(cfg ServiceInstallConfig) error {
 	if err := validateProtectedFilePath(cfg.TokenFile); err != nil {
 		return fmt.Errorf("auth token file: %w", err)
 	}
+	if err := validateProtectedFilePath(cfg.TLSCertFile); err != nil {
+		return fmt.Errorf("tls cert file: %w", err)
+	}
+	if err := validateProtectedFilePath(cfg.TLSKeyFile); err != nil {
+		return fmt.Errorf("tls key file: %w", err)
+	}
 	return nil
 }
 
@@ -85,6 +93,12 @@ func buildServiceArgs(cfg ServiceInstallConfig) []string {
 	}
 	if strings.TrimSpace(cfg.TokenFile) != "" {
 		args = append(args, "-auth-token-file", strings.TrimSpace(cfg.TokenFile))
+	}
+	if strings.TrimSpace(cfg.TLSCertFile) != "" {
+		args = append(args, "-tls-cert-file", strings.TrimSpace(cfg.TLSCertFile))
+	}
+	if strings.TrimSpace(cfg.TLSKeyFile) != "" {
+		args = append(args, "-tls-key-file", strings.TrimSpace(cfg.TLSKeyFile))
 	}
 	return args
 }
@@ -102,6 +116,10 @@ func serviceCleanupPaths(dataDir string, purgeProtected bool) []string {
 		paths = append(paths,
 			filepath.Join(dataDir, "agent-daemon.token"),
 			filepath.Join(dataDir, "agent-user.token"),
+			filepath.Join(dataDir, "agent-daemon.crt"),
+			filepath.Join(dataDir, "agent-daemon.key"),
+			filepath.Join(dataDir, "agent-user.crt"),
+			filepath.Join(dataDir, "agent-user.key"),
 		)
 	}
 	return paths

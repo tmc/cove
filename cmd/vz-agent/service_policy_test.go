@@ -58,6 +58,8 @@ func TestValidateServiceInstallConfigAndArgs(t *testing.T) {
 		Mode:        "daemon",
 		BinaryPath:  `C:\ProgramData\cove\vz-agent.exe`,
 		TokenFile:   `C:\ProgramData\cove\agent-daemon.token`,
+		TLSCertFile: `C:\ProgramData\cove\agent-daemon.crt`,
+		TLSKeyFile:  `C:\ProgramData\cove\agent-daemon.key`,
 		TCPListen:   ":1024",
 		Port:        1024,
 	}
@@ -65,7 +67,13 @@ func TestValidateServiceInstallConfigAndArgs(t *testing.T) {
 		t.Fatalf("validateServiceInstallConfig valid: %v", err)
 	}
 	gotArgs := buildServiceArgs(cfg)
-	wantArgs := []string{"-mode", "daemon", "-service", "-tcp-listen", ":1024", "-auth-token-file", `C:\ProgramData\cove\agent-daemon.token`}
+	wantArgs := []string{
+		"-mode", "daemon", "-service",
+		"-tcp-listen", ":1024",
+		"-auth-token-file", `C:\ProgramData\cove\agent-daemon.token`,
+		"-tls-cert-file", `C:\ProgramData\cove\agent-daemon.crt`,
+		"-tls-key-file", `C:\ProgramData\cove\agent-daemon.key`,
+	}
 	if !reflect.DeepEqual(gotArgs, wantArgs) {
 		t.Fatalf("buildServiceArgs = %v, want %v", gotArgs, wantArgs)
 	}
@@ -74,6 +82,18 @@ func TestValidateServiceInstallConfigAndArgs(t *testing.T) {
 	bad.Mode = "agent"
 	if err := validateServiceInstallConfig(bad); err == nil || !strings.Contains(err.Error(), "interactive user agent") {
 		t.Fatalf("expected separation error, got %v", err)
+	}
+
+	noCert := cfg
+	noCert.TLSCertFile = ""
+	if err := validateServiceInstallConfig(noCert); err == nil || !strings.Contains(err.Error(), "tls cert file") {
+		t.Fatalf("expected missing tls cert error, got %v", err)
+	}
+
+	noKey := cfg
+	noKey.TLSKeyFile = ""
+	if err := validateServiceInstallConfig(noKey); err == nil || !strings.Contains(err.Error(), "tls key file") {
+		t.Fatalf("expected missing tls key error, got %v", err)
 	}
 }
 
@@ -84,22 +104,32 @@ func TestServiceCleanupPaths(t *testing.T) {
 		t.Fatalf("keep cleanup paths = %v, want 3 runtime files", keep)
 	}
 	for _, p := range keep {
-		if strings.HasSuffix(p, ".token") {
-			t.Fatalf("unexpected protected token in non-purge cleanup: %s", p)
+		if strings.HasSuffix(p, ".token") || strings.HasSuffix(p, ".crt") || strings.HasSuffix(p, ".key") {
+			t.Fatalf("unexpected protected credential in non-purge cleanup: %s", p)
 		}
 	}
 	purge := serviceCleanupPaths(dir, true)
-	if len(purge) != 5 {
-		t.Fatalf("purge cleanup paths = %v, want 5 files", purge)
+	if len(purge) != 9 {
+		t.Fatalf("purge cleanup paths = %v, want 9 files", purge)
 	}
-	wantToken := filepath.Join(dir, "agent-daemon.token")
-	found := false
-	for _, p := range purge {
-		if p == wantToken {
-			found = true
+	for _, wantName := range []string{
+		"agent-daemon.token",
+		"agent-user.token",
+		"agent-daemon.crt",
+		"agent-daemon.key",
+		"agent-user.crt",
+		"agent-user.key",
+	} {
+		wantPath := filepath.Join(dir, wantName)
+		found := false
+		for _, p := range purge {
+			if p == wantPath {
+				found = true
+				break
+			}
 		}
-	}
-	if !found {
-		t.Fatalf("purge paths %v missing %s", purge, wantToken)
+		if !found {
+			t.Fatalf("purge paths %v missing %s", purge, wantPath)
+		}
 	}
 }
