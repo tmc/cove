@@ -1,0 +1,22 @@
+env HOME=$WORK/home
+
+# help vz-display exits 0 and prints usage to stdout.
+cove help vz-display
+stdout 'Usage: cove vz-display'
+! stderr .
+
+# vz-display -h exits 0 and prints usage to stdout.
+cove vz-display -h
+stdout 'Usage: cove vz-display'
+! stderr .
+
+# vz-display --help exits 0 and prints usage to stdout.
+cove vz-display --help
+stdout 'Usage: cove vz-display'
+! stderr .
+
+# vz-display -bogus exits 2 and prints flag error + usage to stderr.
+cove-exit 2 vz-display -bogus
+stderr 'flag provided but not defined: -bogus'
+stderr 'Usage: cove vz-display'
+! stdout .

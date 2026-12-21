@@ -1,0 +1,229 @@
+---
+title: Windows Qualification and Release Criteria
+description: Tested support matrix, executable qualification gates, repeatable test commands, and Preview/Beta/Production graduation criteria for Windows 11 ARM64 on cove.
+icon: clipboard-check
+---
+# Windows Qualification and Release Criteria
+
+This document defines the tested support matrix, executable qualification gates,
+repeatable verification commands, and graduation criteria for Windows 11 ARM64
+guests on `cove`. Untested gates are recorded as `NOT RUN` or `BLOCKED` and
+never marked passed without recorded evidence.
+
+## Tested support matrix
+
+| Dimension | QEMU/HVF (`-windows-backend qemu`) | Apple VZ (`-windows-backend vz`) |
+|---|---|---|
+| Current release tier | **Beta (default, recommended)** | **Experimental / Preview (opt-in)** |
+| Host architecture | Apple Silicon (`darwin/arm64`) | Apple Silicon (`darwin/arm64`) |
+| Tested macOS host | macOS 14+ / 27.2.1 (26B131) | macOS 27.2.1 (26B131) on M4 Pro (single host) |
+| Stock SIP verification | Verified (standard Homebrew QEMU + public signing) | **BLOCKED** — tested host ran custom SIP (`Debugging Restrictions: disabled`); stock SIP on >= 2 Apple Silicon generations not yet verified |
+| Developer ID signed & notarized release | Supported | **NOT RUN** — clean-Mac notarized release check pending |
+| Guest OS | Windows 11 Pro ARM64 (24H2) | Windows 11 Pro ARM64 (24H2, build 26100.4349 observed) |
+| Pinned VirtIO drivers | `virtio-win-0.1.285.iso` | `virtio-win-0.1.285.iso` (`NetKVM`, `vioserial`, optional `viogpudo`/`vgpusrv`); `0.1.302` unqualified |
+| SPICE clipboard tools | SPICE guest tools (opt-in target) | `utm-guest-tools-0.1.276.iso` (`vdservice.exe`, `vdagent.exe`, SHA-256 `3acf5b77...c817f`) |
+| Display | Localhost VNC + `cove gui` or Cocoa | `cove-screen` + `cove vz-display` (1080p software fallback); native VirtIO 1080p striped output under investigation |
+| Audio | QEMU audio | Optional `cove-audio` over NAT (`VB-CABLE` Pack 46 licensed separately for disposable test VMs; VirtIO sound driver unverified) |
+| Guest agent | `vz-agent` (SYSTEM daemon + user session) over localhost TCP forwards | `cove-screen` capture/input/confined transfer; VZ `vz-agent` discovery & encrypted NAT routing in progress |
+| Suspend / resume & snapshots | Unsupported (gated) | Unsupported (gated); stopped APFS `clone --linked` and `fork` supported |
+| TPM 2.0 / Secure Boot | Bypassed in unattended install | No virtual TPM 2.0; bypassed in unattended install |
+
+## Phase 2 integrated QA evidence ledger
+
+Integrated QA on `windows-vz-clean` (`3787e14f`, 2026-12-21, physical Mac
+`Mac16,8`, macOS `27.2.1` (`26B131`), custom SIP `Debugging Restrictions:
+disabled`, ad-hoc signed with `cmd/cove/vz.entitlements`, ~18.8 GiB free on `/`)
+recorded:
+
+- **Automated gates (`tools/windows-qa/run-gates.sh`)**: `go build ./...`,
+  `go vet ./...`, host `codesign` entitlement verification, Windows ARM64
+  `CGO_ENABLED=0` build/vet/`go test -c` (`vz-agent.test.exe`,
+  `cove-screen.test.exe`, `cove-audio.test.exe`, `internal/winclipboard`),
+  targeted `-race` suites, and full `go test ./... -count=1` all **PASS**.
+- **Reproducible ARM64 GOP shims (`scripts/build-windows-tools.sh` /
+  `tools/windows-gop/build.sh --verify-reproducible`)**: **PASS**
+  (`INSTALLED.EFI` `2b4be919...`, `SHIM.EFI` `c67f16de...`).
+- **Support bundle redaction**: host `cove support bundle` **PASS** (redacted
+  without screenshots).
+- **Live disposable APFS clone smoke** (fresh `cp -c` clone of offline
+  `target.img`, source inode/size/mtime verified unchanged before and after):
+  Cycle 1 booted (`control_sock_ms=1034`, `pmu-selector=true,
+  pmu-validated=true`, DHCP lease acquired, screenshot at 36.66s), but ACPI
+  `request-stop` timed out at 45s and required forced `stop`. Cycle 2 (reusing
+  `efi.nvram` after forced stop) exited early before the 35s screenshot probe.
+  Live updated-guest E2E (TLS `ENDPOINT.JSON` + `vz-agent` + `install.ps1`
+  upgrade/rollback), clean installs (`>= 30-40 GiB` free required), 24h soak,
+  and multi-generation stock-SIP + Developer ID notarized + Windows
+  Authenticode signing checks remain **BLOCKED** / **NOT RUN**.
+
+**Tier readiness**: Preview tier gates are **PASS**; Beta and Production tiers
+remain **BLOCKED** pending live updated-guest E2E, `>= 40 GiB` free disk space
+for clean installs, `>= 2` stock-SIP Apple Silicon Macs, Developer ID
+notarization, and Windows Authenticode signing.
+
+Prior physical-Mac research evidence (`~/.vz/research/windows-vz-next-808e05ff`
+and `~/.vz/research/windows-vz-reboot-20261220`, summarized in
+[Windows VZ entitlements](../research/windows-vz-entitlements.md)) established:
+
+- Single clean Windows 11 Pro ARM64 ESD install on macOS 27.2.1 (26B131) with
+  public `com.apple.security.virtualization` entitlement and custom SIP reached
+  1920x1080 desktop in 670s (first boot with updates) and 61s (subsequent cold
+  boot).
+- Disposable APFS clone + fresh EFI + private token reached 1920x1080 desktop
+  in 19–25s on single runs; native VirtIO `viogpudo` cold boot reached desktop
+  at 39s at 1024x768, while forcing 1920x1080 produced striped output.
+- Native Windows ARM64 test binaries (`vz-agent`, `cove-screen`, `cove-audio`)
+  passed in a disposable guest prior to this branch's Phase 1 changes.
+- Stereo channel separation (997 Hz left / 1501 Hz right) verified via
+  `cove-audio` + VB-CABLE Pack 46 up to host receiver input.
+
+None of the long-horizon or multi-host production gates have been executed on
+the integrated branch yet; their status remains `NOT RUN` or `BLOCKED` until
+Phase 2 integrated QA and dedicated soak/hardware runs complete.
+
+## Executable qualification gates
+
+Gate IDs match `internal/winqa/gates.go` and `tools/windows-qa`. A gate with
+zero observations or partial counts (for example 3/10 clean installs) never
+evaluates to `PASS`.
+
+| Gate ID | Min tier | Target | Current status |
+|---|---|---|---|
+| `build_and_vet` | Preview | `go build ./...`, `go vet ./...`, host `codesign` with `cmd/cove/vz.entitlements` | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
+| `unit_and_race_tests` | Preview | `go test ./...` + targeted `-race` suites pass | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
+| `windows_arm64_cross_compile` | Preview | `GOOS=windows GOARCH=arm64 CGO_ENABLED=0` build, vet, and `go test -c` | **PASS** (1/1 on `3787e14f`, 2026-12-21; reproducible GOP shims PASS) |
+| `native_windows_guest_tests` | Beta | `vz-agent.test.exe`, `cove-screen.test.exe`, `cove-audio.test.exe` pass in guest | **BLOCKED** (3 `*.test.exe` built; live execution requires updated guest with TLS `vz-agent`/`ENDPOINT.JSON`) |
+| `reconnect_under_5s` | Beta | Viewer and guest transport reconnect `< 5s` | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON`) |
+| `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON`) |
+| `clone_isolation` | Beta | Concurrent APFS clones isolated; source disk inode/size/mtime unchanged | **BLOCKED** (APFS distinct inodes + source invariance verified; dual-VM rotated-credential boot requires updated guest) |
+| `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON` + `vz-agent`) |
+| `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (requires live guest execution of `install.ps1 -Action Upgrade/Rollback/Uninstall`) |
+| `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (host `doctor windows-vz` & prebuilt `COVE_WINDOWS_TOOLS_DIR` verified; host disk `18.8 GiB < 40 GiB` and clean Mac without dev toolchain required) |
+| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (0/10; host `/` ~19 GiB free, below 30–40 GiB minimum) |
+| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **BLOCKED** (1/2 partial smoke cycles reached DHCP/screenshot; Cycle 1 ACPI timeout 45s, Cycle 2 early exit; 100/100 not run) |
+| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **NOT RUN** (base `target.img` runs legacy `PUSH.URL` agent rather than TLS `ENDPOINT.JSON`) |
+| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **NOT RUN** (requires dedicated host + 24h window) |
+| `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **NOT RUN** (requires dedicated host + live Windows Update run) |
+| `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires dedicated host + `-allow-host-sleep`) |
+| `stock_sip_multi_gen` | Production | `>= 2` stock-SIP Apple Silicon generations + notarized Developer ID build | **BLOCKED** (tested host is custom SIP `Mac16,8`, ad-hoc signed; requires `>= 2` stock-SIP Macs, Developer ID notarization, and Windows Authenticode cert) |
+
+## Repeatable qualification commands
+
+### 1. Host and Windows ARM64 build, vet, race, and codesign gates
+
+Runs all compile, vet, unit, targeted `-race`, Windows ARM64 `CGO_ENABLED=0`
+cross-compile/test-compile, and host `codesign` checks without leaving
+binaries in the repository:
+
+```bash
+bash tools/windows-qa/run-gates.sh --artifacts-dir /tmp/cove-winqa-gates
+```
+
+### 2. Automated harness: gates and no-checkout smoke
+
+```bash
+go run ./tools/windows-qa \
+  -artifacts-dir /tmp/cove-winqa \
+  -scenarios gates-only
+```
+
+Each run creates a unique session directory (`/tmp/cove-winqa/winqa-<UTC>-<id>`)
+containing `session.json`, `gates.json`, `report.md`, `timings.jsonl`, `logs/`,
+and `screenshots/`.
+
+### 3. Native Windows ARM64 guest tool tests (inside disposable guest)
+
+After staging the compiled `*.test.exe` binaries from `run-gates.sh` into a
+disposable Windows 11 ARM64 VM (never on a source image), run from PowerShell:
+
+```powershell
+.\run-guest-tests.ps1 -TestDir C:\Cove\tests -OutDir C:\Cove\test-results
+# Optional clipboard roundtrip in a disposable logged-in desktop:
+.\run-guest-tests.ps1 -TestDir C:\Cove\tests -OutDir C:\Cove\test-results -IncludeClipboard
+```
+
+### 4. Phase 2 disposable-clone E2E smoke (short run)
+
+Never point `-source-disk` at an active VM; the harness verifies `lsof` offline
+status, checks free disk space (`-min-free-gb`), creates a fresh APFS `cp -c`
+clone with fresh EFI and private token, and verifies source inode/size/mtime
+unchanged on exit:
+
+```bash
+go run ./tools/windows-qa \
+  -artifacts-dir /tmp/cove-winqa \
+  -source-disk "$HOME/.vz/research/windows-native-SehQUtFZ/target.img" \
+  -scenarios build-gates,no-checkout-smoke,cold-boot,clone-isolation,reconnect,credential-rotation,file-transfer \
+  -boot-cycles 3 \
+  -min-free-gb 10
+```
+
+### 5. Full production qualification runs (long horizon)
+
+10/10 clean installs (requires >= 30 GiB free):
+
+```bash
+go run ./tools/windows-qa \
+  -artifacts-dir /tmp/cove-winqa-install10 \
+  -install-media "$HOME/Downloads/windows.esd" \
+  -gop-shim /path/to/INSTALLED.EFI \
+  -scenarios clean-install \
+  -install-cycles 10
+```
+
+100/100 cold boot/shutdown cycles and p95 < 45s latency gate:
+
+```bash
+go run ./tools/windows-qa \
+  -artifacts-dir /tmp/cove-winqa-boot100 \
+  -source-disk /path/to/offline-installed.img \
+  -scenarios cold-boot \
+  -boot-cycles 100
+```
+
+24-hour sustained desktop soak:
+
+```bash
+go run ./tools/windows-qa \
+  -artifacts-dir /tmp/cove-winqa-soak24h \
+  -source-disk /path/to/offline-installed.img \
+  -scenarios sustained-desktop \
+  -soak-duration 24h
+```
+
+Host sleep/wake (dedicated physical Mac with scheduled wake):
+
+```bash
+go run ./tools/windows-qa \
+  -artifacts-dir /tmp/cove-winqa-sleep \
+  -source-disk /path/to/offline-installed.img \
+  -scenarios host-sleep-wake \
+  -allow-host-sleep
+```
+
+## Preview, Beta, and Production graduation criteria
+
+Graduation is strictly cumulative and enforced by `winqa.TierSatisfied`:
+
+- **Preview (experimental, opt-in)**:
+  - All `preview` gates `PASS`: `build_and_vet`, `unit_and_race_tests`,
+    `windows_arm64_cross_compile`.
+  - Default backend remains `qemu`; Apple VZ stays opt-in (`-windows-backend vz`).
+  - Known gaps (stock SIP, native 1080p VirtIO display, TPM 2.0) documented
+    explicitly in release notes and `cove doctor`.
+- **Beta (opt-in or recommended preview with recovery)**:
+  - All `preview` + `beta` gates `PASS`: `native_windows_guest_tests`,
+    `reconnect_under_5s`, `byte_perfect_file_transfer`, `clone_isolation`,
+    `credential_rotation`, `release_upgrade_rollback`, `no_source_checkout`.
+  - Zero plaintext tokens in URLs, argv, logs, or redacted support bundles.
+  - Clipboard sharing opt-in across SPICE and viewer.
+  - Independent security and release verification review completed with no
+    open critical/high findings.
+- **Production (default-eligible)**:
+  - All `preview` + `beta` + `production` gates `PASS`: `clean_install_10x`
+    (10/10), `cold_boot_shutdown_100x` (100/100), `usable_desktop_p95_45s`
+    (p95 < 45s), `soak_24h` (24h), `windows_update_reboot`, `host_sleep_wake`,
+    and `stock_sip_multi_gen` (>= 2 stock-SIP Apple Silicon generations with a
+    Developer ID signed and notarized release binary on clean Macs with no
+    source checkout or development toolchain).
+  - Operational recovery runbook verified end-to-end.

@@ -45,6 +45,7 @@ var vmDirIndependentCommands = map[string]bool{
 	"logs":            true,
 	"pins":            true,
 	"qemu-display":    true,
+	"vz-display":      true,
 	"recording":       true,
 	"recordings":      true,
 	"rm":              true,

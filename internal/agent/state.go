@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	PlatformMacOS = "macos"
-	PlatformLinux = "linux"
+	PlatformMacOS   = "macos"
+	PlatformLinux   = "linux"
+	PlatformWindows = "windows"
 
 	SourceInstall   = "install"
 	SourceProvision = "provision"
@@ -32,6 +33,11 @@ func CloneConfig(cfg *vmconfig.AgentConfig) *vmconfig.AgentConfig {
 
 // DetectPlatform infers the guest platform from the VM directory.
 func DetectPlatform(vmDirectory string) string {
+	for _, marker := range []string{"windows-disk.img", "windows.qcow2", filepath.Join("qemu", "metadata.json")} {
+		if _, err := os.Stat(filepath.Join(vmDirectory, marker)); err == nil {
+			return PlatformWindows
+		}
+	}
 	if _, err := os.Stat(filepath.Join(vmDirectory, "linux-disk.img")); err == nil {
 		return PlatformLinux
 	}

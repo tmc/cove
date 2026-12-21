@@ -70,3 +70,24 @@ type AgentHost interface {
 	// when bootstrapping the per-user launch agent on macOS guests.
 	LaunchAgentArtifact() (label string, plist string)
 }
+
+// AgentClientFactory is optionally implemented by an AgentHost that builds
+// authenticated or TLS-pinned agent clients (for example, Windows VZ guests
+// reached over NAT TCP rather than vsock).
+type AgentClientFactory interface {
+	NewDaemonAgentClient(dial func(context.Context) (net.Conn, error)) (*agentstate.AgentClient, error)
+	NewUserAgentClient(dial func(context.Context) (net.Conn, error)) (*agentstate.UserAgentClient, error)
+}
+
+// WindowsAgentHost is optionally implemented by an AgentHost to report whether
+// the active guest is Windows without relying solely on on-disk VMDir markers.
+type WindowsAgentHost interface {
+	Windows() bool
+}
+
+// AgentDisconnectObserver is optionally implemented by an AgentHost that needs
+// to invalidate cached guest discovery state when the agent disconnects or
+// reconnects (for example, DHCP IP leases after guest restart or host wake).
+type AgentDisconnectObserver interface {
+	OnAgentDisconnect()
+}

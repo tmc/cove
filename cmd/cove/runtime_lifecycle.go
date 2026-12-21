@@ -326,16 +326,21 @@ func runVMWithConfig(cfg RunConfig) error {
 		}()
 	}
 
-	lock, err := acquireRuntimeRunLock(vmDir, hooks)
-	if err != nil {
-		return fmt.Errorf("cove run: %w", err)
-	}
-	noteVMRuntimePhase(vmDir, "starting", "configuring")
-	defer func() {
-		if releaseErr := lock.Release(); releaseErr != nil {
-			fmt.Fprintf(cfg.Stderr, "warning: release run.lock: %v\n", releaseErr)
+	// The Windows runner locks all entry points before updating runtime.json.
+	var lock *RunLock
+	if !cfg.Windows {
+		var err error
+		lock, err = acquireRuntimeRunLock(vmDir, hooks)
+		if err != nil {
+			return fmt.Errorf("cove run: %w", err)
 		}
-	}()
+		defer func() {
+			if releaseErr := lock.Release(); releaseErr != nil {
+				fmt.Fprintf(cfg.Stderr, "warning: release run.lock: %v\n", releaseErr)
+			}
+		}()
+		noteVMRuntimePhase(vmDir, "starting", "configuring")
+	}
 
 	var runErr error
 	if cfg.Windows {
@@ -355,8 +360,10 @@ func runVMWithConfig(cfg RunConfig) error {
 	}
 
 	if temporaryClone {
-		if err := lock.Release(); err != nil {
-			return errors.Join(runErr, fmt.Errorf("release disposable run lock before cleanup: %w", err))
+		if lock != nil {
+			if err := lock.Release(); err != nil {
+				return errors.Join(runErr, fmt.Errorf("release disposable run lock before cleanup: %w", err))
+			}
 		}
 		if cleanupErr := hooks.CleanupDisposableClone(clone.Path); cleanupErr != nil {
 			fmt.Fprintf(cfg.Stderr, "warning: cleanup disposable clone: %v\n", cleanupErr)

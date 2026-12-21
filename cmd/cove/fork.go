@@ -181,6 +181,9 @@ func forkVMWithSnapshotLocked(guard *mutationguard.Guard, opts ForkVMOptions) er
 	if !vmconfig.Validate(parentDir) {
 		return fmt.Errorf("fork: parent VM not found: %s", opts.Parent)
 	}
+	if vmconfig.DetectOSType(parentDir) == "Windows" {
+		return fmt.Errorf("fork: -snapshot is not supported for Windows VMs; stop the VM and use 'cove fork' without -snapshot")
+	}
 	snapshotPath := filepath.Join(parentDir, "snapshots", opts.Snapshot+".vmstate")
 	if _, err := os.Stat(snapshotPath); err != nil {
 		if os.IsNotExist(err) {

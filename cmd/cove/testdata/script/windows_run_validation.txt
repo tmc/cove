@@ -1,0 +1,38 @@
+env HOME=$WORK/home
+env XDG_CONFIG_HOME=$WORK/config
+env XDG_STATE_HOME=$WORK/state
+env XDG_CACHE_HOME=$WORK/cache
+
+# Invalid -windows-backend is rejected before launching any VM.
+! cove run -windows -vm-dir $WORK/vm-vz-only -windows-backend bogus
+stderr 'invalid -windows-backend "bogus" \(must be qemu or vz\)'
+
+# Missing QEMU disk image prints QEMU install guidance.
+! cove run -windows -vm-dir $WORK/vm-vz-only -windows-backend qemu
+stderr 'windows QEMU disk image not found'
+stderr 'cove install -windows -windows-backend qemu -iso'
+
+# Missing VZ disk image prints VZ install guidance.
+! cove run -windows -vm-dir $WORK/vm-qemu-only -windows-backend vz
+stderr 'windows disk image not found'
+stderr 'cove install -windows -iso'
+
+# The public signature cannot use either restricted device.
+! cove run -windows -vm-dir $WORK/vm-topology -windows-backend vz -windows-serial pl011
+stderr 'require com.apple.private.virtualization'
+! cove run -windows -vm-dir $WORK/vm-topology -windows-backend vz -windows-graphics linear-framebuffer
+stderr 'require com.apple.private.virtualization'
+
+# Invalid COVE_WINDOWS_MEDIA_TOPOLOGY is rejected when configuring a VZ Windows VM.
+env COVE_WINDOWS_MEDIA_TOPOLOGY=bogus
+! cove run -windows -vm-dir $WORK/vm-topology -windows-backend vz -disk $WORK/dummy.img
+stderr 'invalid COVE_WINDOWS_MEDIA_TOPOLOGY "bogus" \(must be full, minimal, or probe\)'
+
+-- vm-vz-only/windows-disk.img --
+placeholder
+-- vm-qemu-only/windows.qcow2 --
+placeholder
+-- vm-topology/windows-disk.img --
+placeholder
+-- dummy.img --
+placeholder

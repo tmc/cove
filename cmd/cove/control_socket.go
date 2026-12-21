@@ -88,6 +88,8 @@ type ControlServer struct {
 	clipboardMonitor clipboardMonitorStatus
 	agentDial        agentDialGate
 	userAgentDial    agentDialGate
+	windowsResolver  windowsVZGuestResolver
+	hostPower        hostPowerCoordinator
 
 	versionWarnMu  sync.Mutex
 	warnedVersions map[string]bool
@@ -366,6 +368,7 @@ func (s *ControlServer) Start() error {
 		},
 	}
 	s.running.Store(true)
+	s.startHostPowerObserver()
 	return s.controlServer.Start(lifecycleCtx)
 }
 
@@ -390,6 +393,7 @@ func (s *ControlServer) prepareSocketPath() error {
 // Stop closes the control server
 func (s *ControlServer) Stop() {
 	s.running.Store(false)
+	s.stopHostPowerObserver()
 	proxyCtx, cancel := s.timeoutContext(5 * time.Second)
 	s.network.StopITerm2Proxy(proxyCtx)
 	cancel()
@@ -1253,20 +1257,28 @@ func (s *ControlServer) handleNetworkInfo() *controlpb.ControlResponse {
 		info.MacAddress = strings.TrimSpace(string(data))
 	}
 
+	if s.Windows() {
+		if ip, err := s.windowsResolver.Resolve(s.effectiveVMDir()); err == nil {
+			info.GuestIp = ip
+		}
+	}
+
 	ctx, cancel := s.timeoutContext(5 * time.Second)
 	defer cancel()
-	if a, err := s.bridge.GetAgentContext(ctx); err == nil {
-		if info.MacAddress == "" && linuxMode {
-			if result, err := a.Exec(ctx, linuxGuestMACProbeArgs(), nil, ""); err == nil && result.ExitCode == 0 {
-				info.MacAddress = parseGuestMAC(responseText(result.Stdout))
-				if info.MacAddress != "" {
-					_ = os.WriteFile(macPath, []byte(info.MacAddress+"\n"), 0644)
+	if !s.Windows() {
+		if a, err := s.bridge.GetAgentContext(ctx); err == nil {
+			if info.MacAddress == "" && linuxMode {
+				if result, err := a.Exec(ctx, linuxGuestMACProbeArgs(), nil, ""); err == nil && result.ExitCode == 0 {
+					info.MacAddress = parseGuestMAC(responseText(result.Stdout))
+					if info.MacAddress != "" {
+						_ = os.WriteFile(macPath, []byte(info.MacAddress+"\n"), 0644)
+					}
 				}
 			}
-		}
-		result, err := a.Exec(ctx, guestIPProbeArgs(linuxMode), nil, "")
-		if err == nil && result.ExitCode == 0 {
-			info.GuestIp = parseGuestIP(responseText(result.Stdout))
+			result, err := a.Exec(ctx, guestIPProbeArgs(linuxMode), nil, "")
+			if err == nil && result.ExitCode == 0 {
+				info.GuestIp = parseGuestIP(responseText(result.Stdout))
+			}
 		}
 	}
 
@@ -1358,14 +1370,17 @@ func (s *ControlServer) getCapabilities() *controlpb.ControlResponse {
 func controlCapabilityCommands(linuxGuest, windowsGuest bool) []string {
 	commands := []string{
 		"ping", "status", "capabilities", "screenshot", "key", "mouse", "text",
-		"pause", "resume", "stop", "request-stop", "snapshot", "memory", "network-info",
+		"pause", "resume", "stop", "request-stop", "memory", "network-info",
 		"shared-folders-apply", "shared-folders-apply-native", "shared-folders-runtime-status", "workspace-user-observe", "gui-open", "gui-close", "gui-status", "port-forward",
-		"vnc-status", "debug-stub-status", "server-info", "display", "disk", "pit", "usb",
+		"vnc-status", "debug-stub-status", "server-info", "display", "disk", "usb",
 		"agent-connect", "agent-ping", "agent-info", "agent-exec", "agent-exec-stream",
 		"agent-exec-attach", "agent-exec-resize", "agent-exec-signal",
 		"agent-read", "agent-write", "agent-cp", "agent-shutdown", "agent-reboot",
 		"agent-sshd", "agent-mount-volumes", "agent-status", "agent-tcc-fda-probe",
 		"agent-ui-status", "agent-ui-inspect", "agent-ui-find",
+	}
+	if !windowsGuest {
+		commands = append(commands, "snapshot", "pit")
 	}
 	if !linuxGuest && !windowsGuest {
 		commands = append(commands, "reboot-to-recovery")
@@ -1377,8 +1392,9 @@ func controlCapabilityFeatures(guiAvailable, linuxGuest, windowsGuest bool) map[
 	return map[string]bool{
 		"agentExecStream":    true,
 		"screenshotDiff":     true,
-		"snapshots":          true,
-		"pitSnapshots":       true,
+		"snapshots":          !windowsGuest,
+		"pitSnapshots":       !windowsGuest,
+		"suspend":            !windowsGuest,
 		"memoryBalloon":      true,
 		"guiAttach":          guiAvailable,
 		"vncStatus":          true,

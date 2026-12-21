@@ -299,20 +299,47 @@ func TestAgentBuildTargetOS(t *testing.T) {
 }
 
 func TestWindowsAgentUpgradeScript(t *testing.T) {
-	script := windowsAgentUpgradeScript(`C:\ProgramData\cove\vz-agent-upgrade.exe`)
+	script := windowsAgentUpgradeScript(
+		`C:\ProgramData\cove\vz-agent-upgrade.exe`,
+		`C:\ProgramData\cove\agent-daemon.token.new`,
+		`C:\ProgramData\cove\agent-user.token.new`,
+		1024,
+		1025,
+	)
 	for _, want := range []string{
 		"Stop-ScheduledTask -TaskName 'cove-vz-agent-user'",
 		"Stop-ScheduledTask -TaskName 'cove-vz-agent'",
 		"Move-Item -Force $New $Agent",
-		"New-NetFirewallRule -DisplayName 'Cove vz-agent executable'",
-		"Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False",
+		"Move-Item -Force $DaemonTokenNew $DaemonToken",
+		"Move-Item -Force $UserTokenNew $UserToken",
+		"& icacls.exe $DaemonTokenNew /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)'",
+		"& icacls.exe $UserTokenNew /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' \"${TaskUser}:(R)\"",
+		"Set-ScheduledTask -TaskName 'cove-vz-agent' -Action $Action",
+		"Set-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction",
+		"-mode daemon -tcp-listen 0.0.0.0:1024 -auth-token-file",
+		"-mode agent -tcp-listen 0.0.0.0:1025 -auth-token-file",
+		"-Program $Agent -Protocol TCP -LocalPort 1024,1025",
+		"-LogonType Interactive -RunLevel Limited",
+		"-Action $UserAction -Principal $UserPrincipal",
+		"SecurityIdentifier]$TaskUser",
+		"cove-upgrade.done') -Value $New",
 		"Start-ScheduledTask -TaskName 'cove-vz-agent' -ErrorAction Stop",
-		"Start-Process -FilePath $Agent -ArgumentList '-mode daemon -tcp-listen 0.0.0.0:1024'",
 		"Start-ScheduledTask -TaskName 'cove-vz-agent-user' -ErrorAction Stop",
-		"Start-Process -FilePath $Agent -ArgumentList '-mode agent -tcp-listen 0.0.0.0:1025'",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script missing %q:\n%s", want, script)
+		}
+	}
+	for _, bad := range []string{"Start-Process", "Set-NetFirewallProfile", "-auth-token "} {
+		if strings.Contains(script, bad) {
+			t.Errorf("unsafe upgrade command %q", bad)
+		}
+	}
+	for _, name := range []string{"DaemonToken", "UserToken"} {
+		check := strings.Index(script, "icacls.exe $"+name+"New")
+		move := strings.Index(script, "Move-Item -Force $"+name+"New")
+		if check < 0 || move < check || !strings.Contains(script[check:move], "if ($LASTEXITCODE -ne 0)") {
+			t.Errorf("missing ACL check before publishing %s", name)
 		}
 	}
 }

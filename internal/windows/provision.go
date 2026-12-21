@@ -2,12 +2,27 @@ package windows
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+)
+
+const (
+	// ProvisionPasswordFile is the per-VM password file stored in <vmDir> with mode 0600.
+	ProvisionPasswordFile = "windows-password"
+
+	// DefaultAutoLogonCount bounds automatic sign-ins during initial setup.
+	DefaultAutoLogonCount = 1
+
+	// MaxAutoLogonCount is the upper bound for unattended setup auto-logons.
+	MaxAutoLogonCount = 3
+
+	forbiddenSharedPassword = "Cove123!"
 )
 
 // ProvisionConfig configures Windows unattended setup.
@@ -20,35 +35,135 @@ type ProvisionConfig struct {
 	ProductKey string
 	// AgentExecutable, when set, is copied to the autounattend ISO and
 	// started by a Windows scheduled task on first logon.
-	AgentExecutable  string
-	AgentTCPPort     int
-	AgentUserTCPPort int
+	AgentExecutable    string
+	AgentTCPPort       int
+	AgentUserTCPPort   int
+	AgentDaemonToken   string
+	AgentUserToken     string
+	AgentDaemonCertPEM []byte
+	AgentDaemonKeyPEM  []byte
+	AgentUserCertPEM   []byte
+	AgentUserKeyPEM    []byte
 	// SpiceGuestToolsExecutable, when set, is copied to the autounattend ISO
 	// and installed on first logon for SPICE vdagent clipboard support.
 	SpiceGuestToolsExecutable string
 	OOBEBypass                bool
 	AutoLogon                 bool
+	AutoLogonCount            int
 	LocalAdmin                bool
 	MarkerPath                string
+	// AppliedImage generates only OOBE settings for an image deployed with DISM.
+	AppliedImage bool
 }
 
 // Config is an alias for ProvisionConfig.
 type Config = ProvisionConfig
 
-// DefaultProvisionConfig returns conservative Windows 11 ARM64 setup defaults.
+// DefaultProvisionConfig returns conservative Windows 11 ARM64 setup defaults
+// with no shared password and bounded single-use auto-login.
 func DefaultProvisionConfig() ProvisionConfig {
 	return ProvisionConfig{
-		Username:   "cove",
-		Password:   "Cove123!",
-		Hostname:   "COVE-WIN11",
-		Locale:     "en-US",
-		TimeZone:   "UTC",
-		ProductKey: "YTMG3-N6DKC-DKB77-7M9GH-8HVX7",
-		OOBEBypass: true,
-		AutoLogon:  true,
-		LocalAdmin: true,
-		MarkerPath: `C:\ProgramData\cove\provisioned`,
+		Username:       "cove",
+		Hostname:       "COVE-WIN11",
+		Locale:         "en-US",
+		TimeZone:       "UTC",
+		ProductKey:     "YTMG3-N6DKC-DKB77-7M9GH-8HVX7",
+		OOBEBypass:     true,
+		AutoLogon:      true,
+		AutoLogonCount: DefaultAutoLogonCount,
+		LocalAdmin:     true,
+		MarkerPath:     `C:\ProgramData\cove\provisioned`,
 	}
+}
+
+// GenerateProvisionPassword returns a cryptographically random per-VM Windows
+// password satisfying Windows complexity requirements.
+func GenerateProvisionPassword() (string, error) {
+	return rand.Text() + "Aa1!", nil
+}
+
+// ProvisionPasswordPath returns <vmDir>/windows-password.
+func ProvisionPasswordPath(vmDir string) string {
+	return filepath.Join(vmDir, ProvisionPasswordFile)
+}
+
+// ReadProvisionPassword reads and validates the per-VM password from
+// <vmDir>/windows-password.
+func ReadProvisionPassword(vmDir string) (string, error) {
+	if strings.TrimSpace(vmDir) == "" {
+		return "", errors.New("vm dir is empty")
+	}
+	data, err := os.ReadFile(ProvisionPasswordPath(vmDir))
+	if err != nil {
+		return "", fmt.Errorf("read windows password: %w", err)
+	}
+	pw := strings.TrimSpace(string(data))
+	if pw == "" || pw == forbiddenSharedPassword {
+		return "", errors.New("invalid or shared default windows password")
+	}
+	return pw, nil
+}
+
+// EnsureProvisionPassword returns the existing per-VM password in
+// <vmDir>/windows-password or generates and saves a new 0600 password file.
+func EnsureProvisionPassword(vmDir string) (string, error) {
+	if strings.TrimSpace(vmDir) == "" {
+		return "", errors.New("vm dir is empty")
+	}
+	if pw, err := ReadProvisionPassword(vmDir); err == nil {
+		return pw, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	pw, err := GenerateProvisionPassword()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(vmDir, 0o700); err != nil {
+		return "", fmt.Errorf("create vm dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(vmDir, ".windows-password-*")
+	if err != nil {
+		return "", fmt.Errorf("create temp password file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("chmod password file: %w", err)
+	}
+	if _, err := tmp.WriteString(pw + "\n"); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("write password file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close password file: %w", err)
+	}
+	if err := os.Rename(tmpPath, ProvisionPasswordPath(vmDir)); err != nil {
+		return "", fmt.Errorf("install password file: %w", err)
+	}
+	cleanup = false
+	return pw, nil
+}
+
+// ValidateProvisionConfig checks that config does not use an empty or shared
+// default password and bounds AutoLogonCount.
+func ValidateProvisionConfig(config ProvisionConfig) error {
+	if strings.TrimSpace(config.Password) == "" {
+		return errors.New("windows provisioning requires a per-VM password")
+	}
+	if config.Password == forbiddenSharedPassword {
+		return errors.New("shared default windows password is forbidden; generate a per-VM password")
+	}
+	if config.AutoLogonCount < 0 || config.AutoLogonCount > MaxAutoLogonCount {
+		return fmt.Errorf("auto-logon count %d must be between 0 and %d", config.AutoLogonCount, MaxAutoLogonCount)
+	}
+	return nil
 }
 
 // GenerateAutounattendXML returns an autounattend.xml document.
@@ -60,9 +175,10 @@ func GenerateAutounattendXML(config ProvisionConfig) string {
 		accountGroup = "Administrators"
 	}
 
-	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+	const header = `<?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
-  <settings pass="offlineServicing">
+`
+	const setup = `  <settings pass="offlineServicing">
     <component name="Microsoft-Windows-PnpCustomizationsNonWinPE" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <DriverPaths>
 %[12]s
@@ -169,7 +285,8 @@ func GenerateAutounattendXML(config ProvisionConfig) string {
 %[13]s
     </component>
   </settings>
-  <settings pass="oobeSystem">
+`
+	const oobe = `  <settings pass="oobeSystem">
     <component name="Microsoft-Windows-International-Core" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <InputLocale>%[1]s</InputLocale>
       <SystemLocale>%[1]s</SystemLocale>
@@ -196,7 +313,11 @@ func GenerateAutounattendXML(config ProvisionConfig) string {
     </component>
   </settings>
 </unattend>
-`, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), xmlText(config.Hostname), xmlText(config.TimeZone), oobeXML(config), xmlText(accountGroup), autoLogonXML(config), firstLogonCommandsXML(config), xmlText(config.ProductKey), labConfigRunSynchronousXML(), offlineServicingDriverPathsXML(), specializeRunSynchronousXML())
+`
+	if config.AppliedImage {
+		return fmt.Sprintf(header+oobe, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), "", "", oobeXML(config), xmlText(accountGroup), autoLogonXML(config), "")
+	}
+	return fmt.Sprintf(header+setup+oobe, xmlText(config.Locale), xmlText(config.Username), xmlText(config.Password), xmlText(config.Hostname), xmlText(config.TimeZone), oobeXML(config), xmlText(accountGroup), autoLogonXML(config), firstLogonCommandsXML(config), xmlText(config.ProductKey), labConfigRunSynchronousXML(), offlineServicingDriverPathsXML(), specializeRunSynchronousXML(config))
 }
 
 // CreateAutounattendISO writes autounattend.xml and packages it as OEMDRV.
@@ -205,6 +326,12 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 		return "", fmt.Errorf("vm dir is empty")
 	}
 	config = config.withDefaults()
+	if err := ValidateProvisionConfig(config); err != nil {
+		return "", err
+	}
+	if !config.LocalAdmin && (config.AgentExecutable != "" || config.SpiceGuestToolsExecutable != "") {
+		return "", fmt.Errorf("windows guest tools require an administrator at first logon")
+	}
 	if err := os.MkdirAll(vmDir, 0755); err != nil {
 		return "", fmt.Errorf("create vm dir: %w", err)
 	}
@@ -216,16 +343,49 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 	defer os.RemoveAll(tmp)
 
 	xmlPath := filepath.Join(tmp, "autounattend.xml")
-	if err := os.WriteFile(xmlPath, []byte(GenerateAutounattendXML(config)), 0644); err != nil {
+	if err := os.WriteFile(xmlPath, []byte(GenerateAutounattendXML(config)), 0600); err != nil {
 		return "", fmt.Errorf("write autounattend.xml: %w", err)
 	}
 	if config.AgentExecutable != "" {
+		daemonToken := strings.TrimSpace(config.AgentDaemonToken)
+		userToken := strings.TrimSpace(config.AgentUserToken)
+		if daemonToken == "" || userToken == "" {
+			return "", fmt.Errorf("windows vz-agent provisioning requires both AgentDaemonToken and AgentUserToken")
+		}
+		if daemonToken == userToken {
+			return "", fmt.Errorf("windows vz-agent daemon and user tokens must be distinct")
+		}
+		if len(config.AgentDaemonCertPEM) == 0 || len(config.AgentDaemonKeyPEM) == 0 ||
+			len(config.AgentUserCertPEM) == 0 || len(config.AgentUserKeyPEM) == 0 {
+			return "", fmt.Errorf("windows vz-agent provisioning requires distinct daemon and user TLS certificates and keys")
+		}
+		if bytes.Equal(config.AgentDaemonCertPEM, config.AgentUserCertPEM) {
+			return "", fmt.Errorf("windows vz-agent daemon and user TLS certificates must be distinct")
+		}
 		agentData, err := os.ReadFile(config.AgentExecutable)
 		if err != nil {
 			return "", fmt.Errorf("read vz-agent executable: %w", err)
 		}
 		if err := os.WriteFile(filepath.Join(tmp, "vz-agent.exe"), agentData, 0644); err != nil {
 			return "", fmt.Errorf("write vz-agent.exe: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-daemon.token"), []byte(daemonToken+"\n"), 0600); err != nil {
+			return "", fmt.Errorf("write agent-daemon.token: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-user.token"), []byte(userToken+"\n"), 0600); err != nil {
+			return "", fmt.Errorf("write agent-user.token: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-daemon.crt"), config.AgentDaemonCertPEM, 0600); err != nil {
+			return "", fmt.Errorf("write agent-daemon.crt: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-daemon.key"), config.AgentDaemonKeyPEM, 0600); err != nil {
+			return "", fmt.Errorf("write agent-daemon.key: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-user.crt"), config.AgentUserCertPEM, 0600); err != nil {
+			return "", fmt.Errorf("write agent-user.crt: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "agent-user.key"), config.AgentUserKeyPEM, 0600); err != nil {
+			return "", fmt.Errorf("write agent-user.key: %w", err)
 		}
 		if err := os.WriteFile(filepath.Join(tmp, "install-vz-agent.ps1"), []byte(windowsAgentInstallScript(config.AgentTCPPort, config.AgentUserTCPPort)), 0644); err != nil {
 			return "", fmt.Errorf("write install-vz-agent.ps1: %w", err)
@@ -244,11 +404,17 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 		}
 	}
 
-	isoPath := filepath.Join(vmDir, "autounattend.iso")
-	if err := os.Remove(isoPath); err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("remove existing autounattend iso: %w", err)
+	if config.AgentExecutable != "" || config.SpiceGuestToolsExecutable != "" {
+		if err := os.WriteFile(filepath.Join(tmp, "stage-cove.ps1"), []byte(stageCove), 0600); err != nil {
+			return "", fmt.Errorf("write setup script: %w", err)
+		}
 	}
-
+	outputDir, err := os.MkdirTemp(vmDir, "oemdrv-")
+	if err != nil {
+		return "", fmt.Errorf("create iso directory: %w", err)
+	}
+	defer os.RemoveAll(outputDir)
+	isoPath := filepath.Join(outputDir, "autounattend.iso")
 	cmd := exec.Command("hdiutil", "makehybrid",
 		"-o", isoPath,
 		"-hfs",
@@ -263,16 +429,20 @@ func CreateAutounattendISO(vmDir string, config ProvisionConfig) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("create autounattend iso: %w: %s", err, bytes.TrimSpace(output))
 	}
-	return isoPath, nil
+	if err := os.Chmod(isoPath, 0600); err != nil {
+		return "", fmt.Errorf("protect autounattend iso: %w", err)
+	}
+	dst := filepath.Join(vmDir, "autounattend.iso")
+	if err := os.Rename(isoPath, dst); err != nil {
+		return "", fmt.Errorf("publish autounattend iso: %w", err)
+	}
+	return dst, nil
 }
 
 func (c ProvisionConfig) withDefaults() ProvisionConfig {
 	d := DefaultProvisionConfig()
 	if c.Username == "" {
 		c.Username = d.Username
-	}
-	if c.Password == "" {
-		c.Password = d.Password
 	}
 	if c.Hostname == "" {
 		c.Hostname = d.Hostname
@@ -299,6 +469,9 @@ func (c ProvisionConfig) withDefaults() ProvisionConfig {
 		c.OOBEBypass = true
 		c.AutoLogon = true
 		c.LocalAdmin = true
+	}
+	if c.AutoLogon && c.AutoLogonCount == 0 {
+		c.AutoLogonCount = DefaultAutoLogonCount
 	}
 	return c
 }
@@ -357,27 +530,53 @@ func offlineServicingDriverPathsXML() string {
 	return b.String()
 }
 
-func specializeRunSynchronousXML() string {
-	commands := []string{
-		`cmd.exe /c netsh advfirewall firewall add rule name="Cove vz-agent" dir=in action=allow protocol=TCP localport=1024 profile=any & exit /b 0`,
+func specializeRunSynchronousXML(config ProvisionConfig) string {
+	if config.AgentExecutable == "" && config.SpiceGuestToolsExecutable == "" {
+		return ""
 	}
-	var b strings.Builder
-	b.WriteString(`      <RunSynchronous>`)
-	for i, command := range commands {
-		fmt.Fprintf(&b, `
+	const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $cd = @(Get-CimInstance Win32_CDROMDrive | Where-Object VolumeName -eq 'OEMDRV'); if ($cd.Count -ne 1) { throw 'expected one OEMDRV disc' }; & ($cd[0].Drive + '\stage-cove.ps1')"`
+	return fmt.Sprintf(`      <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
-          <Order>%d</Order>
+          <Order>1</Order>
           <Path>%s</Path>
-        </RunSynchronousCommand>`, i+1, xmlText(command))
-	}
-	b.WriteString(`
-      </RunSynchronous>`)
-	return b.String()
+        </RunSynchronousCommand>
+      </RunSynchronous>`, xmlText(command))
 }
+
+// Stage setup files as SYSTEM and remove the readable copy of the tokens
+// before Windows allows an interactive logon.
+const stageCove = `$ErrorActionPreference = 'Stop'
+$Setup = 'C:\ProgramData\cove\setup'
+New-Item -ItemType Directory -Force (Split-Path $Setup) | Out-Null
+New-Item -ItemType Directory -Path $Setup | Out-Null
+& icacls.exe $Setup /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'cannot protect setup files' }
+foreach ($Name in 'vz-agent.exe','agent-daemon.token','agent-user.token','agent-daemon.crt','agent-daemon.key','agent-user.crt','agent-user.key','install-vz-agent.ps1','spice-guest-tools.exe','install-spice-guest-tools.ps1') {
+  $Source = Join-Path $PSScriptRoot $Name
+  if (Test-Path $Source) { Copy-Item $Source $Setup }
+}
+$Drive = $PSScriptRoot.Substring(0, 2)
+(New-Object -ComObject Shell.Application).Namespace(17).ParseName($Drive).InvokeVerb('Eject')
+for ($i = 0; $i -lt 30; $i++) {
+  if (-not (Test-Path ($PSScriptRoot + '\stage-cove.ps1')) -and -not (Get-CimInstance Win32_CDROMDrive | Where-Object VolumeName -eq 'OEMDRV')) {
+    New-Item -ItemType File (Join-Path $Setup 'ready') | Out-Null
+    exit 0
+  }
+  Start-Sleep -Seconds 1
+}
+throw 'cannot eject OEMDRV'
+`
 
 func autoLogonXML(config ProvisionConfig) string {
 	if !config.AutoLogon {
 		return ""
+	}
+	count := config.AutoLogonCount
+	if count < 1 {
+		count = DefaultAutoLogonCount
+	}
+	if count > MaxAutoLogonCount {
+		count = MaxAutoLogonCount
 	}
 	return fmt.Sprintf(`      <AutoLogon>
         <Username>%s</Username>
@@ -386,8 +585,8 @@ func autoLogonXML(config ProvisionConfig) string {
           <PlainText>true</PlainText>
         </Password>
         <Enabled>true</Enabled>
-        <LogonCount>3</LogonCount>
-      </AutoLogon>`, xmlText(config.Username), xmlText(config.Password))
+        <LogonCount>%d</LogonCount>
+      </AutoLogon>`, xmlText(config.Username), xmlText(config.Password), count)
 }
 
 func firstLogonCommandsXML(config ProvisionConfig) string {
@@ -409,8 +608,8 @@ func firstLogonCommandsXML(config ProvisionConfig) string {
 			description string
 			line        string
 		}{
-			description: "Persist cove auto logon",
-			line:        persistentAutoLogonCommand(config),
+			description: "Clear plaintext auto-logon registry secrets",
+			line:        clearAutoLogonCommand(),
 		})
 	}
 	commands = append(commands, struct {
@@ -426,7 +625,7 @@ func firstLogonCommandsXML(config ProvisionConfig) string {
 			line        string
 		}{
 			description: "Install cove vz-agent",
-			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'install-vz-agent.ps1' } | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $p) { throw 'install-vz-agent.ps1 not found' }; & $p"`,
+			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\cove\setup\install-vz-agent.ps1`,
 		})
 	}
 	if config.SpiceGuestToolsExecutable != "" {
@@ -435,7 +634,7 @@ func firstLogonCommandsXML(config ProvisionConfig) string {
 			line        string
 		}{
 			description: "Install SPICE guest tools",
-			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'install-spice-guest-tools.ps1' } | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $p) { throw 'install-spice-guest-tools.ps1 not found' }; & $p"`,
+			line:        `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\cove\setup\install-spice-guest-tools.ps1`,
 		})
 	}
 	commands = append(commands, struct {
@@ -460,9 +659,8 @@ func firstLogonCommandsXML(config ProvisionConfig) string {
 	return b.String()
 }
 
-func persistentAutoLogonCommand(config ProvisionConfig) string {
-	return fmt.Sprintf(`powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; New-ItemProperty -Path $p -Name AutoAdminLogon -Value '1' -PropertyType String -Force | Out-Null; New-ItemProperty -Path $p -Name DefaultUserName -Value '%s' -PropertyType String -Force | Out-Null; New-ItemProperty -Path $p -Name DefaultPassword -Value '%s' -PropertyType String -Force | Out-Null; Set-LocalUser -Name '%s' -PasswordNeverExpires $true; net accounts /maxpwage:unlimited"`,
-		psSingleQuote(config.Username), psSingleQuote(config.Password), psSingleQuote(config.Username))
+func clearAutoLogonCommand() string {
+	return `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$p = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; Set-ItemProperty -Path $p -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue; Remove-ItemProperty -Path $p -Name DefaultPassword -ErrorAction SilentlyContinue"`
 }
 
 func powerSettingsCommand() string {
@@ -480,38 +678,46 @@ func windowsAgentInstallScript(port, userPort int) string {
 $Root = 'C:\ProgramData\cove'
 New-Item -ItemType Directory -Force $Root | Out-Null
 try { Start-Transcript -Path (Join-Path $Root 'install-vz-agent.log') -Force | Out-Null } catch {}
-$Source = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'vz-agent.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $Source) { throw 'vz-agent.exe not found on attached media' }
+if (-not (Test-Path (Join-Path $PSScriptRoot 'ready'))) { throw 'setup media still attached' }
 $Agent = Join-Path $Root 'vz-agent.exe'
-Copy-Item -Force $Source $Agent
-try {
-  New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Protocol TCP -LocalPort %d,%d -Profile Any -ErrorAction SilentlyContinue | Out-Null
-  New-NetFirewallRule -DisplayName 'Cove vz-agent executable' -Direction Inbound -Action Allow -Program $Agent -Profile Any -ErrorAction SilentlyContinue | Out-Null
-} catch {}
-try { Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False -ErrorAction SilentlyContinue | Out-Null } catch {}
+Copy-Item -Force (Join-Path $PSScriptRoot 'vz-agent.exe') $Agent
+$DaemonToken = Join-Path $Root 'agent-daemon.token'
+$UserToken = Join-Path $Root 'agent-user.token'
+$DaemonCert = Join-Path $Root 'agent-daemon.crt'
+$DaemonKey = Join-Path $Root 'agent-daemon.key'
+$UserCert = Join-Path $Root 'agent-user.crt'
+$UserKey = Join-Path $Root 'agent-user.key'
+$CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+Move-Item -Force (Join-Path $PSScriptRoot 'agent-daemon.token') $DaemonToken
+Move-Item -Force (Join-Path $PSScriptRoot 'agent-user.token') $UserToken
+Move-Item -Force (Join-Path $PSScriptRoot 'agent-daemon.crt') $DaemonCert
+Move-Item -Force (Join-Path $PSScriptRoot 'agent-daemon.key') $DaemonKey
+Move-Item -Force (Join-Path $PSScriptRoot 'agent-user.crt') $UserCert
+Move-Item -Force (Join-Path $PSScriptRoot 'agent-user.key') $UserKey
+foreach ($Secret in $DaemonToken, $DaemonCert, $DaemonKey) {
+  & icacls.exe $Secret /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "failed to set ACL on $Secret" }
+}
+foreach ($Secret in $UserToken, $UserCert, $UserKey) {
+  & icacls.exe $Secret /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${CurrentUser}:(R)" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "failed to set ACL on $Secret" }
+}
+New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Program $Agent -Protocol TCP -LocalPort %d,%d -Profile Any | Out-Null
 try { Unregister-ScheduledTask -TaskName 'cove-vz-agent' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 try { Unregister-ScheduledTask -TaskName 'cove-vz-agent-user' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 & sc.exe stop cove-vz-agent | Out-Null
 & sc.exe delete cove-vz-agent | Out-Null
-$Action = New-ScheduledTaskAction -Execute $Agent -Argument '-mode daemon -tcp-listen 0.0.0.0:%d'
+$Action = New-ScheduledTaskAction -Execute $Agent -Argument ('-mode daemon -tcp-listen 0.0.0.0:%d -auth-token-file "' + $DaemonToken + '" -tls-cert-file "' + $DaemonCert + '" -tls-key-file "' + $DaemonKey + '"')
 $Trigger = New-ScheduledTaskTrigger -AtStartup
 $Principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest
 Register-ScheduledTask -TaskName 'cove-vz-agent' -Action $Action -Trigger $Trigger -Principal $Principal -Force | Out-Null
 Start-ScheduledTask -TaskName 'cove-vz-agent'
-$UserArg = '-mode agent -tcp-listen 0.0.0.0:%d'
-$RunValue = '"' + $Agent + '" ' + $UserArg
-try {
-  New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Force | Out-Null
-  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CoveVZAgentUser' -Value $RunValue -PropertyType String -Force | Out-Null
-} catch {}
-try {
-  $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-  $UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
-  $UserTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
-  $UserPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest
-  Register-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction -Trigger $UserTrigger -Principal $UserPrincipal -Force | Out-Null
-} catch {}
-Start-Process -FilePath $Agent -ArgumentList $UserArg -WindowStyle Hidden
+$UserArg = '-mode agent -tcp-listen 0.0.0.0:%d -auth-token-file "' + $UserToken + '" -tls-cert-file "' + $UserCert + '" -tls-key-file "' + $UserKey + '"'
+$UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
+$UserTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+$UserPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction -Trigger $UserTrigger -Principal $UserPrincipal -Force | Out-Null
+Start-ScheduledTask -TaskName 'cove-vz-agent-user'
 Start-Sleep -Seconds 3
 $Process = Get-CimInstance Win32_Process -Filter "Name = 'vz-agent.exe'" | Where-Object { $_.CommandLine -like '*-tcp-listen*:%d*' } | Select-Object -First 1
 if (-not $Process) { throw 'vz-agent scheduled task did not start vz-agent.exe' }
@@ -526,8 +732,7 @@ func windowsSpiceGuestToolsInstallScript() string {
 $Root = 'C:\ProgramData\cove'
 New-Item -ItemType Directory -Force $Root | Out-Null
 try { Start-Transcript -Path (Join-Path $Root 'install-spice-guest-tools.log') -Force | Out-Null } catch {}
-$Source = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'spice-guest-tools.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $Source) { throw 'spice-guest-tools.exe not found on attached media' }
+$Source = Join-Path $PSScriptRoot 'spice-guest-tools.exe'
 $Installer = Join-Path $Root 'spice-guest-tools.exe'
 Copy-Item -Force $Source $Installer
 $Runner = Join-Path $Root 'install-spice-guest-tools-run.ps1'

@@ -362,7 +362,10 @@ func (a installedLinuxBootArtifacts) commandLine() string {
 
 // createEFIBootLoader creates a VZEFIBootLoader with variable store.
 func createEFIBootLoader() (vz.VZEFIBootLoader, error) {
-	efiStorePath := filepath.Join(vmDir, "efi.nvram")
+	return createEFIBootLoaderAt(filepath.Join(vmDir, "efi.nvram"))
+}
+
+func createEFIBootLoaderAt(efiStorePath string) (vz.VZEFIBootLoader, error) {
 	bootloader, created, err := platformx.CreateEFIBootLoader(efiStorePath)
 	if err != nil {
 		return bootloader, err

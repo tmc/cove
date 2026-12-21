@@ -96,6 +96,7 @@ type RunConfig struct {
 	WindowsGraphicsMode string
 	WindowsSerialMode   string
 	WindowsEFIRomPath   string
+	WindowsOverlayDir   string // private to one disposable VZ run
 
 	// Provisioning intent. Applied by internal/provision; vmrun only
 	// records the user's request.

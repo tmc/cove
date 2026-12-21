@@ -285,7 +285,7 @@ func TestWriteWindowsQEMUMetadata(t *testing.T) {
 		VNCHost:              "127.0.0.1",
 		VNCPort:              5907,
 		GuestUsername:        "cove",
-		GuestPassword:        "Cove123!",
+		GuestPassword:        "PerVM-Secret-99!",
 		AutounattendISOPath:  filepath.Join(dir, "autounattend.iso"),
 		VirtioISOPath:        filepath.Join(dir, "virtio.iso"),
 		SpiceGuestToolsPath:  filepath.Join(dir, "spice-guest-tools.exe"),
@@ -318,8 +318,8 @@ func TestWriteWindowsQEMUMetadata(t *testing.T) {
 	if got.VNCEndpoint != "127.0.0.1:5907" || got.VNCURL != "vnc://127.0.0.1:5907" {
 		t.Fatalf("metadata vnc = %q/%q", got.VNCEndpoint, got.VNCURL)
 	}
-	if got.GuestUsername != "cove" || got.GuestPassword != "Cove123!" {
-		t.Fatalf("metadata guest credentials = %q/%q", got.GuestUsername, got.GuestPassword)
+	if got.GuestUsername != "cove" || got.GuestPassword != "" {
+		t.Fatalf("metadata guest credentials = %q/%q, want cove and omitted plaintext password", got.GuestUsername, got.GuestPassword)
 	}
 	if got.AutounattendISOPath != cfg.AutounattendISOPath || got.VirtioISOPath != cfg.VirtioISOPath {
 		t.Fatalf("metadata ISO paths = %q, %q", got.AutounattendISOPath, got.VirtioISOPath)
@@ -516,46 +516,6 @@ func TestWindowsQEMUNetworkArgs(t *testing.T) {
 	}
 	if _, err := windowsQEMUNetworkArgs(windowsQEMUConfig{NetworkMode: "bridged:en0"}); err == nil {
 		t.Fatalf("bridged network succeeded")
-	}
-}
-
-func TestWindowsQEMUAgentForwardConfig(t *testing.T) {
-	t.Setenv("COVE_QEMU_AGENT_HOST_PORT", "32102")
-	got, err := windowsQEMUAgentForwardConfig("nat")
-	if err != nil {
-		t.Fatalf("windowsQEMUAgentForwardConfig: %v", err)
-	}
-	if got.hostAddress != "127.0.0.1" || got.hostPort != 32102 || got.guestPort != 1024 {
-		t.Fatalf("agent forward = %#v", got)
-	}
-
-	t.Setenv("COVE_QEMU_AGENT_FORWARD", "off")
-	disabled, err := windowsQEMUAgentForwardConfig("nat")
-	if err != nil {
-		t.Fatalf("disabled agent forward: %v", err)
-	}
-	if disabled.hostPort != 0 {
-		t.Fatalf("disabled agent forward = %#v, want zero", disabled)
-	}
-}
-
-func TestWindowsQEMUUserAgentForwardConfig(t *testing.T) {
-	t.Setenv("COVE_QEMU_USER_AGENT_HOST_PORT", "32103")
-	got, err := windowsQEMUUserAgentForwardConfig("nat")
-	if err != nil {
-		t.Fatalf("windowsQEMUUserAgentForwardConfig: %v", err)
-	}
-	if got.hostAddress != "127.0.0.1" || got.hostPort != 32103 || got.guestPort != 1025 {
-		t.Fatalf("user agent forward = %#v", got)
-	}
-
-	t.Setenv("COVE_QEMU_USER_AGENT_FORWARD", "off")
-	disabled, err := windowsQEMUUserAgentForwardConfig("nat")
-	if err != nil {
-		t.Fatalf("disabled user agent forward: %v", err)
-	}
-	if disabled.hostPort != 0 {
-		t.Fatalf("disabled user agent forward = %#v, want zero", disabled)
 	}
 }
 
@@ -1030,5 +990,60 @@ func TestResolveWindowsBackend(t *testing.T) {
 
 	if _, err := resolveWindowsBackend("bogus", empty, false); err == nil {
 		t.Fatal("resolveWindowsBackend accepted bogus backend")
+	}
+}
+
+func TestWindowsQEMUAgentTokens(t *testing.T) {
+	dir := t.TempDir()
+	daemonToken, userToken, err := ensureWindowsQEMUAgentTokens(dir)
+	if err != nil {
+		t.Fatalf("ensureWindowsQEMUAgentTokens: %v", err)
+	}
+	if len(daemonToken) != 64 || len(userToken) != 64 {
+		t.Fatalf("token lengths = %d/%d, want 64/64", len(daemonToken), len(userToken))
+	}
+	if daemonToken == userToken {
+		t.Fatal("daemon and user tokens must be distinct")
+	}
+	for _, path := range []string{windowsQEMUAgentDaemonTokenPath(dir), windowsQEMUAgentUserTokenPath(dir)} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if got := info.Mode().Perm(); got != 0600 {
+			t.Fatalf("%s mode = %04o, want 0600", path, got)
+		}
+	}
+
+	// Re-running must reuse the persisted tokens.
+	daemon2, user2, err := ensureWindowsQEMUAgentTokens(dir)
+	if err != nil {
+		t.Fatalf("ensureWindowsQEMUAgentTokens second call: %v", err)
+	}
+	if daemon2 != daemonToken || user2 != userToken {
+		t.Fatal("tokens changed across ensureWindowsQEMUAgentTokens calls")
+	}
+
+	// Corrupt/short token file must fail closed.
+	if err := os.WriteFile(windowsQEMUAgentDaemonTokenPath(dir), []byte("short\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readWindowsQEMUAgentDaemonToken(dir); err == nil {
+		t.Fatal("readWindowsQEMUAgentDaemonToken accepted short token")
+	}
+	// Symlink token file must fail closed.
+	linkDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linkDir, "qemu"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(linkDir, "real.token")
+	if err := os.WriteFile(target, []byte(daemonToken+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, windowsQEMUAgentDaemonTokenPath(linkDir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readWindowsQEMUAgentDaemonToken(linkDir); err == nil {
+		t.Fatal("readWindowsQEMUAgentDaemonToken accepted symlink")
 	}
 }

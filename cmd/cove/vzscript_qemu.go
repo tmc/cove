@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	ocrx "github.com/tmc/apple/x/vzkit/ocr"
+	winsetup "github.com/tmc/cove/internal/windows"
 	"rsc.io/script"
 )
 
@@ -49,12 +51,34 @@ func qemuMonitorPathForVMDir(dir string) string {
 	return filepath.Join(dir, "qemu", "monitor.sock")
 }
 
+var (
+	qemuAgentVMDirMu     sync.RWMutex
+	qemuAgentVMDirByAddr = make(map[string]string)
+)
+
+func registerQEMUAgentAddressVMDir(addr, dir string) {
+	if addr == "" || dir == "" {
+		return
+	}
+	qemuAgentVMDirMu.Lock()
+	qemuAgentVMDirByAddr[addr] = dir
+	qemuAgentVMDirMu.Unlock()
+}
+
+func qemuAgentVMDirForAddress(addr string) string {
+	qemuAgentVMDirMu.RLock()
+	defer qemuAgentVMDirMu.RUnlock()
+	return qemuAgentVMDirByAddr[strings.TrimSpace(addr)]
+}
+
 func qemuAgentAddressForVMDir(dir string) string {
 	metadata := qemuMetadataForVMDir(dir)
 	if metadata.AgentHostAddress == "" || metadata.AgentHostPort == 0 {
 		return ""
 	}
-	return net.JoinHostPort(metadata.AgentHostAddress, strconv.Itoa(metadata.AgentHostPort))
+	addr := net.JoinHostPort(metadata.AgentHostAddress, strconv.Itoa(metadata.AgentHostPort))
+	registerQEMUAgentAddressVMDir(addr, dir)
+	return addr
 }
 
 func qemuUserAgentAddressForVMDir(dir string) string {
@@ -62,7 +86,9 @@ func qemuUserAgentAddressForVMDir(dir string) string {
 	if metadata.UserAgentHostAddress == "" || metadata.UserAgentHostPort == 0 {
 		return ""
 	}
-	return net.JoinHostPort(metadata.UserAgentHostAddress, strconv.Itoa(metadata.UserAgentHostPort))
+	addr := net.JoinHostPort(metadata.UserAgentHostAddress, strconv.Itoa(metadata.UserAgentHostPort))
+	registerQEMUAgentAddressVMDir(addr, dir)
+	return addr
 }
 
 func qemuMetadataForVMDir(dir string) windowsQEMUMetadata {
@@ -253,6 +279,11 @@ func (q *qemuVZScriptAutomation) typeText(text string) error {
 func (q *qemuVZScriptAutomation) runWindowsInstall(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	state := windowsSetupState{}
+	if vmDir := filepath.Dir(filepath.Dir(q.monitor)); vmDir != "" {
+		if pw, err := winsetup.ReadProvisionPassword(vmDir); err == nil {
+			state.password = pw
+		}
+	}
 	for time.Now().Before(deadline) {
 		text, err := q.allText()
 		if err != nil {
@@ -310,6 +341,7 @@ func (q *qemuVZScriptAutomation) runWindowsInstall(timeout time.Duration) error 
 type windowsSetupState struct {
 	labConfigApplied bool
 	installStarted   bool
+	password         string
 }
 
 type windowsSetupAction struct {
@@ -414,9 +446,15 @@ func windowsSetupActionForTextState(text string, state windowsSetupState) *windo
 	case strings.Contains(t, "who's going to use this device"):
 		return &windowsSetupAction{name: "enter local user", text: "cove\n", delay: 2 * time.Second}
 	case strings.Contains(t, "create a super memorable password") || strings.Contains(t, "create a password"):
-		return &windowsSetupAction{name: "enter local password", text: "Cove123!\n", delay: 2 * time.Second}
+		if state.password == "" {
+			return &windowsSetupAction{name: "missing local password", err: "windows local password not provisioned"}
+		}
+		return &windowsSetupAction{name: "enter local password", text: state.password + "\n", delay: 2 * time.Second}
 	case strings.Contains(t, "confirm your password"):
-		return &windowsSetupAction{name: "confirm local password", text: "Cove123!\n", delay: 2 * time.Second}
+		if state.password == "" {
+			return &windowsSetupAction{name: "missing local password", err: "windows local password not provisioned"}
+		}
+		return &windowsSetupAction{name: "confirm local password", text: state.password + "\n", delay: 2 * time.Second}
 	case strings.Contains(t, "security questions"):
 		return &windowsSetupAction{name: "enter security answer", text: "cove\n", delay: 2 * time.Second}
 	case strings.Contains(t, "choose privacy settings") || strings.Contains(t, "privacy settings for your device"):

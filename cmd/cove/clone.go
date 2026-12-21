@@ -16,6 +16,8 @@ import (
 	"github.com/tmc/cove/internal/checkpoint"
 	"github.com/tmc/cove/internal/mutationguard"
 	"github.com/tmc/cove/internal/vmconfig"
+	winsetup "github.com/tmc/cove/internal/windows"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 // ErrCloneSourceNotFound is returned by CloneVM when the source VM
@@ -80,17 +82,21 @@ func cloneVMLocked(guard *mutationguard.Guard, opts CloneOptions) error {
 	}
 
 	sourceOS := vmconfig.DetectOSType(srcPath)
+	if sourceOS == "Windows" && filepath.Base(vmconfig.WindowsDiskPath(srcPath)) != "windows-disk.img" {
+		os.RemoveAll(dstPath)
+		return fmt.Errorf("windows cloning requires a VZ windows-disk.img")
+	}
 	filesToCopy := cloneRequiredFiles(sourceOS)
 
 	for _, f := range filesToCopy {
 		srcFile := filepath.Join(srcPath, f.name)
-		if f.name == "disk.img" && opts.SourceDiskPath != "" {
+		if f.useClone && opts.SourceDiskPath != "" {
 			srcFile = opts.SourceDiskPath
 		}
 		dstFile := filepath.Join(dstPath, f.name)
 
 		// Skip machine.id if we're generating a new one
-		if f.name == "machine.id" && !opts.CopyMachineID {
+		if (f.name == "machine.id" || f.name == "linux-machine.id" || f.name == "windows-machine.id") && !opts.CopyMachineID {
 			continue
 		}
 
@@ -129,6 +135,8 @@ func cloneVMLocked(guard *mutationguard.Guard, opts CloneOptions) error {
 		switch sourceOS {
 		case "Linux":
 			err = generateLinuxMachineID(dstPath)
+		case "Windows":
+			err = generateGenericMachineID(filepath.Join(dstPath, "windows-machine.id"))
 		default:
 			err = generateMachineID(dstPath)
 		}
@@ -154,10 +162,88 @@ func cloneVMLocked(guard *mutationguard.Guard, opts CloneOptions) error {
 		}
 	}
 
-	// Remove suspend state from clone for deterministic cold boot.
+	// Remove suspend state and cached guest IP from clone for deterministic cold boot.
 	os.Remove(filepath.Join(dstPath, "suspend.vmstate"))
+	os.Remove(filepath.Join(dstPath, windowsVZGuestIPFileName))
+
+	if sourceOS == "Windows" {
+		if err := rotateClonedWindowsCredentials(srcPath, dstPath, opts.Source); err != nil {
+			os.RemoveAll(dstPath)
+			return fmt.Errorf("rotate cloned windows credentials: %w", err)
+		}
+	}
 
 	fmt.Println("Clone complete.")
+	return nil
+}
+
+func rotateClonedWindowsCredentials(srcPath, dstPath, sourceName string) error {
+	// Ensure no parent credential artifacts remain in the cloned VM directory.
+	for _, rel := range []string{
+		"control.token",
+		"token",
+		"PUSH.URL",
+		wintransport.DisplayEndpointFile,
+		winsetup.ProvisionPasswordFile,
+		"agent-daemon.token",
+		"agent-user.token",
+		"tls",
+	} {
+		_ = os.RemoveAll(filepath.Join(dstPath, rel))
+	}
+
+	var parentDisplayPin, parentDaemonPin string
+	if ep, err := wintransport.ReadEndpointConfig(wintransport.DisplayEndpointPath(srcPath)); err == nil {
+		parentDisplayPin = ep.CertSHA256
+	}
+	if pin, err := wintransport.ReadAgentPin(srcPath, wintransport.AgentRoleDaemon); err == nil {
+		parentDaemonPin = pin
+	}
+
+	if _, _, _, err := wintransport.RotateDisplayEndpoint(dstPath, "https://"+vzDisplayDefault); err != nil {
+		return fmt.Errorf("rotate display endpoint: %w", err)
+	}
+	if _, err := wintransport.RotateAgentCredentials(dstPath); err != nil {
+		return fmt.Errorf("rotate agent credentials: %w", err)
+	}
+	if _, err := winsetup.EnsureProvisionPassword(dstPath); err != nil {
+		return fmt.Errorf("generate windows password: %w", err)
+	}
+	return wintransport.WriteRotationRequired(dstPath, wintransport.RotationRequired{
+		ParentVM:         sourceName,
+		ParentDisplayPin: parentDisplayPin,
+		ParentDaemonPin:  parentDaemonPin,
+		Reason:           "cloned/forked guest disk retains parent credentials until rotated inside guest",
+	})
+}
+
+func checkWindowsCloneCredentialsReady(vmDir string) error {
+	if vmDir == "" {
+		return nil
+	}
+	state, err := wintransport.ReadRotationRequired(vmDir)
+	if err != nil {
+		return fmt.Errorf("check clone credential rotation state: %w", err)
+	}
+	if state == nil {
+		return nil
+	}
+	if state.ParentDisplayPin != "" {
+		if ep, err := wintransport.ReadEndpointConfig(wintransport.DisplayEndpointPath(vmDir)); err == nil && ep.CertSHA256 == state.ParentDisplayPin {
+			return fmt.Errorf("cloned windows VM still shares parent display certificate pin; rotate endpoints before use")
+		}
+	}
+	if state.ParentDaemonPin != "" {
+		if pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon); err == nil && pin == state.ParentDaemonPin {
+			return fmt.Errorf("cloned windows VM still shares parent agent certificate pin; rotate credentials before use")
+		}
+	}
+	if state.ParentVM != "" {
+		parentDir := vmconfig.Path(state.ParentVM)
+		if isRunLockHeld(parentDir) {
+			return fmt.Errorf("cloned windows VM has unrotated guest credentials while parent %q is running; rotate guest credentials and remove %s before simultaneous use", state.ParentVM, wintransport.RotationRequiredFile)
+		}
+	}
 	return nil
 }
 
@@ -167,6 +253,15 @@ func cloneRequiredFiles(sourceOS string) []struct {
 	useClone bool
 } {
 	switch sourceOS {
+	case "Windows":
+		return []struct {
+			name     string
+			required bool
+			useClone bool
+		}{
+			{"windows-disk.img", true, true},
+			{"windows-machine.id", false, false},
+		}
 	case "Linux":
 		return []struct {
 			name     string
@@ -191,6 +286,11 @@ func cloneRequiredFiles(sourceOS string) []struct {
 }
 
 func cloneOptionalFiles(sourceOS string) []string {
+	if sourceOS == "Windows" {
+		// Never copy parent secrets (control.token, display tokens, TLS keys,
+		// agent tokens, or windows-password) into a Windows clone/fork.
+		return []string{"boot-args.txt", "config.json", "shared_folders.json", "efi.nvram", "mac.address"}
+	}
 	files := []string{"boot-args.txt", "control.token", "config.json", "shared_folders.json", loginScreenCredentialsFile}
 	if sourceOS == "Linux" {
 		files = append(files, "efi.nvram", "linux-installed", "cloud-init.iso", "vmlinuz", "initrd", linuxRootUUIDFileName, linuxRootDeviceFileName)
@@ -235,7 +335,10 @@ func generateMACAddress(vmPath string) error {
 }
 
 func generateLinuxMachineID(vmPath string) error {
-	machineIDPath := filepath.Join(vmPath, "linux-machine.id")
+	return generateGenericMachineID(filepath.Join(vmPath, "linux-machine.id"))
+}
+
+func generateGenericMachineID(machineIDPath string) error {
 	machineID := vz.NewVZGenericMachineIdentifier()
 	if machineID.ID == 0 {
 		return fmt.Errorf("failed to create generic machine identifier")

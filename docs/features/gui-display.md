@@ -55,12 +55,17 @@ cove ctl gui close                     # return to headless mode
 
 ## Display Modes
 
-A VM's display comes from one of three paths. For a QEMU Windows VM,
-`cove gui -vm <name> status` names which one is in effect.
+A VM's display comes from one of four paths. For a QEMU Windows VM,
+`cove gui -vm <name> status` names which QEMU mode is in effect.
 
-**Native VZ window.** Virtualization.framework VMs. Cove owns the window
-directly, including the toolbar, menu, frame persistence, display configuration,
-and capture backends described above.
+**Native VZ window.** Virtualization.framework macOS and Linux VMs. Cove owns
+the window directly, including the toolbar, menu, frame persistence, display
+configuration, and capture backends described above.
+
+**`cove vz-display` (Windows-on-VZ, research-only).** Windows VMs launched
+with `-windows-backend vz` do not use `cove gui open`; they pair the in-guest
+`cove-screen` capture agent with the `cove vz-display -vm <name>` AppKit viewer
+over the VZ NAT gateway (`192.168.64.1:49191`).
 
 **`qemu-vnc-cove`** — the default for a QEMU Windows VM started with `-vnc`.
 Cove renders the guest's localhost RFB stream in its own AppKit window, using
@@ -139,7 +144,12 @@ cove ctl vnc status
 The status output includes the localhost endpoint, whether password
 authentication is enabled, and the advertised Bonjour service name when one is
 configured. Bonjour advertisement requires `-vnc-password`; unauthenticated VNC
-is intentionally not advertised. Use `-vnc-password` whenever you enable VNC.
+is intentionally not advertised. Use `-vnc-password` whenever you enable VNC on
+native VZ VMs.
+
+For QEMU Windows VMs (`-windows-backend qemu`), `-vnc :5901` binds QEMU's
+localhost VNC socket to `127.0.0.1` for the Cove display viewer
+(`qemu-vnc-cove`) and does not apply `-vnc-password` to QEMU's VNC server.
 
 Host-containment mode rejects VNC entirely:
 

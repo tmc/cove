@@ -92,6 +92,7 @@ import (
 
 	agentstate "github.com/tmc/cove/internal/agent"
 	"github.com/tmc/cove/internal/controlserver"
+	"github.com/tmc/cove/internal/wintransport"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
@@ -375,40 +376,152 @@ func qemuGuestWaitCmd(cfg vzscriptConfig) script.Cmd {
 	)
 }
 
-func qemuAgentClient(address string) (*agentstate.AgentClient, error) {
+func qemuAgentTokenForVMDir(vmDir string, user bool) (string, error) {
+	if vmDir != "" {
+		var (
+			token string
+			err   error
+		)
+		if user {
+			token, err = readWindowsQEMUAgentUserToken(vmDir)
+		} else {
+			token, err = readWindowsQEMUAgentDaemonToken(vmDir)
+		}
+		if err == nil {
+			return token, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	envName := "VZ_AGENT_AUTH_TOKEN_FILE"
+	if user {
+		envName = "VZ_AGENT_USER_AUTH_TOKEN_FILE"
+	}
+	if path := strings.TrimSpace(os.Getenv(envName)); path != "" {
+		return readWindowsQEMUAgentTokenFile(path)
+	}
+	return "", nil
+}
+
+func qemuAgentClientWithCredentials(address, pin, token string) (*agentstate.AgentClient, error) {
 	if strings.TrimSpace(address) == "" {
 		return nil, fmt.Errorf("qemu agent endpoint is empty")
 	}
-	client, err := agentstate.NewAgentClientWithDial(func(ctx context.Context) (net.Conn, error) {
+	dial := func(ctx context.Context) (net.Conn, error) {
 		var d net.Dialer
 		conn, err := d.DialContext(ctx, "tcp", address)
 		if err != nil {
 			return nil, fmt.Errorf("connect qemu windows agent %s: %w", address, err)
 		}
 		return conn, nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	return client, nil
+	if strings.TrimSpace(pin) != "" {
+		return agentstate.NewAgentClientWithTLSAndBearerToken(dial, pin, token)
+	}
+	if strings.TrimSpace(token) != "" {
+		return agentstate.NewAgentClientWithBearerToken(dial, token)
+	}
+	return agentstate.NewAgentClientWithDial(dial)
 }
 
-func qemuUserAgentClient(address string) (*agentstate.UserAgentClient, error) {
+func qemuAgentClientWithToken(address, token string) (*agentstate.AgentClient, error) {
+	return qemuAgentClientWithCredentials(address, "", token)
+}
+
+func qemuAgentClientForVMDir(vmDir string) (*agentstate.AgentClient, error) {
+	address := qemuAgentAddressForVMDir(vmDir)
+	if strings.TrimSpace(address) == "" {
+		return nil, fmt.Errorf("qemu agent endpoint is empty")
+	}
+	token, err := qemuAgentTokenForVMDir(vmDir, false)
+	if err != nil {
+		return nil, fmt.Errorf("read qemu agent token: %w", err)
+	}
+	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
+	if err != nil {
+		return nil, fmt.Errorf("read qemu agent tls pin: %w", err)
+	}
+	return qemuAgentClientWithCredentials(address, pin, token)
+}
+
+func qemuAgentClient(address string) (*agentstate.AgentClient, error) {
+	if strings.TrimSpace(address) == "" {
+		return nil, fmt.Errorf("qemu agent endpoint is empty")
+	}
+	vmDir := qemuAgentVMDirForAddress(address)
+	token, err := qemuAgentTokenForVMDir(vmDir, false)
+	if err != nil {
+		return nil, fmt.Errorf("read qemu agent token: %w", err)
+	}
+	var pin string
+	if vmDir != "" {
+		pin, err = wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleDaemon)
+		if err != nil {
+			return nil, fmt.Errorf("read qemu agent tls pin: %w", err)
+		}
+	}
+	return qemuAgentClientWithCredentials(address, pin, token)
+}
+
+func qemuUserAgentClientWithCredentials(address, pin, token string) (*agentstate.UserAgentClient, error) {
 	if strings.TrimSpace(address) == "" {
 		return nil, fmt.Errorf("qemu user agent endpoint is empty")
 	}
-	client, err := agentstate.NewUserAgentClientWithDial(func(ctx context.Context) (net.Conn, error) {
+	dial := func(ctx context.Context) (net.Conn, error) {
 		var d net.Dialer
 		conn, err := d.DialContext(ctx, "tcp", address)
 		if err != nil {
 			return nil, fmt.Errorf("connect qemu windows user agent %s: %w", address, err)
 		}
 		return conn, nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	return client, nil
+	if strings.TrimSpace(pin) != "" {
+		return agentstate.NewUserAgentClientWithTLSAndBearerToken(dial, pin, token)
+	}
+	if strings.TrimSpace(token) != "" {
+		return agentstate.NewUserAgentClientWithBearerToken(dial, token)
+	}
+	return agentstate.NewUserAgentClientWithDial(dial)
+}
+
+func qemuUserAgentClientWithToken(address, token string) (*agentstate.UserAgentClient, error) {
+	return qemuUserAgentClientWithCredentials(address, "", token)
+}
+
+func qemuUserAgentClientForVMDir(vmDir string) (*agentstate.UserAgentClient, error) {
+	address := qemuUserAgentAddressForVMDir(vmDir)
+	if strings.TrimSpace(address) == "" {
+		return nil, fmt.Errorf("qemu user agent endpoint is empty")
+	}
+	token, err := qemuAgentTokenForVMDir(vmDir, true)
+	if err != nil {
+		return nil, fmt.Errorf("read qemu user agent token: %w", err)
+	}
+	pin, err := wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
+	if err != nil {
+		return nil, fmt.Errorf("read qemu user agent tls pin: %w", err)
+	}
+	return qemuUserAgentClientWithCredentials(address, pin, token)
+}
+
+func qemuUserAgentClient(address string) (*agentstate.UserAgentClient, error) {
+	if strings.TrimSpace(address) == "" {
+		return nil, fmt.Errorf("qemu user agent endpoint is empty")
+	}
+	vmDir := qemuAgentVMDirForAddress(address)
+	token, err := qemuAgentTokenForVMDir(vmDir, true)
+	if err != nil {
+		return nil, fmt.Errorf("read qemu user agent token: %w", err)
+	}
+	var pin string
+	if vmDir != "" {
+		pin, err = wintransport.ReadAgentPin(vmDir, wintransport.AgentRoleUser)
+		if err != nil {
+			return nil, fmt.Errorf("read qemu user agent tls pin: %w", err)
+		}
+	}
+	return qemuUserAgentClientWithCredentials(address, pin, token)
 }
 
 func qemuUserAgentExec(address string, args []string, env []string, timeout time.Duration) (string, string, int32, error) {

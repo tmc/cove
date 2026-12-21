@@ -299,6 +299,79 @@ func IsUserPath(p string) bool {
 	return false
 }
 
+// RouteForPlatform returns the appropriate route for op on the given guest
+// platform ("macos", "linux", or "windows").
+func RouteForPlatform(op, path, platform string) Route {
+	switch platform {
+	case PlatformLinux:
+		return RouteDaemon
+	case PlatformWindows:
+		return RouteForWindows(op, path)
+	default:
+		return RouteFor(op, path, false)
+	}
+}
+
+// RouteForWindows selects between the SYSTEM service (RouteDaemon, port 1024)
+// and the interactive desktop user task (RouteUser, port 1025) on Windows guests.
+func RouteForWindows(op, path string) Route {
+	switch op {
+	case "user-exec", "user-exec-stream", "user-exec-auto",
+		"clipboard-push", "clipboard-pull", "clipboard-sync-to-guest", "clipboard-sync-from-guest":
+		return RouteUser
+	case "ping", "info", "shutdown", "reboot", "sshd", "connect", "status", "mount-volumes":
+		return RouteDaemon
+	case "exec", "exec-stream", "read", "write", "cp":
+		if IsWindowsUserPath(path) {
+			return RouteUser
+		}
+		return RouteDaemon
+	}
+	return RouteDaemon
+}
+
+// IsWindowsUserPath reports whether p targets a specific interactive user's
+// profile under C:\Users\<name> (or /C:/Users/<name>, /c/Users/<name>).
+// Shared/system profiles (Public, Default, Default User, All Users) and system
+// directories (Windows, ProgramData, Program Files) stay on RouteDaemon.
+func IsWindowsUserPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	norm := strings.ReplaceAll(p, `\`, "/")
+	// Accept C:/Users/..., /C:/Users/..., /c/Users/...
+	if len(norm) >= 3 && norm[0] == '/' && isASCIIAlpha(norm[1]) && norm[2] == ':' {
+		norm = norm[3:]
+	} else if len(norm) >= 3 && norm[0] == '/' && isASCIIAlpha(norm[1]) && norm[2] == '/' {
+		norm = norm[2:]
+	} else if len(norm) >= 2 && isASCIIAlpha(norm[0]) && norm[1] == ':' {
+		norm = norm[2:]
+	} else {
+		return false
+	}
+	norm = strings.TrimPrefix(norm, "/")
+	lower := strings.ToLower(norm)
+	if !strings.HasPrefix(lower, "users/") {
+		return false
+	}
+	rest := norm[len("users/"):]
+	user, _, _ := strings.Cut(rest, "/")
+	userLower := strings.ToLower(strings.TrimSpace(user))
+	if userLower == "" {
+		return false
+	}
+	switch userLower {
+	case "public", "default", "default user", "all users":
+		return false
+	}
+	return true
+}
+
+func isASCIIAlpha(b byte) bool {
+	return ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
+}
+
 // tccProtectedHomeDirs lists the user-relative subdirectories that TCC's
 // Files and Folders / Full Disk Access policy gates even for root.
 var tccProtectedHomeDirs = []string{

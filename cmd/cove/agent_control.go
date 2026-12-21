@@ -81,10 +81,15 @@ func (s *ControlServer) Linux() bool { return linuxMode }
 // tests can stub it.
 func (s *ControlServer) Now() time.Time { return vmLifecycleClock.Now() }
 
-// DialAgent opens a vsock connection to the guest agent on port.
+// DialAgent opens a connection to the guest agent on port.
+// macOS and Linux guests use VZ vsock; Windows VZ guests use authenticated NAT TCP
+// because Apple VZ vsock does not provide a Windows guest listener.
 func (s *ControlServer) DialAgent(ctx context.Context, port uint32) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if s.Windows() {
+		return s.dialWindowsVZAgent(ctx, port)
 	}
 	return s.dialAgentPort(ctx, port, func() (net.Conn, error) {
 		mgr, err := NewVsockDeviceManager(s.vm, s.vmQueue)
@@ -1003,6 +1008,9 @@ func (s *ControlServer) handleAgentCopy(cmd *controlpb.AgentCopyCommand) *contro
 func (s *ControlServer) handleAgentCopyContext(parent context.Context, cmd *controlpb.AgentCopyCommand) *controlpb.ControlResponse {
 	if cmd.HostPath == "" || cmd.GuestPath == "" {
 		return &controlpb.ControlResponse{Error: "host_path and guest_path required"}
+	}
+	if s.Windows() {
+		return s.handleWindowsVZAgentCopy(parent, cmd)
 	}
 	cmd.GuestPath = s.expandGuestHome(cmd.GuestPath)
 	if cmd.GuestPath == "~" || strings.HasPrefix(cmd.GuestPath, "~/") {

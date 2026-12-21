@@ -47,6 +47,12 @@ func handleVerifyWithOutput(args []string, w io.Writer) error {
 	if len(args) > 0 && args[0] == "qemu" {
 		return handleDoctorQEMU(args[1:], w)
 	}
+	if len(args) > 0 && args[0] == "windows" {
+		return handleDoctorWindows(args[1:], w)
+	}
+	if len(args) > 0 && args[0] == "windows-vz" {
+		return handleDoctorWindowsVZ(args[1:], w)
+	}
 	if len(args) > 0 && args[0] == "tcc-preauth" {
 		return runPreAuth(args[1:])
 	}
@@ -226,11 +232,13 @@ func printVerifyUsage(w io.Writer, fs *flag.FlagSet) {
        cove doctor tcc-network-volumes [-vm name] [-enable|-disable]
        cove doctor clear-stale-locks [vm] [-n]
        cove doctor qemu [-json]
+       cove doctor windows-vz [-json]
 
 Diagnose VM health: provisioning, agent, and file ownership.
 
 Use cove doctor host before creating a first VM to check host readiness.
 Use cove doctor qemu before installing Windows with -windows-backend qemu.
+Use cove doctor windows-vz before experimenting with -windows-backend vz.
 
 When the VM is running, doctor checks via the control socket and guest agent.
 When stopped, it mounts the disk and inspects files directly.
@@ -253,6 +261,8 @@ Examples:
   cove doctor clear-stale-locks
   cove doctor qemu
   cove doctor qemu -json
+  cove doctor windows-vz
+  cove doctor windows-vz -json
   cove doctor -vm windows-qemu
   cove doctor
   cove doctor --fix

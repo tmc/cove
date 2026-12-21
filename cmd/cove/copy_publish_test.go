@@ -91,11 +91,40 @@ func TestCopyFileToHostFailure(t *testing.T) {
 
 func TestWindowsCopyPublishScript(t *testing.T) {
 	script := windowsCopyPublishScript(`C:\a'b`, `C:\dest`, false)
-	if strings.Contains(script, "Replace") || !strings.Contains(script, "[IO.File]::Move($src,$dst)") || !strings.Contains(script, "a''b") {
+	if strings.Contains(script, "Replace") || !strings.Contains(script, "[IO.File]::Move($src,$dst)") || !strings.Contains(script, "a''b") || !strings.Contains(script, "exit 17") {
 		t.Fatalf("unsafe no-overwrite script: %s", script)
 	}
 	if !strings.Contains(windowsCopyPublishScript("a", "b", true), "[IO.File]::Replace") {
 		t.Fatal("overwrite does not replace")
+	}
+}
+
+func TestWindowsCopyPublishError(t *testing.T) {
+	tests := []struct {
+		name      string
+		overwrite bool
+		exitCode  int
+		stderr    string
+		want      string
+	}{
+		{"success", false, 0, "", ""},
+		{"exists without force", false, windowsCopyExistsExitCode, "", `destination "/C:/dst.bin" already exists (use -f to overwrite)`},
+		{"other error without force", false, 1, "access denied\n", "cp publish: access denied"},
+		{"error with force", true, windowsCopyExistsExitCode, "replace failed\n", "cp publish: replace failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := windowsCopyPublishError("/C:/dst.bin", tt.overwrite, tt.exitCode, []byte(tt.stderr))
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("got error %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("got error %v, want %q", err, tt.want)
+			}
+		})
 	}
 }
 

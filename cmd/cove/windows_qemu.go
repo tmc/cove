@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/tmc/cove/internal/vmrun"
 	winsetup "github.com/tmc/cove/internal/windows"
+	"github.com/tmc/cove/internal/wintransport"
 )
 
 type windowsBackend string
@@ -75,6 +78,7 @@ func resolveWindowsBackend(mode, vmDir string, explicit bool) (windowsBackend, e
 }
 
 type windowsQEMUConfig struct {
+	NetworkSettings     *windowsNetworkSettings
 	QEMUPath            string
 	QEMUImgPath         string
 	EFICodePath         string
@@ -141,6 +145,11 @@ func installWindowsQEMUVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quo
 			fmt.Fprintf(os.Stderr, "warning: release run.lock: %v\n", releaseErr)
 		}
 	}()
+	diskPath := windowsQEMUResolvedDiskPath(rc.DiskPath, hc.VMDir)
+	if err := checkWindowsInstallDisk(diskPath); err != nil {
+		return err
+	}
+
 	noteVMRuntimePhase(hc.VMDir, "starting", "qemu-install-prepare")
 
 	saveHardwareConfig(hc.VMDir)
@@ -170,10 +179,20 @@ func installWindowsQEMUVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quo
 	if err != nil {
 		return fmt.Errorf("build windows vz-agent: %w", err)
 	}
-	provConfig, err := windowsQEMUProvisionConfigFromFlags(agentPath, cfg.AgentGuestPort, cfg.UserAgentGuestPort)
+	provConfig, err := windowsQEMUProvisionConfigFromFlags(hc.VMDir, agentPath, cfg.AgentGuestPort, cfg.UserAgentGuestPort)
 	if err != nil {
 		return err
 	}
+	creds, err := wintransport.EnsureAgentCredentials(hc.VMDir)
+	if err != nil {
+		return fmt.Errorf("ensure windows vz-agent credentials: %w", err)
+	}
+	provConfig.AgentDaemonToken = creds.Daemon.Token
+	provConfig.AgentUserToken = creds.User.Token
+	provConfig.AgentDaemonCertPEM = creds.Daemon.CertPEM
+	provConfig.AgentDaemonKeyPEM = creds.Daemon.KeyPEM
+	provConfig.AgentUserCertPEM = creds.User.CertPEM
+	provConfig.AgentUserKeyPEM = creds.User.KeyPEM
 	if cfg.EnableClipboard {
 		spiceTools, err := winsetup.EnsureWindowsSpiceGuestTools("")
 		if err != nil {
@@ -186,6 +205,7 @@ func installWindowsQEMUVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quo
 	if err != nil {
 		return fmt.Errorf("create windows autounattend ISO: %w", err)
 	}
+	defer os.Remove(autounattendISO)
 	virtioISO, err := winsetup.EnsureVirtIODriversISO("")
 	if err != nil {
 		return fmt.Errorf("ensure windows virtio drivers ISO: %w", err)
@@ -194,7 +214,6 @@ func installWindowsQEMUVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, quo
 	cfg.VirtioISOPath = virtioISO
 	cfg.AgentExecutablePath = agentPath
 	cfg.GuestUsername = provConfig.Username
-	cfg.GuestPassword = provConfig.Password
 
 	fmt.Printf("Configuring QEMU: %d CPUs, %d GB RAM\n", cfg.CPUCount, cfg.MemoryGB)
 	fmt.Printf("QEMU disk: %s\n", cfg.DiskPath)
@@ -296,13 +315,7 @@ func windowsQEMUConfigFromRun(rc vmrun.RunConfig, hc vmrun.HostConfig, install b
 	}
 
 	qemuDir := filepath.Join(hc.VMDir, "qemu")
-	diskPath := rc.DiskPath
-	if diskPath == "" {
-		diskPath = filepath.Join(hc.VMDir, "windows.qcow2")
-	}
-	if !filepath.IsAbs(diskPath) {
-		diskPath = filepath.Join(hc.VMDir, diskPath)
-	}
+	diskPath := windowsQEMUResolvedDiskPath(rc.DiskPath, hc.VMDir)
 
 	iso := ""
 	if install || rc.ISOPath != "" {
@@ -356,19 +369,18 @@ func windowsQEMUConfigFromRun(rc vmrun.RunConfig, hc vmrun.HostConfig, install b
 		cfg.VNCHost = "127.0.0.1"
 		cfg.VNCPort = int(port)
 	}
-	if agentForward, err := windowsQEMUAgentForwardConfig(rc.NetworkMode); err != nil {
+	settings, err := loadWindowsNetworkSettings(hc.VMDir)
+	if err != nil {
 		return windowsQEMUConfig{}, err
-	} else {
-		cfg.AgentHostAddress = agentForward.hostAddress
-		cfg.AgentHostPort = agentForward.hostPort
-		cfg.AgentGuestPort = agentForward.guestPort
 	}
-	if userAgentForward, err := windowsQEMUUserAgentForwardConfig(rc.NetworkMode); err != nil {
+	overrides := windowsNetworkFlags
+	overrides.NetworkSet = overrides.NetworkSet || flagWasProvided(flag.CommandLine, "network") || flagWasProvided(flag.CommandLine, "net")
+	settings, err = resolveWindowsNetworkSettings(settings, rc.NetworkMode, overrides)
+	if err != nil {
 		return windowsQEMUConfig{}, err
-	} else {
-		cfg.UserAgentHostAddress = userAgentForward.hostAddress
-		cfg.UserAgentHostPort = userAgentForward.hostPort
-		cfg.UserAgentGuestPort = userAgentForward.guestPort
+	}
+	if err := applyWindowsNetworkSettings(&cfg, settings); err != nil {
+		return windowsQEMUConfig{}, err
 	}
 	if err := os.Mkdir(qemuDir, 0755); err != nil && !os.IsExist(err) {
 		return windowsQEMUConfig{}, err
@@ -379,21 +391,20 @@ func windowsQEMUConfigFromRun(rc vmrun.RunConfig, hc vmrun.HostConfig, install b
 	return cfg, nil
 }
 
-func windowsQEMUProvisionConfigFromFlags(agentPath string, agentPort, userAgentPort int) (winsetup.ProvisionConfig, error) {
+func windowsQEMUProvisionConfigFromFlags(vmDir, agentPath string, agentPort, userAgentPort int) (winsetup.ProvisionConfig, error) {
 	cfg := winsetup.DefaultProvisionConfig()
 	if provisionUser != "" {
 		cfg.Username = provisionUser
-		if provisionPassword == "" {
-			pw, err := readPassword("Windows user password: ")
-			if err != nil {
-				return cfg, fmt.Errorf("read windows user password: %w", err)
-			}
-			provisionPassword = string(pw)
-			if provisionPassword == "" {
-				return cfg, fmt.Errorf("missing -provision-password")
-			}
-		}
+	}
+	if provisionPassword != "" {
 		cfg.Password = provisionPassword
+	} else {
+		pw, err := winsetup.EnsureProvisionPassword(vmDir)
+		if err != nil {
+			return cfg, fmt.Errorf("ensure windows user password: %w", err)
+		}
+		cfg.Password = pw
+		fmt.Printf("Windows account password saved in %s\n", winsetup.ProvisionPasswordPath(vmDir))
 	}
 	cfg.LocalAdmin = provisionAdmin
 	cfg.AgentExecutable = agentPath
@@ -403,24 +414,7 @@ func windowsQEMUProvisionConfigFromFlags(agentPath string, agentPort, userAgentP
 }
 
 func ensureWindowsQEMUAgentExecutable(vmDir string) (string, error) {
-	if err := requireVMDirectory(vmDir); err != nil {
-		return "", err
-	}
-	path := filepath.Join(vmDir, "qemu", "vz-agent-windows-arm64.exe")
-	if err := os.Mkdir(filepath.Dir(path), 0755); err != nil && !os.IsExist(err) {
-		return "", fmt.Errorf("create windows agent directory: %w", err)
-	}
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", agentBuildLDFlagsForOS("windows"), "-o", path, "./cmd/vz-agent")
-	cmd.Env = append(os.Environ(),
-		"GOOS=windows",
-		"GOARCH=arm64",
-		"CGO_ENABLED=0",
-	)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("go build ./cmd/vz-agent: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return path, nil
+	return resolveWindowsQEMUAgentExecutable(vmDir)
 }
 
 func findQEMUTool(envName, tool string) (string, error) {
@@ -501,11 +495,28 @@ func windowsQEMUDiskFormat(path string) string {
 	return "raw"
 }
 
-func ensureWindowsQEMUDisk(cfg windowsQEMUConfig) error {
-	if _, err := os.Stat(cfg.DiskPath); err == nil {
-		return nil
+func windowsQEMUResolvedDiskPath(path, vmDir string) string {
+	if path == "" {
+		return filepath.Join(vmDir, "windows.qcow2")
+	}
+	if !filepath.IsAbs(path) {
+		return filepath.Join(vmDir, path)
+	}
+	return path
+}
+
+func checkWindowsInstallDisk(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("refuse to install Windows onto existing disk %s; use cove run or choose a new disk path", path)
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat Windows QEMU disk image: %w", err)
+		return fmt.Errorf("stat Windows install disk: %w", err)
+	}
+	return nil
+}
+
+func ensureWindowsQEMUDisk(cfg windowsQEMUConfig) error {
+	if err := checkWindowsInstallDisk(cfg.DiskPath); err != nil {
+		return err
 	}
 	if err := requireVMDirectory(filepath.Dir(cfg.DiskPath)); err != nil {
 		return fmt.Errorf("create Windows QEMU disk directory: %w", err)
@@ -567,6 +578,10 @@ func ensureWindowsQEMUEFIVars(varsPath, templatePath string) error {
 }
 
 func runWindowsQEMU(cfg windowsQEMUConfig, install bool) error {
+	return runWindowsQEMUContext(context.Background(), cfg, install)
+}
+
+func runWindowsQEMUContext(ctx context.Context, cfg windowsQEMUConfig, install bool) error {
 	noteVMRuntimePhase(cfg.VMDir, "starting", "qemu-start")
 	args, err := windowsQEMUArgs(cfg)
 	if err != nil {
@@ -585,7 +600,8 @@ func runWindowsQEMU(cfg windowsQEMUConfig, install bool) error {
 	}
 	metadataPath := filepath.Join(filepath.Dir(cfg.MonitorSockPath), "metadata.json")
 	if err := writeWindowsQEMUMetadata(metadataPath, cfg, args); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: write QEMU metadata: %v\n", err)
+		noteVMRuntimePhase(cfg.VMDir, "error", "qemu-metadata")
+		return fmt.Errorf("write QEMU metadata: %w", err)
 	}
 	readmePath := filepath.Join(filepath.Dir(cfg.MonitorSockPath), "README")
 	if err := writeWindowsQEMUReadme(readmePath, cfg); err != nil {
@@ -596,7 +612,7 @@ func runWindowsQEMU(cfg windowsQEMUConfig, install bool) error {
 		fmt.Printf("QEMU serial log: %s\n", cfg.SerialOutput)
 	}
 
-	cmd := exec.Command(cfg.QEMUPath, args...)
+	cmd := exec.CommandContext(ctx, cfg.QEMUPath, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -616,7 +632,10 @@ func runWindowsQEMU(cfg windowsQEMUConfig, install bool) error {
 		fmt.Fprintf(os.Stderr, "warning: write QEMU process metadata: %v\n", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		done <- cmd.Wait()
+		close(done)
+	}()
 	if err := waitWindowsQEMUMonitor(cfg.MonitorSockPath, done, 5*time.Second); err != nil {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
@@ -630,7 +649,7 @@ func runWindowsQEMU(cfg windowsQEMUConfig, install bool) error {
 		noteVMRuntimePhase(cfg.VMDir, "error", "qemu-monitor")
 		return err
 	}
-	controlServer, err := startWindowsQEMUControlServer(context.Background(), cfg.VMDir)
+	controlServer, err := startWindowsQEMUControlServer(ctx, cfg.VMDir)
 	if err != nil {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
@@ -833,8 +852,8 @@ func windowsQEMUArgs(cfg windowsQEMUConfig) ([]string, error) {
 		args = append(args, "-nodefaults", "-vga", "none")
 	}
 	args = append(args,
-		"-drive", "if=pflash,format=raw,readonly=on,unit=0,file.locking=off,file="+cfg.EFICodePath,
-		"-drive", "if=pflash,format=raw,unit=1,file="+cfg.EFIVarsPath,
+		"-drive", "if=pflash,format=raw,readonly=on,unit=0,file.locking=off,file="+windowsQEMUOptionValue(cfg.EFICodePath),
+		"-drive", "if=pflash,format=raw,unit=1,file="+windowsQEMUOptionValue(cfg.EFIVarsPath),
 	)
 	args = append(args, displayArgs...)
 	inputArgs, err := windowsQEMUInputDeviceArgs(cfg.InputDevice)
@@ -845,7 +864,7 @@ func windowsQEMUArgs(cfg windowsQEMUConfig) ([]string, error) {
 	args = append(args,
 		"-object", "rng-random,id=rng0,filename=/dev/urandom",
 		"-device", "virtio-rng-pci,rng=rng0",
-		"-drive", fmt.Sprintf("if=none,id=hd0,format=%s,file=%s", cfg.DiskFormat, cfg.DiskPath),
+		"-drive", fmt.Sprintf("if=none,id=hd0,format=%s,file=%s", cfg.DiskFormat, windowsQEMUOptionValue(cfg.DiskPath)),
 		"-device", "nvme,drive=hd0,serial=covewindows001,bootindex=2",
 	)
 	if cfg.EnableClipboard {
@@ -853,7 +872,7 @@ func windowsQEMUArgs(cfg windowsQEMUConfig) ([]string, error) {
 	}
 	if cfg.ISOPath != "" {
 		args = append(args,
-			"-drive", "if=none,id=cd0,format=raw,media=cdrom,readonly=on,file="+cfg.ISOPath,
+			"-drive", "if=none,id=cd0,format=raw,media=cdrom,readonly=on,file="+windowsQEMUOptionValue(cfg.ISOPath),
 			"-device", "usb-storage,drive=cd0,bootindex=1",
 		)
 	}
@@ -862,7 +881,7 @@ func windowsQEMUArgs(cfg windowsQEMUConfig) ([]string, error) {
 			return nil, fmt.Errorf("stat Windows VirtIO ISO: %w", err)
 		}
 		args = append(args,
-			"-drive", "if=none,id=virtio0,format=raw,media=cdrom,readonly=on,file="+cfg.VirtioISOPath,
+			"-drive", "if=none,id=virtio0,format=raw,media=cdrom,readonly=on,file="+windowsQEMUOptionValue(cfg.VirtioISOPath),
 			"-device", "usb-storage,drive=virtio0",
 		)
 	}
@@ -871,7 +890,7 @@ func windowsQEMUArgs(cfg windowsQEMUConfig) ([]string, error) {
 			return nil, fmt.Errorf("stat Windows autounattend ISO: %w", err)
 		}
 		args = append(args,
-			"-drive", "if=none,id=oemdrv0,format=raw,media=cdrom,readonly=on,file="+cfg.AutounattendISOPath,
+			"-drive", "if=none,id=oemdrv0,format=raw,media=cdrom,readonly=on,file="+windowsQEMUOptionValue(cfg.AutounattendISOPath),
 			"-device", "usb-storage,drive=oemdrv0",
 		)
 	}
@@ -892,6 +911,10 @@ func windowsQEMUArgs(cfg windowsQEMUConfig) ([]string, error) {
 		args = append(args, "-display", "cocoa,zoom-to-fit=on,show-cursor=on")
 	}
 	return args, nil
+}
+
+func windowsQEMUOptionValue(s string) string {
+	return strings.ReplaceAll(s, ",", ",,")
 }
 
 func windowsQEMUClipboardArgs() []string {
@@ -1032,64 +1055,6 @@ func windowsQEMUMachineArg(memoryGB uint64) string {
 	return "virt,accel=hvf,highmem=off"
 }
 
-type windowsQEMUAgentForward struct {
-	hostAddress string
-	hostPort    int
-	guestPort   int
-}
-
-func windowsQEMUAgentForwardConfig(networkMode string) (windowsQEMUAgentForward, error) {
-	if strings.EqualFold(strings.TrimSpace(networkMode), "none") {
-		return windowsQEMUAgentForward{}, nil
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("COVE_QEMU_AGENT_FORWARD"))) {
-	case "0", "false", "no", "off":
-		return windowsQEMUAgentForward{}, nil
-	}
-	guestPort := windowsQEMUEnvInt("COVE_QEMU_AGENT_GUEST_PORT", 1024)
-	hostPort := windowsQEMUEnvInt("COVE_QEMU_AGENT_HOST_PORT", 0)
-	var err error
-	if hostPort == 0 {
-		hostPort, err = pickFreeLocalTCPPort()
-		if err != nil {
-			return windowsQEMUAgentForward{}, err
-		}
-	}
-	return windowsQEMUAgentForward{
-		hostAddress: "127.0.0.1",
-		hostPort:    hostPort,
-		guestPort:   guestPort,
-	}, nil
-}
-
-func windowsQEMUUserAgentForwardConfig(networkMode string) (windowsQEMUAgentForward, error) {
-	if strings.EqualFold(strings.TrimSpace(networkMode), "none") {
-		return windowsQEMUAgentForward{}, nil
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("COVE_QEMU_AGENT_FORWARD"))) {
-	case "0", "false", "no", "off":
-		return windowsQEMUAgentForward{}, nil
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("COVE_QEMU_USER_AGENT_FORWARD"))) {
-	case "0", "false", "no", "off":
-		return windowsQEMUAgentForward{}, nil
-	}
-	guestPort := windowsQEMUEnvInt("COVE_QEMU_USER_AGENT_GUEST_PORT", 1025)
-	hostPort := windowsQEMUEnvInt("COVE_QEMU_USER_AGENT_HOST_PORT", 0)
-	var err error
-	if hostPort == 0 {
-		hostPort, err = pickFreeLocalTCPPort()
-		if err != nil {
-			return windowsQEMUAgentForward{}, err
-		}
-	}
-	return windowsQEMUAgentForward{
-		hostAddress: "127.0.0.1",
-		hostPort:    hostPort,
-		guestPort:   guestPort,
-	}, nil
-}
-
 func pickFreeLocalTCPPort() (int, error) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1192,6 +1157,7 @@ func windowsQEMUSerialArgs(cfg windowsQEMUConfig) []string {
 }
 
 type windowsQEMUMetadata struct {
+	NetworkMode          string   `json:"networkMode,omitempty"`
 	Backend              string   `json:"backend"`
 	QEMUPath             string   `json:"qemuPath"`
 	QEMUVersion          string   `json:"qemuVersion,omitempty"`
@@ -1260,7 +1226,13 @@ func writeWindowsQEMUProcessMetadata(path string, metadata windowsQEMUProcessMet
 }
 
 func writeWindowsQEMUMetadata(path string, cfg windowsQEMUConfig, args []string) error {
+	if cfg.NetworkSettings != nil {
+		if err := saveWindowsNetworkSettings(cfg.VMDir, *cfg.NetworkSettings); err != nil {
+			return err
+		}
+	}
 	metadata := windowsQEMUMetadata{
+		NetworkMode:          cfg.NetworkMode,
 		Backend:              "qemu-hvf",
 		QEMUPath:             cfg.QEMUPath,
 		QEMUVersion:          windowsQEMUVersion(cfg.QEMUPath),
@@ -1280,7 +1252,6 @@ func writeWindowsQEMUMetadata(path string, cfg windowsQEMUConfig, args []string)
 		VNCEndpoint:          windowsQEMUVNCEndpoint(cfg),
 		VNCURL:               windowsQEMUVNCURL(cfg),
 		GuestUsername:        cfg.GuestUsername,
-		GuestPassword:        cfg.GuestPassword,
 		AutounattendISOPath:  cfg.AutounattendISOPath,
 		VirtioISOPath:        cfg.VirtioISOPath,
 		SpiceGuestToolsPath:  cfg.SpiceGuestToolsPath,
@@ -1367,7 +1338,7 @@ Display experiment:
 		cfg.EnableClipboard,
 		windowsQEMUVNCEndpoint(cfg),
 		cfg.GuestUsername,
-		cfg.GuestPassword,
+		"stored in " + winsetup.ProvisionPasswordPath(cfg.VMDir) + " (0600)",
 		cfg.SMBSharedDirectory,
 		cfg.SerialOutput,
 		cfg.EFIVarsPath,
@@ -1452,4 +1423,132 @@ func writeWindowsQEMUCommand(path, qemuPath string, args []string) error {
 		return err
 	}
 	return os.Chmod(path, 0700)
+}
+
+const (
+	windowsQEMUAgentDaemonTokenFile = "agent-daemon.token"
+	windowsQEMUAgentUserTokenFile   = "agent-user.token"
+	windowsQEMUAgentTokenMinLen     = 32
+)
+
+func windowsQEMUAgentDaemonTokenPath(vmDir string) string {
+	if vmDir == "" {
+		return ""
+	}
+	return filepath.Join(vmDir, "qemu", windowsQEMUAgentDaemonTokenFile)
+}
+
+func windowsQEMUAgentUserTokenPath(vmDir string) string {
+	if vmDir == "" {
+		return ""
+	}
+	return filepath.Join(vmDir, "qemu", windowsQEMUAgentUserTokenFile)
+}
+
+func ensureWindowsQEMUAgentTokens(vmDir string) (daemonToken, userToken string, err error) {
+	if vmDir == "" {
+		return "", "", fmt.Errorf("vm dir is empty")
+	}
+	qemuDir := filepath.Join(vmDir, "qemu")
+	if err := os.MkdirAll(qemuDir, 0755); err != nil {
+		return "", "", fmt.Errorf("create qemu dir: %w", err)
+	}
+	daemonToken, err = ensureWindowsQEMUAgentTokenFile(windowsQEMUAgentDaemonTokenPath(vmDir))
+	if err != nil {
+		return "", "", fmt.Errorf("daemon token: %w", err)
+	}
+	userToken, err = ensureWindowsQEMUAgentTokenFile(windowsQEMUAgentUserTokenPath(vmDir))
+	if err != nil {
+		return "", "", fmt.Errorf("user token: %w", err)
+	}
+	if daemonToken == userToken {
+		return "", "", fmt.Errorf("daemon and user agent tokens must be distinct")
+	}
+	return daemonToken, userToken, nil
+}
+
+func readWindowsQEMUAgentDaemonToken(vmDir string) (string, error) {
+	if vmDir == "" {
+		return "", os.ErrNotExist
+	}
+	if tok, err := readWindowsQEMUAgentTokenFile(wintransport.AgentTokenPath(vmDir, wintransport.AgentRoleDaemon)); err == nil || !os.IsNotExist(err) {
+		return tok, err
+	}
+	return readWindowsQEMUAgentTokenFile(windowsQEMUAgentDaemonTokenPath(vmDir))
+}
+
+func readWindowsQEMUAgentUserToken(vmDir string) (string, error) {
+	if vmDir == "" {
+		return "", os.ErrNotExist
+	}
+	if tok, err := readWindowsQEMUAgentTokenFile(wintransport.AgentTokenPath(vmDir, wintransport.AgentRoleUser)); err == nil || !os.IsNotExist(err) {
+		return tok, err
+	}
+	return readWindowsQEMUAgentTokenFile(windowsQEMUAgentUserTokenPath(vmDir))
+}
+
+func ensureWindowsQEMUAgentTokenFile(path string) (string, error) {
+	token, err := readWindowsQEMUAgentTokenFile(path)
+	if err == nil {
+		return token, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate token: %w", err)
+	}
+	token = hex.EncodeToString(raw[:])
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agent-token-*")
+	if err != nil {
+		return "", fmt.Errorf("create temp token file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("chmod temp token file: %w", err)
+	}
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("write temp token file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close temp token file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return "", fmt.Errorf("install token file: %w", err)
+	}
+	cleanup = false
+	return token, nil
+}
+
+func readWindowsQEMUAgentTokenFile(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(string(data))
+	if len(token) < windowsQEMUAgentTokenMinLen {
+		return "", fmt.Errorf("invalid agent token in %s: must be at least %d characters", path, windowsQEMUAgentTokenMinLen)
+	}
+	for i := 0; i < len(token); i++ {
+		if token[i] <= 0x20 || token[i] >= 0x7f {
+			return "", fmt.Errorf("invalid agent token in %s: contains whitespace or non-ASCII characters", path)
+		}
+	}
+	return token, nil
 }

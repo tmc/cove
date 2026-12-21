@@ -173,6 +173,27 @@ func (b *AgentBridge) GetUserAgent() (*agentstate.UserAgentClient, error) {
 	return b.GetUserAgentContext(b.defaultContext())
 }
 
+func (b *AgentBridge) isWindows() bool {
+	if b.host == nil {
+		return false
+	}
+	wh, ok := b.host.(WindowsAgentHost)
+	return ok && wh.Windows()
+}
+
+func (b *AgentBridge) userAgentProbeArgs() []string {
+	if b.isWindows() {
+		return []string{"cmd.exe", "/d", "/c", "exit", "0"}
+	}
+	return []string{"/usr/bin/true"}
+}
+
+func (b *AgentBridge) notifyDisconnect() {
+	if obs, ok := b.host.(AgentDisconnectObserver); ok {
+		obs.OnAgentDisconnect()
+	}
+}
+
 // GetUserAgentContext bounds lock acquisition and RPCs by the caller budget.
 // Native VM state observation remains synchronous.
 func (b *AgentBridge) GetUserAgentContext(parent context.Context) (*agentstate.UserAgentClient, error) {
@@ -187,6 +208,8 @@ func (b *AgentBridge) GetUserAgentContext(parent context.Context) (*agentstate.U
 		return nil, err
 	}
 
+	probeArgs := b.userAgentProbeArgs()
+
 	if err := b.lockAgentContext(parent, true); err != nil {
 		return nil, err
 	}
@@ -194,7 +217,7 @@ func (b *AgentBridge) GetUserAgentContext(parent context.Context) (*agentstate.U
 		b.mu.RUnlock()
 		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 		defer cancel()
-		if _, err := ua.UserExec(ctx, []string{"/usr/bin/true"}, nil, ""); err == nil {
+		if _, err := ua.UserExec(ctx, probeArgs, nil, ""); err == nil {
 			return ua, nil
 		}
 	} else {
@@ -208,7 +231,7 @@ func (b *AgentBridge) GetUserAgentContext(parent context.Context) (*agentstate.U
 	if b.userAgent != nil {
 		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 		defer cancel()
-		if _, err := b.userAgent.UserExec(ctx, []string{"/usr/bin/true"}, nil, ""); err == nil {
+		if _, err := b.userAgent.UserExec(ctx, probeArgs, nil, ""); err == nil {
 			return b.userAgent, nil
 		}
 		if err := parent.Err(); err != nil {
@@ -235,6 +258,8 @@ func (b *AgentBridge) connectUserAgentLockedContext(parent context.Context) erro
 	}
 	if err := b.connectUserAgentPortLockedContext(parent); err == nil {
 		return nil
+	} else if b.isWindows() {
+		return fmt.Errorf("windows user agent unavailable (requires an active interactive user logon session): %w", err)
 	} else if b.host != nil && b.host.Linux() {
 		return err
 	} else {
@@ -257,22 +282,34 @@ func (b *AgentBridge) connectUserAgentPortLocked() error {
 }
 
 func (b *AgentBridge) connectUserAgentPortLockedContext(parent context.Context) error {
-	client, err := agentstate.NewUserAgentClientWithDial(func(ctx context.Context) (net.Conn, error) {
+	dial := func(ctx context.Context) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		conn, err := b.host.DialAgent(ctx, agentstate.UserPort)
 		if err != nil {
+			if b.isWindows() {
+				return nil, fmt.Errorf("connect windows user agent port %d: %w", agentstate.UserPort, err)
+			}
 			return nil, fmt.Errorf("connect user agent port %d: %w (user agent may not be running; check /tmp/vz-agent-user.log inside the vm)", agentstate.UserPort, err)
 		}
 		return conn, nil
-	})
+	}
+	var (
+		client *agentstate.UserAgentClient
+		err    error
+	)
+	if factory, ok := b.host.(AgentClientFactory); ok {
+		client, err = factory.NewUserAgentClient(dial)
+	} else {
+		client, err = agentstate.NewUserAgentClientWithDial(dial)
+	}
 	if err != nil {
 		return fmt.Errorf("user agent client: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	if _, err := client.UserExec(ctx, []string{"/usr/bin/true"}, nil, ""); err != nil {
+	if _, err := client.UserExec(ctx, b.userAgentProbeArgs(), nil, ""); err != nil {
 		client.Close()
 		return err
 	}
@@ -418,7 +455,7 @@ func (b *AgentBridge) connectAgentLockedContext(parent context.Context) error {
 		return nil
 	}
 
-	client, err := agentstate.NewAgentClientWithDial(func(ctx context.Context) (net.Conn, error) {
+	dial := func(ctx context.Context) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -427,10 +464,22 @@ func (b *AgentBridge) connectAgentLockedContext(parent context.Context) error {
 		}
 		conn, err := b.host.DialAgent(ctx, agentstate.DaemonPort)
 		if err != nil {
+			if b.isWindows() {
+				return nil, fmt.Errorf("connect windows daemon agent: %w", err)
+			}
 			return nil, fmt.Errorf("connect agent: %w (guest may still be booting; check /var/log/vz-agent.log inside the vm)", err)
 		}
 		return conn, nil
-	})
+	}
+	var (
+		client *agentstate.AgentClient
+		err    error
+	)
+	if factory, ok := b.host.(AgentClientFactory); ok {
+		client, err = factory.NewDaemonAgentClient(dial)
+	} else {
+		client, err = agentstate.NewAgentClientWithDial(dial)
+	}
 	if err != nil {
 		return fmt.Errorf("agent client: %w", err)
 	}
@@ -451,6 +500,7 @@ func (b *AgentBridge) connectAgentLockedContext(parent context.Context) error {
 func (b *AgentBridge) ForceReconnect() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.notifyDisconnect()
 	b.MarkAgentReconnecting("explicit reconnect")
 	b.healthMu.Lock()
 	b.health.UserStatus = "unknown"
@@ -561,6 +611,7 @@ func (b *AgentBridge) healthCheckOnce(ctx context.Context, failCount *int) {
 		return
 	}
 	*failCount++
+	b.notifyDisconnect()
 	b.MarkAgentReconnecting(fmt.Sprintf("ping failed (attempt %d)", *failCount))
 	if b.agent != nil {
 		b.agent.Close()
@@ -704,8 +755,12 @@ func (b *AgentBridge) healthCheckUserAgent(ctx context.Context) {
 		b.recordUserProbe(generation, false)
 		return
 	}
+	probe := []string{"true"}
+	if b.isWindows() {
+		probe = b.userAgentProbeArgs()
+	}
 	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	result, err := ua.UserExec(pingCtx, []string{"true"}, nil, "")
+	result, err := ua.UserExec(pingCtx, probe, nil, "")
 	cancel()
 	b.recordUserProbe(generation, err == nil && result != nil && result.ExitCode == 0)
 }

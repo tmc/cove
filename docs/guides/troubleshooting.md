@@ -229,6 +229,12 @@ Window frame is saved per-VM. If the saved position is off-screen (e.g., externa
 
 Delete the saved frame and restart. The frame autosave is handled by NSWindow and stored in macOS user defaults.
 
+### Windows Backend and Display Issues
+
+- **QEMU/HVF (`-windows-backend qemu`, Beta, recommended)**: run `cove doctor qemu` to verify QEMU, EFI firmware, and VirtIO drivers. Start with `-vnc :5901` if `cove gui -vm <name> status` reports `qemu-cocoa-or-headless`, then open the Cove viewer with `cove gui -vm <name> open`.
+- **Apple VZ (`-windows-backend vz`, research-only)**: run `cove doctor windows-vz` to check host entitlements, PMU selector support, and the Windows GOP shim. Use `cove vz-display -vm <name>` (not `cove gui open`) for the display viewer.
+- See the [Windows guide](./windows.md) for full backend setup and troubleshooting.
+
 ## Debugging
 
 ### First Support Bundle
