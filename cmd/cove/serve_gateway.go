@@ -78,13 +78,17 @@ func (g *Gateway) Start(addr string) (net.Listener, error) {
 		ln.Close()
 		return nil, err
 	}
-	go g.watch()
 	return ln, nil
 }
 
 func (g *Gateway) startWatcher() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	select {
+	case <-g.stop:
+		return fmt.Errorf("gateway stopped")
+	default:
+	}
 	if g.watcher != nil {
 		return nil
 	}
@@ -103,17 +107,18 @@ func (g *Gateway) startWatcher() error {
 	}
 	g.watcher = watcher
 	g.watchCancel = cancel
+	go g.watch(watcher)
 	return nil
 }
 
 // Stop shuts down the FSEvents watcher and watch goroutine.
 func (g *Gateway) Stop() {
+	g.mu.Lock()
 	select {
 	case <-g.stop:
 	default:
 		close(g.stop)
 	}
-	g.mu.Lock()
 	cancel := g.watchCancel
 	watcher := g.watcher
 	g.watchCancel = nil
@@ -128,15 +133,8 @@ func (g *Gateway) Stop() {
 }
 
 // watch drives route hot-add/remove via macOS FSEvents batches.
-func (g *Gateway) watch() {
-	if g.watcher == nil {
-		if err := g.startWatcher(); err != nil {
-			return
-		}
-	}
-	g.mu.RLock()
-	events := g.watcher.Events()
-	g.mu.RUnlock()
+func (g *Gateway) watch(watcher *fswatch.Watcher) {
+	events := watcher.Events()
 	for {
 		select {
 		case batch, ok := <-events:
