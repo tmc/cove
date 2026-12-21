@@ -1307,20 +1307,7 @@ func installWindowsEFIBootShim(mount, shimPath string) error {
 }
 
 func defaultWindowsGOPShimPath() string {
-	if p := os.Getenv("COVE_WINDOWS_GOP_SHIM"); p != "" {
-		return p
-	}
-	candidates := []string{
-		filepath.Join(vmconfig.CacheDir(), "INSTALLED.EFI"),
-		filepath.Join(vmconfig.CacheDir(), "SHIM.EFI"),
-		filepath.Join(vmconfig.StateDir(), "windows-tools", "INSTALLED.EFI"),
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c
-		}
-	}
-	return ""
+	return resolveWindowsGOPShimPath()
 }
 
 func installWindowsGOPShim(mount, shimPath string) error {

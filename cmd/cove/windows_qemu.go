@@ -414,20 +414,7 @@ func windowsQEMUProvisionConfigFromFlags(vmDir, agentPath string, agentPort, use
 }
 
 func ensureWindowsQEMUAgentExecutable(vmDir string) (string, error) {
-	if err := requireVMDirectory(vmDir); err != nil {
-		return "", err
-	}
-	path := filepath.Join(vmDir, "qemu", "vz-agent-windows-arm64.exe")
-	if err := os.Mkdir(filepath.Dir(path), 0755); err != nil && !os.IsExist(err) {
-		return "", fmt.Errorf("create windows agent directory: %w", err)
-	}
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", agentBuildLDFlagsForOS("windows"), "-o", path, "./cmd/vz-agent")
-	cmd.Env = agentBuildEnv("windows", "arm64", os.Getenv("COVE_SRC") == "" && coveModuleVersion() != "")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("go build ./cmd/vz-agent: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return path, nil
+	return resolveWindowsQEMUAgentExecutable(vmDir)
 }
 
 func findQEMUTool(envName, tool string) (string, error) {
