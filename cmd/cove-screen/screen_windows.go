@@ -19,7 +19,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"github.com/tmc/cove/internal/winclipboard"
@@ -839,8 +838,14 @@ func pressKey(key uint16) error {
 }
 
 func typeText(text string) error {
-	for _, c := range utf16.Encode([]rune(text)) {
-		events := [2]keyInput{{Type: 1, Scan: c, Flags: 4}, {Type: 1, Scan: c, Flags: 6}}
+	for _, step := range encodeUnicodeTextSteps(text) {
+		if step.virtualKey != 0 {
+			if err := pressKey(step.virtualKey); err != nil {
+				return err
+			}
+			continue
+		}
+		events := [2]keyInput{{Type: 1, Scan: step.utf16Unit, Flags: 4}, {Type: 1, Scan: step.utf16Unit, Flags: 6}}
 		n, _, err := user.NewProc("SendInput").Call(2, uintptr(unsafe.Pointer(&events[0])), unsafe.Sizeof(events[0]))
 		runtime.KeepAlive(events)
 		if n != 2 {
