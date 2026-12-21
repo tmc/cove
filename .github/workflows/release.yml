@@ -45,5 +45,20 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Windows ARM64 build, vet and test compilation
+        env:
+          GOOS: windows
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+        run: |
+          go build ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio ./internal/winclipboard
+          go vet ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio ./internal/winclipboard
+          go test -c -o "$RUNNER_TEMP/" ./cmd/vz-agent ./cmd/cove-screen ./cmd/cove-audio
+
+      - name: Race tests
+        run: |
+          go test -race ./agentsandbox ./internal/... ./cmd/cove-screen ./cmd/cove-windows-tools ./cmd/vz-agent ./cmd/cove-audio
+          go test -race ./cmd/cove -run 'Test(VZDisplay|VZLaunch|WindowsMachineIdentifier|CloneVMWindows|Screenshot|Headless|GUI)'
+
       - name: Test
         run: go test ./... -count=1
