@@ -21,6 +21,13 @@ var drivers = map[string]string{
 	"vioser.inf": "7439107c135f907df51b90ff9b01b5481e58c385b81e22d9e6a38ca13853e9e4",
 	"vioser.sys": "39ff131b725a0a205167fe3f21ded00e28364df8ca3dc945f4e8dc5ae0531aea",
 }
+var displayDrivers = map[string]string{
+	"vgpusrv.exe":  "c2ab8bca3a43cea0c88164651cac9434882196c080b95fa11768d094c17b81f4",
+	"viogpuap.exe": "02cb20cb8c57cd1dc7ee8c70ea3730f43a253b5e04777ed1ade9a9b32fd30509",
+	"viogpudo.cat": "d7d5e7780fe49916219af92655da034f8932a0afce42ca225aebf82e7a4b50df",
+	"viogpudo.inf": "607807df94a903b6903cb14f9502d8c0ed05c3811eb4d1cee173ecc6d45dbf43",
+	"viogpudo.sys": "e79d2b0c0d68f8b3033d9cc7006940876512e00bed99c370bae93312eac78ce3",
+}
 var agents = map[string]string{
 	"vdagent.exe":   "cc5167af34bf5d6dc594e85d0c309af64c1e22b9f1297a5ef69ca99a403c479a",
 	"vdservice.exe": "4862a0ecd865c3f9ede015df4639ab97a4a166a0580e0644ab2f42052b629060",
@@ -38,7 +45,7 @@ func main() {
 	log.SetPrefix("cove-windows-tools: ")
 	var o options
 	flag.StringVar(&o.vioser, "vioser", "", "directory with virtio-win 0.1.285 w11/ARM64 vioser files")
-	flag.StringVar(&o.virtioISO, "virtio-iso", "", "local virtio-win 0.1.285 ISO instead of -vioser")
+	flag.StringVar(&o.virtioISO, "virtio-iso", "", "local virtio-win 0.1.285 ISO for serial and optional display drivers instead of -vioser")
 	flag.StringVar(&o.spice, "spice", "", "directory with ARM64 vdservice.exe and vdagent.exe from UTM guest tools 0.1.276")
 	flag.StringVar(&o.utmISO, "utm-iso", "", "local UTM guest tools 0.1.276 ISO instead of -spice (requires 7z)")
 	flag.StringVar(&o.audio, "audio", "", "optional local ARM64 cove-audio.exe to include without installing")
@@ -59,21 +66,13 @@ func payload(o options) (map[string][]byte, error) {
 		return nil, fmt.Errorf("specify exactly one of -spice or -utm-iso and one of -vioser or -virtio-iso")
 	}
 	files := map[string][]byte{"install.ps1": []byte(strings.ReplaceAll(install, "\n", "\r\n"))}
-	for name, want := range drivers {
-		var data []byte
-		var err error
-		if o.virtioISO != "" {
-			data, err = exec.Command("/usr/bin/bsdtar", "-xOf", o.virtioISO, "vioserial/w11/ARM64/"+name).Output()
-		} else {
-			data, err = os.ReadFile(filepath.Join(o.vioser, name))
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", name, err)
-		}
-		if err := verify(name, data, want); err != nil {
+	if err := addDrivers(files, o, "vioserial", drivers); err != nil {
+		return nil, err
+	}
+	if o.virtioISO != "" {
+		if err := addDrivers(files, o, "viogpudo", displayDrivers); err != nil {
 			return nil, err
 		}
-		files[name] = data
 	}
 	if o.utmISO != "" {
 		dir, err := os.MkdirTemp("", "cove-spice-")
@@ -114,6 +113,26 @@ func payload(o options) (map[string][]byte, error) {
 		files["cove-"+name+".exe"] = data
 	}
 	return files, nil
+}
+
+func addDrivers(files map[string][]byte, o options, device string, pins map[string]string) error {
+	for name, want := range pins {
+		var data []byte
+		var err error
+		if o.virtioISO != "" {
+			data, err = exec.Command("/usr/bin/bsdtar", "-xOf", o.virtioISO, device+"/w11/ARM64/"+name).Output()
+		} else {
+			data, err = os.ReadFile(filepath.Join(o.vioser, name))
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", name, err)
+		}
+		if err := verify(name, data, want); err != nil {
+			return err
+		}
+		files[name] = data
+	}
+	return nil
 }
 
 func extractAgents(iso, dir string) error {

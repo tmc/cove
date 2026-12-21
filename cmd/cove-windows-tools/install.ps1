@@ -1,16 +1,25 @@
 #Requires -RunAsAdministrator
-param([switch]$Clipboard)
+param([switch]$Clipboard, [switch]$Display)
 
 $ErrorActionPreference = 'Stop'
 if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
     throw 'Run this script in native ARM64 PowerShell.'
 }
-if ((Get-AuthenticodeSignature (Join-Path $PSScriptRoot 'vioser.cat')).Status -ne 'Valid') {
-    throw 'Invalid VirtIO serial catalog signature.'
+$drivers = @('vioser')
+if ($Display) {
+    $drivers += 'viogpudo'
 }
-& "$env:SystemRoot\System32\pnputil.exe" /add-driver (Join-Path $PSScriptRoot 'vioser.inf') /install
-if ($LASTEXITCODE -ne 0) {
-    throw "pnputil returned $LASTEXITCODE"
+foreach ($name in $drivers) {
+    $catalog = Join-Path $PSScriptRoot "$name.cat"
+    if ((Get-AuthenticodeSignature $catalog).Status -ne 'Valid') {
+        throw "Missing or invalid $name catalog. Build the image with -virtio-iso."
+    }
+}
+foreach ($name in $drivers) {
+    & "$env:SystemRoot\System32\pnputil.exe" /add-driver (Join-Path $PSScriptRoot "$name.inf") /install
+    if ($LASTEXITCODE -ne 0) {
+        throw "pnputil returned $LASTEXITCODE for $name"
+    }
 }
 
 if ($Clipboard) {

@@ -98,3 +98,16 @@ func TestUnverifiedISO(t *testing.T) {
 		t.Fatalf("unexpected intermediate file: %v", err)
 	}
 }
+
+func TestDisplayDrivers(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "viogpudo.inf")
+	if err := os.WriteFile(file, []byte("modified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string][]byte)
+	err := addDrivers(files, options{vioser: dir}, "viogpudo", map[string]string{"viogpudo.inf": displayDrivers["viogpudo.inf"]})
+	if err == nil || !strings.Contains(err.Error(), "SHA-256") || len(files) != 0 {
+		t.Fatalf("modified driver: files=%v, err=%v", files, err)
+	}
+}
