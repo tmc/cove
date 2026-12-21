@@ -309,11 +309,17 @@ func TestWindowsAgentUpgradeScript(t *testing.T) {
 		1025,
 		"check-pairs", "digest",
 	)
-	if strings.Index(script, "check-pairs") > strings.Index(script, "Stop-ScheduledTask") {
-		t.Fatal("TLS checked after shutdown")
+	for _, check := range []string{
+		"check-pairs",
+		`& icacls.exe $New /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${TaskUser}:(RX)"`,
+		"if ($LASTEXITCODE -ne 0) { throw 'cannot grant user agent execute access' }",
+	} {
+		if i := strings.Index(script, check); i < 0 || i > strings.Index(script, "Stop-ScheduledTask") {
+			t.Errorf("missing preflight step %q before shutdown", check)
+		}
 	}
 	for _, want := range []string{
-		"check-pairs", "Get-FileHash -LiteralPath $New",
+		"Get-FileHash -LiteralPath $New",
 		`-tls-cert-file "' + $DaemonCert + '" -tls-key-file "' + $DaemonKey`,
 		`-tls-cert-file "' + $UserCert + '" -tls-key-file "' + $UserKey`,
 		"Stop-ScheduledTask -TaskName 'cove-vz-agent-user'",
