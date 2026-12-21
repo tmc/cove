@@ -141,10 +141,10 @@ func installCaptureService(dir, digest string) error {
 	}
 	defer s.Close()
 	if err := hardenServiceDACL(s.Handle); err != nil {
-		return fmt.Errorf("harden capture service permissions: %w", err)
+		return errors.Join(fmt.Errorf("harden capture service permissions: %w", err), s.Delete())
 	}
 	if err := hardenPushURL(dir); err != nil {
-		return fmt.Errorf("harden PUSH.URL permissions: %w", err)
+		return errors.Join(fmt.Errorf("harden PUSH.URL permissions: %w", err), s.Delete())
 	}
 	return nil
 }
