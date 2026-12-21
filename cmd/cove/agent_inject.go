@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/tmc/cove/internal/wintransport"
 	"io"
 	"net"
 	"os"
@@ -38,6 +37,7 @@ import (
 	"github.com/tmc/apple/x/codesign"
 
 	agentstate "github.com/tmc/cove/internal/agent"
+	"github.com/tmc/cove/internal/wintransport"
 	agentpb "github.com/tmc/cove/proto/agentpb"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
@@ -301,7 +301,14 @@ func handleAgentUpgradeCommand(args []string) error {
 			return err
 		}
 	}
+	return upgradeAgentForVM(target)
+}
+
+func upgradeAgentForVM(target vmSelection) error {
 	if windowsQEMUCTLVM(target.Directory) || windowsVZCTLVM(target.Directory) {
+		if err := checkWindowsCloneCredentialsReady(target.Directory); err != nil {
+			return err
+		}
 		return upgradeWindowsAgent(target.Directory)
 	}
 	return upgradeAgentAt(target.controlSocketPath())
@@ -839,10 +846,6 @@ func agentAvailabilitySleep(ctx context.Context, d time.Duration) bool {
 // upgradeAgent builds a new vz-agent binary and deploys it to a running VM
 // via the control socket. It copies the binary, restarts the service, and
 // verifies the new version is running.
-func upgradeAgent() error {
-	return upgradeAgentAt(currentVMSelection().controlSocketPath())
-}
-
 func upgradeAgentAt(sock string) error {
 	// Check current agent version.
 	pingReq := &controlpb.ControlRequest{Type: "agent-ping"}
@@ -861,6 +864,9 @@ func upgradeAgentAt(sock string) error {
 		if info := infoResp.GetAgentInfo(); info != nil {
 			guestOS = info.GetOs()
 		}
+	}
+	if isWindowsGuestOS(guestOS) {
+		return fmt.Errorf("use cove agent-upgrade -vm <name> with a provisioned Windows VM")
 	}
 	targetOS := agentBuildTargetOS(guestOS)
 

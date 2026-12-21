@@ -180,7 +180,7 @@ func (s *ControlServer) MaybeAutoUpgradeAgent(agentVer string, onUpgraded func()
 
 	log.Printf("agent-health: auto-upgrading agent (%s -> %s)...", agentVer, hostVer)
 	go func() {
-		if err := upgradeAgent(); err != nil {
+		if err := upgradeAgentForVM(vmSelection{Directory: s.effectiveVMDir()}); err != nil {
 			log.Printf("agent-health: auto-upgrade failed: %v", err)
 			return
 		}
