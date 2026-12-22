@@ -333,7 +333,6 @@ func TestWindowsAgentUpgradeScript(t *testing.T) {
 		"Set-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction",
 		"-mode daemon -tcp-listen 0.0.0.0:1024 -auth-token-file",
 		"-mode agent -tcp-listen 0.0.0.0:1025 -auth-token-file",
-		"-Program $Agent -Protocol TCP -LocalPort 1024,1025",
 		"-LogonType Interactive -RunLevel Limited",
 		"-Action $UserAction -Principal $UserPrincipal",
 		"SecurityIdentifier]$TaskUser",
@@ -345,7 +344,7 @@ func TestWindowsAgentUpgradeScript(t *testing.T) {
 			t.Fatalf("script missing %q:\n%s", want, script)
 		}
 	}
-	for _, bad := range []string{"Start-Process", "Set-NetFirewallProfile", "-auth-token "} {
+	for _, bad := range []string{"Start-Process", "Stop-Process", "New-NetFirewallRule", "Set-NetFirewallProfile", "-auth-token "} {
 		if strings.Contains(script, bad) {
 			t.Errorf("unsafe upgrade command %q", bad)
 		}

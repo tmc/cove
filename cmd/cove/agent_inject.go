@@ -1356,9 +1356,6 @@ if ($LASTEXITCODE -ne 0) { throw 'cannot protect user token' }
 Start-Sleep -Seconds 2
 try { Stop-ScheduledTask -TaskName 'cove-vz-agent-user' -ErrorAction SilentlyContinue | Out-Null } catch {}
 try { Stop-ScheduledTask -TaskName 'cove-vz-agent' -ErrorAction SilentlyContinue | Out-Null } catch {}
-Get-CimInstance Win32_Process -Filter "Name = 'vz-agent.exe'" | ForEach-Object {
-  try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
-}
 $Installed = $false
 for ($i = 0; $i -lt 20; $i++) {
   try {
@@ -1382,10 +1379,9 @@ $UserAction = New-ScheduledTaskAction -Execute $Agent -Argument $UserArg
 Set-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction -Principal $UserPrincipal | Out-Null
 Start-ScheduledTask -TaskName 'cove-vz-agent' -ErrorAction Stop
 Start-ScheduledTask -TaskName 'cove-vz-agent-user' -ErrorAction Stop
-New-NetFirewallRule -DisplayName 'Cove vz-agent' -Direction Inbound -Action Allow -Program $Agent -Protocol TCP -LocalPort %d,%d -Profile Any | Out-Null
 Set-Content -LiteralPath (Join-Path $PSScriptRoot 'cove-upgrade.done') -Value $New -Encoding ASCII
 try { Stop-Transcript | Out-Null } catch {}
-`, psSingleQuote(newPath), psSingleQuote(daemonTokenNewPath), psSingleQuote(userTokenNewPath), checks, digest, daemonPort, userPort, daemonPort, userPort)
+`, psSingleQuote(newPath), psSingleQuote(daemonTokenNewPath), psSingleQuote(userTokenNewPath), checks, digest, daemonPort, userPort)
 }
 
 func psSingleQuote(s string) string {
