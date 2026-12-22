@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,7 +19,25 @@ import (
 	"strings"
 	"time"
 
+	winsetup "github.com/tmc/cove/internal/windows"
 	"github.com/tmc/cove/internal/winqa"
+	"github.com/tmc/cove/internal/wintransport"
+)
+
+var (
+	windowsARM64BuildPackages = []string{
+		"./cmd/vz-agent",
+		"./cmd/cove-screen",
+		"./cmd/cove-audio",
+		"./internal/winclipboard",
+		"./internal/wintransport",
+	}
+	requiredGuestTestSuites = []string{
+		"vz-agent",
+		"cove-screen",
+		"cove-audio",
+		"wintransport",
+	}
 )
 
 type harnessRunner struct {
@@ -150,10 +172,10 @@ func (r *harnessRunner) runBuildGates(ctx context.Context) {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateUnitAndRace, Status: winqa.GateFail, Detail: fmt.Sprintf("go test ./... failed: %v", err), Artifacts: testArtifacts})
 	} else {
 		raceLog1, err1 := r.execLogged(ctx, "go-test-race-pkgs", r.cfg.repoRoot, nil,
-			"go", "test", "-race", "./agentsandbox", "./internal/...", "./cmd/cove-screen", "./cmd/cove-windows-tools", "./cmd/vz-agent", "./cmd/cove-audio")
+			"go", "test", "-race", "./agentsandbox", "./internal/...", "./cmd/cove-screen", "./cmd/cove-windows-tools", "./cmd/vz-agent", "./cmd/cove-audio", "./tools/windows-qa")
 		testArtifacts = append(testArtifacts, raceLog1)
 		raceLog2, err2 := r.execLogged(ctx, "go-test-race-cove", r.cfg.repoRoot, nil,
-			"go", "test", "-race", "./cmd/cove", "-run", "Test(VZDisplay|VZLaunch|WindowsMachineIdentifier|CloneVMWindows|Screenshot|Headless|GUI|Windows)")
+			"go", "test", "-race", "./cmd/cove", "-run", "Test(VZDisplay|VZLaunch|Windows|CloneVMWindows|Screenshot|Headless|GUI)")
 		testArtifacts = append(testArtifacts, raceLog2)
 		if err1 != nil || err2 != nil {
 			r.report.SetGate(winqa.GateResult{ID: winqa.GateUnitAndRace, Status: winqa.GateFail, Detail: fmt.Sprintf("race tests failed: pkgs=%v cove=%v", err1, err2), Artifacts: testArtifacts})
@@ -173,21 +195,21 @@ func (r *harnessRunner) runBuildGates(ctx context.Context) {
 	_ = os.MkdirAll(winTestOut, 0700)
 	var winArtifacts []string
 	wBuildLog, err := r.execLogged(ctx, "win-arm64-build", r.cfg.repoRoot, winEnv,
-		"go", "build", "./cmd/vz-agent", "./cmd/cove-screen", "./cmd/cove-audio", "./internal/winclipboard")
+		"go", append([]string{"build"}, windowsARM64BuildPackages...)...)
 	winArtifacts = append(winArtifacts, wBuildLog)
 	if err != nil {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateWindowsARM64Compile, Status: winqa.GateFail, Detail: fmt.Sprintf("windows/arm64 build failed: %v", err), Artifacts: winArtifacts})
 		return
 	}
 	wVetLog, err := r.execLogged(ctx, "win-arm64-vet", r.cfg.repoRoot, winEnv,
-		"go", "vet", "./cmd/vz-agent", "./cmd/cove-screen", "./cmd/cove-audio", "./internal/winclipboard")
+		"go", append([]string{"vet"}, windowsARM64BuildPackages...)...)
 	winArtifacts = append(winArtifacts, wVetLog)
 	if err != nil {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateWindowsARM64Compile, Status: winqa.GateFail, Detail: fmt.Sprintf("windows/arm64 vet failed: %v", err), Artifacts: winArtifacts})
 		return
 	}
 	wTestLog, err := r.execLogged(ctx, "win-arm64-test-compile", r.cfg.repoRoot, winEnv,
-		"go", "test", "-c", "-o", winTestOut+string(os.PathSeparator), "./cmd/vz-agent", "./cmd/cove-screen", "./cmd/cove-audio")
+		"go", append([]string{"test", "-c", "-o", winTestOut + string(os.PathSeparator)}, windowsARM64BuildPackages...)...)
 	winArtifacts = append(winArtifacts, wTestLog)
 	if err != nil {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateWindowsARM64Compile, Status: winqa.GateFail, Detail: fmt.Sprintf("windows/arm64 test compile failed: %v", err), Artifacts: winArtifacts})
@@ -196,7 +218,7 @@ func (r *harnessRunner) runBuildGates(ctx context.Context) {
 	r.report.SetGate(winqa.GateResult{
 		ID:        winqa.GateWindowsARM64Compile,
 		Status:    winqa.GatePass,
-		Measured:  "vz-agent, cove-screen, cove-audio, winclipboard",
+		Measured:  "vz-agent, cove-screen, cove-audio, winclipboard, wintransport",
 		Detail:    "GOOS=windows GOARCH=arm64 CGO_ENABLED=0 build, vet, and test -c passed",
 		Artifacts: winArtifacts,
 	})
@@ -238,21 +260,53 @@ func (r *harnessRunner) runNoCheckoutSmoke(ctx context.Context) {
 }
 
 func (r *harnessRunner) runNativeGuestTests(ctx context.Context) {
+	spec := gateSpecByID(winqa.GateNativeWindowsTests)
+	if r.cfg.guestTestResults != "" {
+		summary, err := winqa.ReadGuestTestSummary(r.cfg.guestTestResults)
+		if err != nil {
+			r.report.SetGate(winqa.GateResult{
+				ID:        winqa.GateNativeWindowsTests,
+				Status:    winqa.GateFail,
+				Detail:    err.Error(),
+				Artifacts: []string{r.cfg.guestTestResults},
+			})
+			return
+		}
+		res := winqa.EvaluateGuestTestSummary(spec, summary, requiredGuestTestSuites)
+		res.Artifacts = []string{r.cfg.guestTestResults}
+		r.report.SetGate(res)
+		return
+	}
+
 	testDir := filepath.Join(r.sess.ArtifactDir, "win-arm64-tests")
-	if _, err := os.Stat(filepath.Join(testDir, "vz-agent.test.exe")); err != nil {
+	missingCompiled := false
+	for _, suite := range requiredGuestTestSuites {
+		if _, err := os.Stat(filepath.Join(testDir, suite+".test.exe")); err != nil {
+			missingCompiled = true
+			break
+		}
+	}
+	if missingCompiled {
 		winEnv := append(os.Environ(), "GOOS=windows", "GOARCH=arm64", "CGO_ENABLED=0")
 		_ = os.MkdirAll(testDir, 0700)
 		if _, err := r.execLogged(ctx, "win-arm64-test-compile", r.cfg.repoRoot, winEnv,
-			"go", "test", "-c", "-o", testDir+string(os.PathSeparator), "./cmd/vz-agent", "./cmd/cove-screen", "./cmd/cove-audio"); err != nil {
+			"go", append([]string{"test", "-c", "-o", testDir + string(os.PathSeparator)}, windowsARM64BuildPackages...)...); err != nil {
 			r.report.SetGate(winqa.GateResult{ID: winqa.GateNativeWindowsTests, Status: winqa.GateFail, Detail: fmt.Sprintf("compile guest test binaries: %v", err)})
+			return
+		}
+	}
+	for _, suite := range requiredGuestTestSuites {
+		bin := filepath.Join(testDir, suite+".test.exe")
+		if _, err := os.Stat(bin); err != nil {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateNativeWindowsTests, Status: winqa.GateFail, Detail: fmt.Sprintf("missing compiled guest test binary %s", filepath.Base(bin))})
 			return
 		}
 	}
 	r.report.SetGate(winqa.GateResult{
 		ID:       winqa.GateNativeWindowsTests,
 		Status:   winqa.GateBlocked,
-		Measured: "compiled vz-agent.test.exe, cove-screen.test.exe, cove-audio.test.exe",
-		Detail:   "test binaries compiled; execute tools/windows-qa/run-guest-tests.ps1 inside a disposable Windows 11 ARM64 VM to record native pass results",
+		Measured: "compiled vz-agent.test.exe, cove-screen.test.exe, cove-audio.test.exe, wintransport.test.exe",
+		Detail:   "test binaries compiled; run tools/windows-qa/run-guest-tests.ps1 inside a disposable Windows 11 ARM64 VM and pass -guest-test-results guest-tests.json",
 	})
 }
 
@@ -336,62 +390,91 @@ func (r *harnessRunner) runColdBoot(ctx context.Context) {
 	cycles := max(1, r.cfg.bootCycles)
 	passed := 0
 	var bootMS []int64
+	var mintedSecrets []string
 	for c := 1; c <= cycles; c++ {
-		durMS, err := r.runSingleBootCycle(ctx, binPath, vmDir, c)
+		durMS, detail, secrets, err := r.runSingleBootCycle(ctx, binPath, vmDir, c)
+		mintedSecrets = append(mintedSecrets, secrets...)
 		_ = r.sess.RecordTiming(winqa.TimingSample{
 			Scenario:   "cold-boot",
 			Phase:      "usable-desktop",
 			Cycle:      c,
 			DurationMS: durMS,
 			OK:         err == nil,
+			Detail:     detail,
 		})
 		if err != nil {
 			r.report.SetGate(winqa.EvaluateCountGate(countSpec, passed, c, 100, fmt.Sprintf("cycle %d failed: %v", c, err)))
-			r.report.SetGate(winqa.EvaluateLatencyGate(p95Spec, bootMS, 45000, true, "incomplete due to boot failure"))
+			r.report.SetGate(winqa.EvaluateLatencyGateMinSamples(p95Spec, bootMS, 45000, 100, true, "incomplete due to boot/shutdown failure"))
 			return
 		}
 		passed++
 		bootMS = append(bootMS, durMS)
 	}
+	if err := checkLogsForSecrets(r.sess.LogsDir, mintedSecrets); err != nil {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateColdBootShutdown100x, Status: winqa.GateFail, Detail: err.Error()})
+		r.report.SetGate(winqa.EvaluateLatencyGateMinSamples(p95Spec, bootMS, 45000, 100, true, err.Error()))
+		return
+	}
 	r.report.SetGate(winqa.EvaluateCountGate(countSpec, passed, cycles, 100, ""))
-	r.report.SetGate(winqa.EvaluateLatencyGate(p95Spec, bootMS, 45000, true, ""))
+	r.report.SetGate(winqa.EvaluateLatencyGateMinSamples(p95Spec, bootMS, 45000, 100, true, ""))
 }
 
-func (r *harnessRunner) runSingleBootCycle(ctx context.Context, binPath, vmDir string, cycle int) (int64, error) {
+func (r *harnessRunner) runSingleBootCycle(ctx context.Context, binPath, vmDir string, cycle int) (int64, string, []string, error) {
+	if r.cfg.freshEFIPerCycle && cycle > 1 {
+		_ = os.Remove(filepath.Join(vmDir, "efi.nvram"))
+		_ = os.Remove(filepath.Join(vmDir, "efi.nvram.disk"))
+	}
+	beforeEFI, err := winqa.SnapshotEFI(vmDir)
+	if err != nil {
+		return 0, "", nil, fmt.Errorf("snapshot efi before cycle %d: %w", cycle, err)
+	}
+	efiMode, err := validateEFIBeforeCycle(cycle, r.cfg.freshEFIPerCycle, beforeEFI)
+	if err != nil {
+		return 0, "efi=missing", nil, err
+	}
+
 	port, err := r.sess.AllocatePort()
 	if err != nil {
-		return 0, err
+		return 0, "", nil, err
 	}
-	token, err := winqa.GenerateToken(16)
+	guestListenAddr := fmt.Sprintf("192.168.64.1:%d", port)
+	guestListenURL := fmt.Sprintf("https://%s", guestListenAddr)
+	ep, _, _, err := wintransport.EnsureDisplayEndpoint(vmDir, guestListenURL)
 	if err != nil {
-		return 0, err
+		return 0, "", nil, fmt.Errorf("ensure tls display endpoint: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(vmDir, "token"), []byte(token+"\n"), 0600); err != nil {
-		return 0, err
+	secrets := []string{ep.Token}
+	statusClient, err := ep.NewHTTPClient(nil)
+	if err != nil {
+		return 0, "", secrets, fmt.Errorf("build pinned tls status client: %w", err)
 	}
-	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
-	viewerCmd := exec.CommandContext(ctx, binPath, "vz-display", "-vm-dir", vmDir, "-listen", listenAddr)
+	statusClient.Timeout = 2 * time.Second
+
+	viewerCmd := exec.CommandContext(ctx, binPath, "vz-display", "-vm-dir", vmDir, "-listen", guestListenAddr)
 	viewerLog, err := os.Create(filepath.Join(r.sess.LogsDir, fmt.Sprintf("cold-boot-%03d-viewer.log", cycle)))
 	if err != nil {
-		return 0, err
+		return 0, "", secrets, err
 	}
 	defer viewerLog.Close()
 	viewerCmd.Stdout = viewerLog
 	viewerCmd.Stderr = viewerLog
 	if err := viewerCmd.Start(); err != nil {
-		return 0, fmt.Errorf("start vz-display: %w", err)
+		return 0, "", secrets, fmt.Errorf("start vz-display: %w", err)
 	}
-	r.sess.TrackPID(viewerCmd.Process.Pid)
+	viewerPID := viewerCmd.Process.Pid
+	r.sess.TrackPID(viewerPID)
+	viewerDone := make(chan error, 1)
+	go func() { viewerDone <- viewerCmd.Wait() }()
 	defer func() {
-		_ = viewerCmd.Process.Signal(os.Interrupt)
-		_ = viewerCmd.Wait()
+		stopProcessBounded(viewerCmd.Process, viewerDone, 5*time.Second)
+		r.sess.UntrackPID(viewerPID)
 	}()
 
 	vmCmd := exec.CommandContext(ctx, binPath, "run", "-windows", "-windows-backend", "vz", "-headless",
 		"-vm-dir", vmDir, "-cpu", "4", "-memory", "8", "-network", "nat", "-display", "1920x1080", "-clipboard=false")
 	vmLog, err := os.Create(filepath.Join(r.sess.LogsDir, fmt.Sprintf("cold-boot-%03d-vm.log", cycle)))
 	if err != nil {
-		return 0, err
+		return 0, "", secrets, err
 	}
 	defer vmLog.Close()
 	vmCmd.Stdout = vmLog
@@ -399,54 +482,244 @@ func (r *harnessRunner) runSingleBootCycle(ctx context.Context, binPath, vmDir s
 
 	start := time.Now()
 	if err := vmCmd.Start(); err != nil {
-		return 0, fmt.Errorf("start vm: %w", err)
+		return 0, "", secrets, fmt.Errorf("start vm: %w", err)
 	}
-	r.sess.TrackPID(vmCmd.Process.Pid)
+	vmPID := vmCmd.Process.Pid
+	r.sess.TrackPID(vmPID)
+	vmDone := make(chan error, 1)
+	go func() { vmDone <- vmCmd.Wait() }()
+	vmExited := false
 	defer func() {
-		_ = exec.CommandContext(ctx, binPath, "ctl", "-socket", filepath.Join(vmDir, "control.sock"), "request-stop").Run()
-		done := make(chan error, 1)
-		go func() { done <- vmCmd.Wait() }()
-		select {
-		case <-done:
-		case <-time.After(30 * time.Second):
-			_ = exec.CommandContext(ctx, binPath, "ctl", "-socket", filepath.Join(vmDir, "control.sock"), "stop").Run()
-			<-done
+		if !vmExited {
+			_, _ = stopVMGracefully(newCtlActionFunc(binPath, vmDir), vmCmd.Process.Kill, vmDone, 10*time.Second)
 		}
+		r.sess.UntrackPID(vmPID)
 	}()
 
-	statusURL := fmt.Sprintf("http://%s/status", listenAddr)
-	if err := waitForConnectedFrame(ctx, statusURL, 2*time.Minute); err != nil {
-		return time.Since(start).Milliseconds(), err
+	bootTimeout := r.cfg.bootTimeout
+	if bootTimeout <= 0 {
+		bootTimeout = 2 * time.Minute
+	}
+	shutdownTimeout := r.cfg.shutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = 45 * time.Second
+	}
+
+	statusURL := fmt.Sprintf("https://127.0.0.1:%d/status", port)
+	frameErr, exitedEarly := waitForConnectedFrame(ctx, statusClient, statusURL, bootTimeout, vmDone, viewerDone)
+	if exitedEarly {
+		vmExited = true
 	}
 	dur := time.Since(start).Milliseconds()
+	if frameErr != nil {
+		return dur, fmt.Sprintf("efi=%s", efiMode), secrets, fmt.Errorf("efi=%s: %w", efiMode, frameErr)
+	}
 
 	screenPath := filepath.Join(r.sess.ScreensDir, fmt.Sprintf("cold-boot-%03d.png", cycle))
-	_ = exec.CommandContext(ctx, binPath, "ctl", "-socket", filepath.Join(vmDir, "control.sock"), "screenshot", "-o", screenPath).Run()
-	return dur, nil
+	shotCtx, shotCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_ = exec.CommandContext(shotCtx, binPath, "ctl", "-socket", filepath.Join(vmDir, "control.sock"), "screenshot", "-o", screenPath).Run()
+	shotCancel()
+
+	stopStart := time.Now()
+	graceful, stopErr := stopVMGracefully(newCtlActionFunc(binPath, vmDir), vmCmd.Process.Kill, vmDone, shutdownTimeout)
+	vmExited = true
+	_ = r.sess.RecordTiming(winqa.TimingSample{
+		Scenario:   "cold-boot",
+		Phase:      "request-stop",
+		Cycle:      cycle,
+		DurationMS: time.Since(stopStart).Milliseconds(),
+		OK:         graceful && stopErr == nil,
+		Detail:     fmt.Sprintf("efi=%s graceful=%v", efiMode, graceful),
+	})
+	if stopErr != nil {
+		return dur, fmt.Sprintf("efi=%s graceful=%v", efiMode, graceful), secrets, stopErr
+	}
+
+	afterEFI, err := winqa.SnapshotEFI(vmDir)
+	if err != nil {
+		return dur, fmt.Sprintf("efi=%s", efiMode), secrets, fmt.Errorf("snapshot efi after cycle %d: %w", cycle, err)
+	}
+	if err := validateEFIAfterCycle(cycle, beforeEFI, afterEFI); err != nil {
+		return dur, fmt.Sprintf("efi=%s archived=%d", efiMode, afterEFI.ArchivedCount), secrets, err
+	}
+
+	return dur, fmt.Sprintf("efi=%s nvram=%dB graceful=true", efiMode, afterEFI.Size), secrets, nil
 }
 
-func waitForConnectedFrame(ctx context.Context, statusURL string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	client := &http.Client{Timeout: 2 * time.Second}
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return ctx.Err()
+func validateEFIBeforeCycle(cycle int, freshPerCycle bool, before winqa.EFISnapshot) (string, error) {
+	efiMode := "fresh"
+	if before.Exists {
+		efiMode = "existing"
+	}
+	if cycle > 1 && !freshPerCycle {
+		if !before.Exists || before.Size <= 0 {
+			return "", fmt.Errorf("existing-EFI restart on cycle %d expected non-empty efi.nvram (exists=%v size=%d)", cycle, before.Exists, before.Size)
 		}
-		resp, err := client.Get(statusURL)
+	}
+	return efiMode, nil
+}
+
+func validateEFIAfterCycle(cycle int, before, after winqa.EFISnapshot) error {
+	if !after.Exists || after.Size <= 0 {
+		return fmt.Errorf("efi.nvram missing or empty after cycle %d (exists=%v size=%d)", cycle, after.Exists, after.Size)
+	}
+	if after.ArchivedCount > before.ArchivedCount {
+		return fmt.Errorf("efi.nvram was archived during cycle %d (%d -> %d)", cycle, before.ArchivedCount, after.ArchivedCount)
+	}
+	return nil
+}
+
+type ctlActionFunc func(ctx context.Context, action string) error
+
+func newCtlActionFunc(binPath, vmDir string) ctlActionFunc {
+	sock := filepath.Join(vmDir, "control.sock")
+	return func(ctx context.Context, action string) error {
+		out, err := exec.CommandContext(ctx, binPath, "ctl", "-socket", sock, action).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("ctl %s: %w (%s)", action, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+}
+
+func stopVMGracefully(runCtl ctlActionFunc, killProc func() error, vmDone <-chan error, timeout time.Duration) (bool, error) {
+	return stopVMGracefullyWithGrace(runCtl, killProc, vmDone, timeout, 15*time.Second)
+}
+
+func stopVMGracefullyWithGrace(runCtl ctlActionFunc, killProc func() error, vmDone <-chan error, timeout, forceGrace time.Duration) (bool, error) {
+	if timeout <= 0 {
+		timeout = 45 * time.Second
+	}
+	if forceGrace <= 0 {
+		forceGrace = 15 * time.Second
+	}
+	reqTimeout := min(timeout, forceGrace)
+	reqCtx, reqCancel := context.WithTimeout(context.Background(), reqTimeout)
+	reqErr := runCtl(reqCtx, "request-stop")
+	reqCancel()
+
+	if reqErr != nil {
+		select {
+		case waitErr := <-vmDone:
+			if waitErr != nil {
+				return false, fmt.Errorf("request-stop failed (%v) and vm exited with error: %w", reqErr, waitErr)
+			}
+			return true, nil
+		default:
+		}
+		forceStopVM(runCtl, killProc, vmDone, forceGrace)
+		return false, fmt.Errorf("graceful request-stop failed: %w (forced stop executed)", reqErr)
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case waitErr := <-vmDone:
+		if waitErr != nil {
+			return false, fmt.Errorf("vm exited with error after request-stop: %w", waitErr)
+		}
+		return true, nil
+	case <-timer.C:
+		forceStopVM(runCtl, killProc, vmDone, forceGrace)
+		return false, fmt.Errorf("graceful request-stop timed out after %s (forced stop required)", timeout)
+	}
+}
+
+func forceStopVM(runCtl ctlActionFunc, killProc func() error, vmDone <-chan error, grace time.Duration) {
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), grace)
+	_ = runCtl(stopCtx, "stop")
+	stopCancel()
+
+	select {
+	case <-vmDone:
+		return
+	case <-time.After(grace):
+	}
+	if killProc != nil {
+		_ = killProc()
+	}
+	select {
+	case <-vmDone:
+	case <-time.After(min(5*time.Second, grace)):
+	}
+}
+
+func stopProcessBounded(proc *os.Process, done <-chan error, grace time.Duration) {
+	if proc == nil {
+		return
+	}
+	select {
+	case <-done:
+		return
+	default:
+	}
+	_ = proc.Signal(os.Interrupt)
+	select {
+	case <-done:
+		return
+	case <-time.After(grace):
+	}
+	_ = proc.Kill()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func waitForConnectedFrame(ctx context.Context, client *http.Client, statusURL string, timeout time.Duration, vmDone <-chan error, viewerDone <-chan error) (error, bool) {
+	deadline := time.Now().Add(timeout)
+	if client == nil {
+		client = &http.Client{Timeout: 2 * time.Second}
+	}
+	for {
+		select {
+		case err := <-vmDone:
+			return fmt.Errorf("vm exited before connected frame: %v", err), true
+		case err := <-viewerDone:
+			return fmt.Errorf("vz-display exited before connected frame: %v", err), false
+		case <-ctx.Done():
+			return ctx.Err(), false
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("timed out after %s waiting for connected frame at %s", timeout, statusURL), false
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, nil)
+		if err != nil {
+			return fmt.Errorf("build status request: %w", err), false
+		}
+		resp, err := client.Do(req)
 		if err == nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
-			var st struct {
-				State  string `json:"state"`
-				Frames int64  `json:"frames"`
-			}
-			if json.Unmarshal(body, &st) == nil && st.State == "connected" && st.Frames > 0 {
-				return nil
+			if resp.StatusCode == http.StatusOK {
+				var st struct {
+					State  string `json:"state"`
+					Frames int64  `json:"frames"`
+				}
+				if json.Unmarshal(body, &st) == nil && st.State == "connected" && st.Frames > 0 {
+					return nil, false
+				}
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
+		sleep := min(500*time.Millisecond, time.Until(deadline))
+		if sleep <= 0 {
+			continue
+		}
+		t := time.NewTimer(sleep)
+		select {
+		case err := <-vmDone:
+			t.Stop()
+			return fmt.Errorf("vm exited before connected frame: %v", err), true
+		case err := <-viewerDone:
+			t.Stop()
+			return fmt.Errorf("vz-display exited before connected frame: %v", err), false
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err(), false
+		case <-t.C:
+		}
 	}
-	return fmt.Errorf("timed out after %s waiting for connected frame at %s", timeout, statusURL)
 }
 
 func (r *harnessRunner) runReconnect(ctx context.Context) {
@@ -462,14 +735,44 @@ func (r *harnessRunner) runReconnect(ctx context.Context) {
 }
 
 func (r *harnessRunner) runCredentialRotation(ctx context.Context) {
-	if r.cfg.sourceDisk == "" {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateCredentialRotation, Status: winqa.GateBlocked, Detail: "supply -source-disk to test credential rotation and stale-token rejection"})
+	rotDir := filepath.Join(r.sess.ArtifactDir, "credential-rotation-vm")
+	r.sess.TrackDisposablePath(rotDir)
+	if err := os.MkdirAll(rotDir, 0700); err != nil {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateCredentialRotation, Status: winqa.GateFail, Detail: err.Error()})
+		return
+	}
+
+	var srcSnap *winqa.DiskSnapshot
+	if r.cfg.sourceDisk != "" {
+		cloneDisk := filepath.Join(rotDir, "windows-disk.img")
+		snap, err := winqa.CloneAPFS(ctx, r.cfg.sourceDisk, cloneDisk, r.cfg.minFreeGB<<30)
+		if err != nil {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateCredentialRotation, Status: winqa.GateBlocked, Detail: err.Error()})
+			return
+		}
+		srcSnap = &snap
+	}
+
+	measured, secrets, err := verifyCredentialRotation(ctx, rotDir)
+	if err != nil {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateCredentialRotation, Status: winqa.GateFail, Detail: err.Error()})
+		return
+	}
+	if srcSnap != nil {
+		if err := winqa.VerifyUnchanged(*srcSnap); err != nil {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateCredentialRotation, Status: winqa.GateFail, Detail: err.Error()})
+			return
+		}
+	}
+	if err := checkLogsForSecrets(r.sess.LogsDir, secrets); err != nil {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateCredentialRotation, Status: winqa.GateFail, Detail: err.Error()})
 		return
 	}
 	r.report.SetGate(winqa.GateResult{
-		ID:     winqa.GateCredentialRotation,
-		Status: winqa.GateBlocked,
-		Detail: "live credential rotation probe awaits integrated auth/rotation CLI from worker 3 in Phase 2",
+		ID:       winqa.GateCredentialRotation,
+		Status:   winqa.GateBlocked,
+		Measured: measured,
+		Detail:   "host TLS 1.3 + Bearer credential rotation and stale-credential rejection verified; live in-guest C:\\Cove\\ENDPOINT.JSON and vz-agent rotation still required for full Beta PASS",
 	})
 }
 
@@ -478,37 +781,306 @@ func (r *harnessRunner) runCloneIsolation(ctx context.Context) {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateBlocked, Detail: "supply -source-disk to run dual APFS clone isolation check"})
 		return
 	}
-	cloneA := filepath.Join(r.sess.ArtifactDir, "clone-a", "windows-disk.img")
-	cloneB := filepath.Join(r.sess.ArtifactDir, "clone-b", "windows-disk.img")
-	r.sess.TrackDisposablePath(filepath.Dir(cloneA))
-	r.sess.TrackDisposablePath(filepath.Dir(cloneB))
+	cloneDirA := filepath.Join(r.sess.ArtifactDir, "clone-a")
+	cloneDirB := filepath.Join(r.sess.ArtifactDir, "clone-b")
+	cloneA := filepath.Join(cloneDirA, "windows-disk.img")
+	cloneB := filepath.Join(cloneDirB, "windows-disk.img")
+	r.sess.TrackDisposablePath(cloneDirA)
+	r.sess.TrackDisposablePath(cloneDirB)
 
 	snapA, err := winqa.CloneAPFS(ctx, r.cfg.sourceDisk, cloneA, r.cfg.minFreeGB<<30)
 	if err != nil {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateBlocked, Detail: err.Error()})
 		return
 	}
-	_, err = winqa.CloneAPFS(ctx, r.cfg.sourceDisk, cloneB, r.cfg.minFreeGB<<30)
-	if err != nil {
+	if _, err := winqa.CloneAPFS(ctx, r.cfg.sourceDisk, cloneB, r.cfg.minFreeGB<<30); err != nil {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateBlocked, Detail: err.Error()})
 		return
 	}
 	stA, errA := winqa.SnapshotFile(cloneA)
 	stB, errB := winqa.SnapshotFile(cloneB)
-	if errA != nil || errB != nil || stA.Inode == stB.Inode {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateFail, Detail: "clones did not receive distinct inodes"})
+	if errA != nil || errB != nil || stA.Inode == stB.Inode || stA.Inode == snapA.Inode || stB.Inode == snapA.Inode {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateFail, Detail: "clones did not receive distinct inodes isolated from source"})
+		return
+	}
+
+	measured, secrets, err := verifyDualCloneTLSIsolation(ctx, cloneDirA, cloneDirB, filepath.Base(r.cfg.sourceDisk))
+	if err != nil {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateFail, Detail: err.Error()})
 		return
 	}
 	if err := winqa.VerifyUnchanged(snapA); err != nil {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateFail, Detail: err.Error()})
 		return
 	}
+	if err := checkLogsForSecrets(r.sess.LogsDir, secrets); err != nil {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateCloneIsolation, Status: winqa.GateFail, Detail: err.Error()})
+		return
+	}
 	r.report.SetGate(winqa.GateResult{
 		ID:       winqa.GateCloneIsolation,
 		Status:   winqa.GateBlocked,
-		Measured: fmt.Sprintf("distinct APFS inodes %d and %d; source unchanged", stA.Inode, stB.Inode),
-		Detail:   "APFS disk isolation verified; simultaneous dual-VM boot + rotated endpoint check runs in Phase 2",
+		Measured: fmt.Sprintf("inodes %d/%d distinct, source unchanged, %s", stA.Inode, stB.Inode, measured),
+		Detail:   "APFS disk and pinned TLS ENDPOINT.JSON/agent isolation verified; simultaneous dual-VM live boot with rotated guest endpoints still required for full Beta PASS",
 	})
+}
+
+func startPinnedBearerServer(certPEM, keyPEM []byte, token string) (string, func(), error) {
+	tlsCfg, err := wintransport.ServerTLSConfig(certPEM, keyPEM)
+	if err != nil {
+		return "", nil, err
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"state":"connected","frames":1}`)
+	})
+	srv := &http.Server{
+		Handler:           wintransport.RequireBearerAuth(token, mux),
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 5 * time.Second,
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
+	go func() {
+		_ = srv.Serve(tls.NewListener(ln, tlsCfg))
+	}()
+	return "https://" + ln.Addr().String(), func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	}, nil
+}
+
+func probeStatus(ctx context.Context, client *http.Client, baseURL string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/status", nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode, nil
+}
+
+func verifyCredentialRotation(ctx context.Context, vmDir string) (string, []string, error) {
+	ep1, cert1, key1, err := wintransport.EnsureDisplayEndpoint(vmDir, "https://127.0.0.1:49191")
+	if err != nil {
+		return "", nil, fmt.Errorf("mint gen1 display endpoint: %w", err)
+	}
+	ag1, err := wintransport.EnsureAgentCredentials(vmDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("mint gen1 agent credentials: %w", err)
+	}
+	secrets := []string{ep1.Token, ag1.Daemon.Token, ag1.User.Token}
+
+	urlWithToken := ep1
+	urlWithToken.URL = ep1.URL + "?token=" + ep1.Token
+	if err := urlWithToken.Validate(); err == nil {
+		return "", secrets, errors.New("endpoint validation accepted query-embedded token")
+	}
+
+	srvURL1, close1, err := startPinnedBearerServer(cert1, key1, ep1.Token)
+	if err != nil {
+		return "", secrets, fmt.Errorf("start gen1 tls server: %w", err)
+	}
+	ep1Live := ep1
+	ep1Live.URL = srvURL1
+	client1, err := ep1Live.NewHTTPClient(nil)
+	if err != nil {
+		close1()
+		return "", secrets, err
+	}
+	code, err := probeStatus(ctx, client1, srvURL1)
+	if err != nil || code != http.StatusOK {
+		close1()
+		return "", secrets, fmt.Errorf("gen1 valid client failed: code=%d err=%v", code, err)
+	}
+	unauthedTLS, err := wintransport.ClientTLSConfig(ep1.CertSHA256)
+	if err != nil {
+		close1()
+		return "", secrets, err
+	}
+	unauthedClient := &http.Client{Transport: &http.Transport{TLSClientConfig: unauthedTLS}, Timeout: 2 * time.Second}
+	if code, err := probeStatus(ctx, unauthedClient, srvURL1); err != nil || code != http.StatusUnauthorized {
+		close1()
+		return "", secrets, fmt.Errorf("unauthenticated request got code=%d err=%v, want 401", code, err)
+	}
+	close1()
+
+	ep2, cert2, key2, err := wintransport.RotateDisplayEndpoint(vmDir, "https://127.0.0.1:49192")
+	if err != nil {
+		return "", secrets, fmt.Errorf("rotate display endpoint: %w", err)
+	}
+	ag2, err := wintransport.RotateAgentCredentials(vmDir)
+	if err != nil {
+		return "", secrets, fmt.Errorf("rotate agent credentials: %w", err)
+	}
+	secrets = append(secrets, ep2.Token, ag2.Daemon.Token, ag2.User.Token)
+
+	if ep2.Generation != ep1.Generation+1 {
+		return "", secrets, fmt.Errorf("rotated generation = %d, want %d", ep2.Generation, ep1.Generation+1)
+	}
+	if ep2.Token == ep1.Token || ep2.CertSHA256 == ep1.CertSHA256 {
+		return "", secrets, errors.New("rotated display endpoint reused prior token or cert pin")
+	}
+	if ag2.Daemon.Token == ag1.Daemon.Token || ag2.Daemon.CertSHA256 == ag1.Daemon.CertSHA256 ||
+		ag2.User.Token == ag1.User.Token || ag2.User.CertSHA256 == ag1.User.CertSHA256 ||
+		ag2.Daemon.Token == ag2.User.Token || ag2.Daemon.CertSHA256 == ag2.User.CertSHA256 {
+		return "", secrets, errors.New("rotated agent credentials reused prior secret or collapsed roles")
+	}
+
+	srvURL2, close2, err := startPinnedBearerServer(cert2, key2, ep2.Token)
+	if err != nil {
+		return "", secrets, fmt.Errorf("start gen2 tls server: %w", err)
+	}
+	defer close2()
+
+	if _, err := probeStatus(ctx, client1, srvURL2); err == nil {
+		return "", secrets, errors.New("stale gen1 TLS pin was unexpectedly accepted by rotated gen2 server")
+	}
+	staleTokenCfg := ep2
+	staleTokenCfg.URL = srvURL2
+	staleTokenCfg.Token = ep1.Token
+	staleTokenClient, err := staleTokenCfg.NewHTTPClient(nil)
+	if err != nil {
+		return "", secrets, err
+	}
+	if code, err := probeStatus(ctx, staleTokenClient, srvURL2); err != nil || code != http.StatusUnauthorized {
+		return "", secrets, fmt.Errorf("stale gen1 bearer token against gen2 server got code=%d err=%v, want 401", code, err)
+	}
+
+	ep2Live := ep2
+	ep2Live.URL = srvURL2
+	client2, err := ep2Live.NewHTTPClient(nil)
+	if err != nil {
+		return "", secrets, err
+	}
+	if code, err := probeStatus(ctx, client2, srvURL2); err != nil || code != http.StatusOK {
+		return "", secrets, fmt.Errorf("rotated gen2 client failed: code=%d err=%v", code, err)
+	}
+
+	marker := wintransport.RotationRequired{
+		ParentVM:         "source",
+		ParentDisplayPin: ep1.CertSHA256,
+		ParentDaemonPin:  ag1.Daemon.CertSHA256,
+		Reason:           "qa rotation lifecycle verification",
+	}
+	if err := wintransport.WriteRotationRequired(vmDir, marker); err != nil {
+		return "", secrets, fmt.Errorf("write rotation-required marker: %w", err)
+	}
+	readBack, err := wintransport.ReadRotationRequired(vmDir)
+	if err != nil || readBack == nil || readBack.ParentDisplayPin != ep1.CertSHA256 {
+		return "", secrets, fmt.Errorf("verify rotation-required marker failed: %v", err)
+	}
+	if err := wintransport.ClearRotationRequired(vmDir); err != nil {
+		return "", secrets, fmt.Errorf("clear rotation-required marker: %w", err)
+	}
+	if cleared, err := wintransport.ReadRotationRequired(vmDir); err != nil || cleared != nil {
+		return "", secrets, fmt.Errorf("rotation-required marker not cleared: %v", err)
+	}
+
+	return fmt.Sprintf("gen %d->%d rotated; stale pin & stale bearer rejected; gen2 accepted", ep1.Generation, ep2.Generation), secrets, nil
+}
+
+func verifyDualCloneTLSIsolation(ctx context.Context, cloneDirA, cloneDirB, parentName string) (string, []string, error) {
+	epA, certA, keyA, err := wintransport.RotateDisplayEndpoint(cloneDirA, "https://127.0.0.1:49201")
+	if err != nil {
+		return "", nil, fmt.Errorf("clone-a display endpoint: %w", err)
+	}
+	epB, certB, keyB, err := wintransport.RotateDisplayEndpoint(cloneDirB, "https://127.0.0.1:49202")
+	if err != nil {
+		return "", nil, fmt.Errorf("clone-b display endpoint: %w", err)
+	}
+	agA, err := wintransport.RotateAgentCredentials(cloneDirA)
+	if err != nil {
+		return "", nil, fmt.Errorf("clone-a agent credentials: %w", err)
+	}
+	agB, err := wintransport.RotateAgentCredentials(cloneDirB)
+	if err != nil {
+		return "", nil, fmt.Errorf("clone-b agent credentials: %w", err)
+	}
+	secrets := []string{epA.Token, epB.Token, agA.Daemon.Token, agA.User.Token, agB.Daemon.Token, agB.User.Token}
+
+	if epA.Token == epB.Token || epA.CertSHA256 == epB.CertSHA256 {
+		return "", secrets, errors.New("clone-a and clone-b share display token or TLS pin")
+	}
+	if agA.Daemon.Token == agB.Daemon.Token || agA.Daemon.CertSHA256 == agB.Daemon.CertSHA256 ||
+		agA.User.Token == agB.User.Token || agA.User.CertSHA256 == agB.User.CertSHA256 {
+		return "", secrets, errors.New("clone-a and clone-b share agent credentials")
+	}
+	if err := wintransport.WriteRotationRequired(cloneDirA, wintransport.RotationRequired{ParentVM: parentName, Reason: "clone-a"}); err != nil {
+		return "", secrets, err
+	}
+	if err := wintransport.WriteRotationRequired(cloneDirB, wintransport.RotationRequired{ParentVM: parentName, Reason: "clone-b"}); err != nil {
+		return "", secrets, err
+	}
+
+	urlA, closeA, err := startPinnedBearerServer(certA, keyA, epA.Token)
+	if err != nil {
+		return "", secrets, fmt.Errorf("start clone-a tls server: %w", err)
+	}
+	defer closeA()
+	urlB, closeB, err := startPinnedBearerServer(certB, keyB, epB.Token)
+	if err != nil {
+		return "", secrets, fmt.Errorf("start clone-b tls server: %w", err)
+	}
+	defer closeB()
+
+	cfgA := epA
+	cfgA.URL = urlA
+	clientA, err := cfgA.NewHTTPClient(nil)
+	if err != nil {
+		return "", secrets, err
+	}
+	cfgB := epB
+	cfgB.URL = urlB
+	clientB, err := cfgB.NewHTTPClient(nil)
+	if err != nil {
+		return "", secrets, err
+	}
+
+	if code, err := probeStatus(ctx, clientA, urlA); err != nil || code != http.StatusOK {
+		return "", secrets, fmt.Errorf("clone-a self probe failed: code=%d err=%v", code, err)
+	}
+	if code, err := probeStatus(ctx, clientB, urlB); err != nil || code != http.StatusOK {
+		return "", secrets, fmt.Errorf("clone-b self probe failed: code=%d err=%v", code, err)
+	}
+	if _, err := probeStatus(ctx, clientA, urlB); err == nil {
+		return "", secrets, errors.New("clone-a TLS pin unexpectedly accepted by clone-b")
+	}
+	if _, err := probeStatus(ctx, clientB, urlA); err == nil {
+		return "", secrets, errors.New("clone-b TLS pin unexpectedly accepted by clone-a")
+	}
+
+	crossAtoB := epB
+	crossAtoB.URL = urlB
+	crossAtoB.Token = epA.Token
+	crossClientAtoB, err := crossAtoB.NewHTTPClient(nil)
+	if err != nil {
+		return "", secrets, err
+	}
+	if code, err := probeStatus(ctx, crossClientAtoB, urlB); err != nil || code != http.StatusUnauthorized {
+		return "", secrets, fmt.Errorf("clone-a token accepted by clone-b: code=%d err=%v, want 401", code, err)
+	}
+
+	crossBtoA := epA
+	crossBtoA.URL = urlA
+	crossBtoA.Token = epB.Token
+	crossClientBtoA, err := crossBtoA.NewHTTPClient(nil)
+	if err != nil {
+		return "", secrets, err
+	}
+	if code, err := probeStatus(ctx, crossClientBtoA, urlA); err != nil || code != http.StatusUnauthorized {
+		return "", secrets, fmt.Errorf("clone-b token accepted by clone-a: code=%d err=%v, want 401", code, err)
+	}
+
+	return "distinct TLS ENDPOINT.JSON + agent pins/tokens; cross-clone pin & bearer rejected", secrets, nil
 }
 
 func (r *harnessRunner) runFileTransfer(ctx context.Context) {
@@ -530,11 +1102,77 @@ func (r *harnessRunner) runFileTransfer(ctx context.Context) {
 }
 
 func (r *harnessRunner) runReleaseUpgrade(ctx context.Context) {
-	if r.cfg.priorReleaseBin == "" || r.cfg.sourceDisk == "" {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateBlocked, Detail: "supply -prior-release-bin and -source-disk to run release upgrade and rollback test"})
+	if r.cfg.priorReleaseBin == "" && r.cfg.priorToolsDir == "" && r.cfg.candidateToolsDir == "" {
+		r.report.SetGate(winqa.GateResult{
+			ID:     winqa.GateReleaseUpgrade,
+			Status: winqa.GateBlocked,
+			Detail: "supply -prior-release-bin and/or -prior-tools-dir/-candidate-tools-dir with -source-disk to verify release upgrade and rollback",
+		})
 		return
 	}
-	r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateBlocked, Detail: "awaits versioned guest tools ISO and manifest from worker 2 in Phase 2"})
+
+	var verified []string
+	var artifacts []string
+	var priorVer, candVer string
+
+	if r.cfg.priorToolsDir != "" {
+		m, err := winsetup.VerifyManifestDir(r.cfg.priorToolsDir)
+		if err != nil {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateFail, Detail: fmt.Sprintf("verify prior tools dir: %v", err)})
+			return
+		}
+		priorVer = m.Version
+		verified = append(verified, fmt.Sprintf("prior-tools=%s(%d artifacts)", m.Version, len(m.Artifacts)))
+	}
+	if r.cfg.candidateToolsDir != "" {
+		m, err := winsetup.VerifyManifestDir(r.cfg.candidateToolsDir)
+		if err != nil {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateFail, Detail: fmt.Sprintf("verify candidate tools dir: %v", err)})
+			return
+		}
+		candVer = m.Version
+		verified = append(verified, fmt.Sprintf("candidate-tools=%s(%d artifacts)", m.Version, len(m.Artifacts)))
+	}
+	if priorVer != "" && candVer != "" && priorVer == candVer {
+		r.report.SetGate(winqa.GateResult{
+			ID:     winqa.GateReleaseUpgrade,
+			Status: winqa.GateFail,
+			Detail: fmt.Sprintf("prior and candidate tools manifests share identical version %q", priorVer),
+		})
+		return
+	}
+
+	if r.cfg.priorReleaseBin != "" {
+		priorAbs, err := filepath.Abs(r.cfg.priorReleaseBin)
+		if err != nil {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateFail, Detail: err.Error()})
+			return
+		}
+		if info, err := os.Stat(priorAbs); err != nil || info.IsDir() || info.Mode()&0111 == 0 {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateFail, Detail: fmt.Sprintf("prior release binary %q is missing or not executable", priorAbs)})
+			return
+		}
+		logPath, err := r.execLogged(ctx, "prior-release-codesign-verify", r.cfg.repoRoot, nil, "codesign", "-dv", "--entitlements", "-", priorAbs)
+		artifacts = append(artifacts, logPath)
+		if err != nil {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateFail, Detail: fmt.Sprintf("prior release codesign verify failed: %v", err), Artifacts: artifacts})
+			return
+		}
+		raw, _ := os.ReadFile(logPath)
+		if !strings.Contains(string(raw), "com.apple.security.virtualization") {
+			r.report.SetGate(winqa.GateResult{ID: winqa.GateReleaseUpgrade, Status: winqa.GateFail, Detail: "prior release binary missing com.apple.security.virtualization entitlement", Artifacts: artifacts})
+			return
+		}
+		verified = append(verified, "prior-bin-entitled")
+	}
+
+	r.report.SetGate(winqa.GateResult{
+		ID:        winqa.GateReleaseUpgrade,
+		Status:    winqa.GateBlocked,
+		Measured:  strings.Join(verified, "; "),
+		Detail:    "host release/manifest verification passed; live guest install -> upgrade -> rollback -> hash verification on a disposable Windows VM still required for full Beta PASS",
+		Artifacts: artifacts,
+	})
 }
 
 func (r *harnessRunner) runWindowsUpdate(ctx context.Context) {

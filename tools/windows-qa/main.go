@@ -17,21 +17,27 @@ import (
 )
 
 type config struct {
-	artifactsDir    string
-	repoRoot        string
-	coveBin         string
-	sourceDisk      string
-	installMedia    string
-	gopShim         string
-	priorReleaseBin string
-	scenarios       string
-	installCycles   int
-	bootCycles      int
-	soakDuration    time.Duration
-	minFreeGB       uint64
-	allowHostSleep  bool
-	keepDisposable  bool
-	dryRun          bool
+	artifactsDir      string
+	repoRoot          string
+	coveBin           string
+	sourceDisk        string
+	installMedia      string
+	gopShim           string
+	priorReleaseBin   string
+	priorToolsDir     string
+	candidateToolsDir string
+	guestTestResults  string
+	scenarios         string
+	installCycles     int
+	bootCycles        int
+	bootTimeout       time.Duration
+	shutdownTimeout   time.Duration
+	freshEFIPerCycle  bool
+	soakDuration      time.Duration
+	minFreeGB         uint64
+	allowHostSleep    bool
+	keepDisposable    bool
+	dryRun            bool
 }
 
 var allScenarios = []string{
@@ -67,9 +73,15 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.installMedia, "install-media", "", "Microsoft Windows 11 ARM64 ESD or ISO path for clean-install")
 	fs.StringVar(&cfg.gopShim, "gop-shim", "", "path to INSTALLED.EFI GOP shim for clean-install")
 	fs.StringVar(&cfg.priorReleaseBin, "prior-release-bin", "", "baseline release cove binary for release-upgrade scenario")
+	fs.StringVar(&cfg.priorToolsDir, "prior-tools-dir", "", "baseline guest tools directory containing manifest.json for release-upgrade")
+	fs.StringVar(&cfg.candidateToolsDir, "candidate-tools-dir", "", "candidate guest tools directory containing manifest.json for release-upgrade")
+	fs.StringVar(&cfg.guestTestResults, "guest-test-results", "", "path to guest-tests.json from run-guest-tests.ps1 to evaluate native_windows_guest_tests")
 	fs.StringVar(&cfg.scenarios, "scenarios", "gates-only", "comma-separated scenarios, 'gates-only', or 'all'")
 	fs.IntVar(&cfg.installCycles, "install-cycles", 1, "number of clean install cycles to run (full gate: 10)")
 	fs.IntVar(&cfg.bootCycles, "boot-cycles", 3, "number of cold boot/shutdown cycles to run (full gate: 100)")
+	fs.DurationVar(&cfg.bootTimeout, "boot-timeout", 2*time.Minute, "timeout waiting for connected display frame per cold-boot cycle")
+	fs.DurationVar(&cfg.shutdownTimeout, "shutdown-timeout", 45*time.Second, "graceful ACPI request-stop timeout before failing cycle and forcing stop")
+	fs.BoolVar(&cfg.freshEFIPerCycle, "fresh-efi-per-cycle", false, "delete efi.nvram before each cold-boot cycle instead of testing existing-EFI restarts")
 	fs.DurationVar(&cfg.soakDuration, "soak-duration", 0, "duration for sustained-desktop soak (full gate: 24h)")
 	fs.Uint64Var(&cfg.minFreeGB, "min-free-gb", 10, "minimum free disk space in GiB before creating disposable clones")
 	fs.BoolVar(&cfg.allowHostSleep, "allow-host-sleep", false, "allow host-sleep-wake scenario to invoke pmset sleep")
