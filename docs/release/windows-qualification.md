@@ -120,7 +120,46 @@ On a fresh clone with host `4a004d72`, the setup check ended before both
 tasks started. Subsequent pinned TLS probes confirmed SYSTEM and interactive
 user identities. The PowerShell launcher timed out after 30 seconds. A
 read-only check found the old daemon and no completion marker before the
-VM stopped. The unattended upgrade remains **unverified**.
+VM stopped. This run did not establish an unattended upgrade.
+
+### Live retest with host `9590c3eb`
+
+A third disposable clone reached the desktop with fresh EFI variables,
+VirtIO serial, public virtualization entitlements and custom SIP. Setup
+used manually staged FAT32 media, the generated agent install script and
+the existing desktop capture agent. Unattended setup was outside this test.
+
+**Agent upgrade passed.** After detaching the setup USB disk, one
+`cove agent-upgrade -vm test` invocation updated `effa5ecc` (`561d2010b755`)
+to the host build (`25d40f963d73`) without intervention. The completion
+marker and daemon checksum matched. Both original TLS 1.3 pins matched
+and authenticated commands returned SYSTEM and the interactive user.
+The user had read and execute access to the binary. Only SYSTEM and
+Administrators had access to the daemon token.
+
+**Restart required recovery.** Windows restart stopped the VZ runner.
+Relaunch with the existing EFI store stopped again. After moving the
+stopped clone’s EFI store aside, a cold boot of the same disk restored
+both roles with unchanged pins and the upgraded daemon hash. See the
+[EFI recovery steps](../runbooks/windows-recovery.md). At final shutdown,
+`ctl request-stop` timed out after 35 seconds. Windows shut down with
+`shutdown /s /t 0`.
+
+**Local guest-tools lifecycle passed.** Windows verified two unsigned
+`cove-windows-tools -tools-only` images. The first used retained development
+binaries from `effa5ecc`. The second used a separate Windows ARM64 build
+at `9590c3eb`, so its daemon hash differs from the source upgrade above.
+
+| Action | Daemon SHA-256 prefix | Observed result |
+|---|---|---|
+| Install | `561d2010b755` | Both tasks running |
+| Upgrade | `498dadb8f0b7` | Previous version recorded as `effa5ecc` |
+| Rollback | `561d2010b755` | Prior binaries and both agent roles restored |
+| Uninstall | — | Both tasks, three executables and the tools directory removed |
+
+After install, upgrade and rollback, both pinned roles executed commands.
+After shutdown the host checked all nine recorded executable hashes against
+the manifests. A published host and guest release transition remains untested.
 
 Before retrying an interrupted upgrade, inspect
 `C:\ProgramData\cove\upgrade-vz-agent.log`, both scheduled tasks and the
@@ -145,7 +184,7 @@ evaluates to `PASS`.
 | `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **PASS** (1 MiB, interrupted upload and retry, traversal rejected) |
 | `clone_isolation` | Beta | Concurrent APFS clones isolated; source disk inode/size/mtime unchanged | **BLOCKED** (APFS distinct inodes + source invariance verified; dual-VM rotated-credential boot requires updated guest) |
 | `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON` + `vz-agent`) |
-| `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (requires live guest execution of `install.ps1 -Action Upgrade/Rollback/Uninstall`) |
+| `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (local guest-tools lifecycle passed, prior published Windows package and host release transition still required) |
 | `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (host `doctor windows-vz` & prebuilt `COVE_WINDOWS_TOOLS_DIR` verified; host disk `18.8 GiB < 40 GiB` and clean Mac without dev toolchain required) |
 | `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (0/10; host `/` ~19 GiB free, below 30–40 GiB minimum) |
 | `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **BLOCKED** (1/2 partial smoke cycles reached DHCP/screenshot; Cycle 1 ACPI timeout 45s, Cycle 2 early exit; 100/100 not run) |
