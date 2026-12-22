@@ -153,3 +153,22 @@ type Summary struct {
 	NotRun  int `json:"not_run"`
 	Blocked int `json:"blocked"`
 }
+
+type GuestSuiteResult struct {
+	Suite      string `json:"suite"`
+	Binary     string `json:"binary"`
+	Status     string `json:"status"`
+	ExitCode   int    `json:"exit_code"`
+	DurationMS int64  `json:"duration_ms"`
+	Detail     string `json:"detail,omitempty"`
+	Log        string `json:"log,omitempty"`
+}
+
+type GuestTestSummary struct {
+	GeneratedAt string             `json:"generated_at"`
+	OSVersion   string             `json:"os_version"`
+	Arch        string             `json:"arch"`
+	Clipboard   bool               `json:"clipboard"`
+	Failed      int                `json:"failed"`
+	Suites      []GuestSuiteResult `json:"suites"`
+}

@@ -70,6 +70,9 @@ func VerifyUnchanged(before DiskSnapshot) error {
 }
 
 func CheckFreeSpace(path string, minBytes uint64) (uint64, error) {
+	if strings.TrimSpace(path) == "" {
+		return 0, fmt.Errorf("check free space: empty path")
+	}
 	probe := path
 	for {
 		if _, err := os.Stat(probe); err == nil {
@@ -98,7 +101,11 @@ func CheckFileOffline(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("resolve path %q: %w", path, err)
 	}
-	out, err := exec.CommandContext(ctx, "lsof", "-t", "--", abs).CombinedOutput()
+	lsofBin, err := exec.LookPath("lsof")
+	if err != nil {
+		lsofBin = "/usr/sbin/lsof"
+	}
+	out, err := exec.CommandContext(ctx, lsofBin, "-t", "--", abs).CombinedOutput()
 	if err == nil {
 		pids := strings.TrimSpace(string(out))
 		return fmt.Errorf("source disk %q is currently open by pid(s): %s", abs, pids)
@@ -121,6 +128,11 @@ func CloneAPFS(ctx context.Context, source, dest string, minFreeBytes uint64) (D
 	}
 	if srcAbs == dstAbs {
 		return DiskSnapshot{}, fmt.Errorf("refusing to clone source onto itself: %q", srcAbs)
+	}
+	if _, err := os.Lstat(dstAbs); err == nil {
+		return DiskSnapshot{}, fmt.Errorf("clone destination already exists: %q", dstAbs)
+	} else if !os.IsNotExist(err) {
+		return DiskSnapshot{}, fmt.Errorf("stat clone destination %q: %w", dstAbs, err)
 	}
 	snap, err := SnapshotFile(srcAbs)
 	if err != nil {
@@ -153,6 +165,48 @@ func CloneAPFS(ctx context.Context, source, dest string, minFreeBytes uint64) (D
 	if err := os.Chmod(dstAbs, 0600); err != nil {
 		_ = os.Remove(dstAbs)
 		return DiskSnapshot{}, fmt.Errorf("chmod clone %q: %w", dstAbs, err)
+	}
+	if err := VerifyUnchanged(snap); err != nil {
+		_ = os.Remove(dstAbs)
+		return DiskSnapshot{}, err
+	}
+	return snap, nil
+}
+
+type EFISnapshot struct {
+	Path          string
+	Exists        bool
+	Size          int64
+	ModTime       time.Time
+	Inode         uint64
+	ArchivedCount int
+}
+
+func SnapshotEFI(vmDir string) (EFISnapshot, error) {
+	absDir, err := filepath.Abs(vmDir)
+	if err != nil {
+		return EFISnapshot{}, fmt.Errorf("resolve vm dir %q: %w", vmDir, err)
+	}
+	nvramPath := filepath.Join(absDir, "efi.nvram")
+	snap := EFISnapshot{Path: nvramPath}
+	if matches, err := filepath.Glob(filepath.Join(absDir, "previous-efi-*")); err == nil {
+		snap.ArchivedCount = len(matches)
+	}
+	info, err := os.Stat(nvramPath)
+	if os.IsNotExist(err) {
+		return snap, nil
+	}
+	if err != nil {
+		return EFISnapshot{}, fmt.Errorf("stat %q: %w", nvramPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return EFISnapshot{}, fmt.Errorf("efi store %q is not a regular file", nvramPath)
+	}
+	snap.Exists = true
+	snap.Size = info.Size()
+	snap.ModTime = info.ModTime()
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		snap.Inode = st.Ino
 	}
 	return snap, nil
 }
