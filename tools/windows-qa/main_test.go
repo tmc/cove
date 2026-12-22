@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -519,5 +520,49 @@ func TestEFIPersistenceValidation(t *testing.T) {
 				t.Fatalf("err = %v, wantErr = %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestRunGatesScriptValidation(t *testing.T) {
+	script := filepath.Join(".", "run-gates.sh")
+	if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {
+		t.Fatalf("bash -n run-gates.sh failed: %v\n%s", err, out)
+	}
+	if out, err := exec.Command("bash", script, "--help").CombinedOutput(); err != nil {
+		t.Fatalf("run-gates.sh --help failed: %v\n%s", err, out)
+	}
+	if out, err := exec.Command("bash", script, "--artifacts-dir").CombinedOutput(); err == nil {
+		t.Fatalf("expected missing --artifacts-dir value to fail, output:\n%s", out)
+	}
+	if out, err := exec.Command("bash", script, "--artifacts-dir", ".").CombinedOutput(); err == nil {
+		t.Fatalf("expected --artifacts-dir inside repo root to fail, output:\n%s", out)
+	}
+	nonexistentInside := filepath.Join(".", "should-not-be-created-by-run-gates")
+	if out, err := exec.Command("bash", script, "--artifacts-dir", nonexistentInside).CombinedOutput(); err == nil {
+		t.Fatalf("expected nonexistent --artifacts-dir inside repo root to fail, output:\n%s", out)
+	}
+	if _, err := os.Lstat(nonexistentInside); !os.IsNotExist(err) {
+		_ = os.RemoveAll(nonexistentInside)
+		t.Fatalf("run-gates.sh created directory inside repo root before rejecting it")
+	}
+	raw, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"./internal/wintransport",
+		"./internal/winclipboard",
+		"./cmd/cove-audio",
+		"./cmd/cove-screen",
+		"./cmd/vz-agent",
+		"./tools/windows-qa",
+		"./internal/...",
+		"wintransport.test.exe",
+		"git status --porcelain",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("run-gates.sh missing expected coverage/guard %q", want)
+		}
 	}
 }
