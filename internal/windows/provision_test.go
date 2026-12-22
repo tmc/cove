@@ -418,3 +418,18 @@ func TestGenerateAutounattendXMLAppliedImage(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsAgentInstallWaitsForBothRoles(t *testing.T) {
+	script := windowsAgentInstallScript(2024, 2025)
+	for _, want := range []string{
+		"$_.ExecutablePath -eq $Agent",
+		"-mode daemon *-tcp-listen 0.0.0.0:2024 ",
+		"-mode agent *-tcp-listen 0.0.0.0:2025 ",
+		"if ($Daemon -and $UserAgent) { break }",
+		"while ([DateTime]::UtcNow -lt $Deadline)",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
