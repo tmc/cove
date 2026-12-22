@@ -205,6 +205,9 @@ func responseText(data []byte) string {
 }
 
 func (s *ControlServer) currentVMState() (vz.VZVirtualMachineState, error) {
+	if s.vmStateOverride != nil {
+		return s.vmStateOverride()
+	}
 	if s.vm.ID == 0 || s.vmQueue.Handle() == 0 {
 		return vz.VZVirtualMachineStateError, fmt.Errorf("vm not configured")
 	}
@@ -652,16 +655,36 @@ func guestDir(p string) string {
 }
 
 func (s *ControlServer) handleAgentShutdown(cmd *controlpb.AgentShutdownCommand) *controlpb.ControlResponse {
-	a, err := s.getAgent()
+	ctx, cancel := s.timeoutContext(10 * time.Second)
+	defer cancel()
+	a, err := s.bridge.GetAgentContext(ctx)
 	if err != nil {
 		return &controlpb.ControlResponse{Error: err.Error()}
 	}
-	ctx, cancel := s.timeoutContext(10 * time.Second)
-	defer cancel()
-	if err := a.Shutdown(ctx, cmd.Force); err != nil {
+	force := cmd.GetForce()
+	if s.Windows() {
+		// Force desktop apps closed on Windows so an open console or lock screen
+		// cannot stall an unattended OS shutdown.
+		force = true
+	}
+	if err := a.Shutdown(ctx, force); err != nil {
 		return &controlpb.ControlResponse{Error: fmt.Sprintf("shutdown: %v", err)}
 	}
 	return &controlpb.ControlResponse{Success: true, Data: "shutdown initiated", Result: &controlpb.ControlResponse_Message{Message: &controlpb.MessageResponse{Message: "shutdown initiated"}}}
+}
+
+func (s *ControlServer) requestWindowsAgentShutdown(ctx context.Context) error {
+	if s == nil {
+		return fmt.Errorf("control server not configured")
+	}
+	a, err := s.bridge.GetAgentContext(ctx)
+	if err != nil {
+		return err
+	}
+	if err := a.Shutdown(ctx, true); err != nil {
+		return fmt.Errorf("agent shutdown rpc: %w", err)
+	}
+	return nil
 }
 
 func (s *ControlServer) handleAgentReboot() *controlpb.ControlResponse {
