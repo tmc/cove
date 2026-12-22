@@ -433,3 +433,37 @@ func TestWindowsAgentInstallWaitsForBothRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerSettingsCommandConfiguresACPIPowerButton(t *testing.T) {
+	cmd := powerSettingsCommand()
+	xml := GenerateAutounattendXML(ProvisionConfig{Password: "PerVM-Secret-123!"})
+
+	tests := []struct {
+		name string
+		want string
+	}{
+		{name: "disable display timeout", want: "powercfg /change monitor-timeout-ac 0"},
+		{name: "disable standby timeout", want: "powercfg /change standby-timeout-ac 0"},
+		{name: "disable hibernate timeout", want: "powercfg /change hibernate-timeout-ac 0"},
+		{name: "ac power button shutdown", want: "powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 3"},
+		{name: "dc power button shutdown", want: "powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 3"},
+		{name: "activate scheme", want: "powercfg /setactive SCHEME_CURRENT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !strings.Contains(cmd, tt.want) {
+				t.Fatalf("powerSettingsCommand() missing %q", tt.want)
+			}
+			if !strings.Contains(xml, tt.want) {
+				t.Fatalf("autounattend.xml missing %q", tt.want)
+			}
+		})
+	}
+
+	acIdx := strings.Index(cmd, "powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 3")
+	dcIdx := strings.Index(cmd, "powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 3")
+	activeIdx := strings.Index(cmd, "powercfg /setactive SCHEME_CURRENT")
+	if acIdx >= activeIdx || dcIdx >= activeIdx {
+		t.Fatalf("powercfg /setactive must run after setting PBUTTONACTION (ac=%d dc=%d active=%d)", acIdx, dcIdx, activeIdx)
+	}
+}
