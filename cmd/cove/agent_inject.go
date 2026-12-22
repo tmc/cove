@@ -1087,7 +1087,7 @@ func upgradeWindowsAgent(vmDir string) error {
 	if err != nil {
 		return err
 	}
-	oldVersion, err := qemuAgentPing(address, 10*time.Second)
+	oldVersion, err := qemuAgentPing(address, time.Minute)
 	if err != nil {
 		return fmt.Errorf("agent not reachable (is the Windows VM running?): %w", err)
 	}
@@ -1142,38 +1142,30 @@ func upgradeWindowsAgent(vmDir string) error {
 		return fmt.Errorf("write upgrade script: %w", err)
 	}
 	fmt.Println("Installing and restarting Windows agent scheduled tasks...")
-	stdout, stderr, exitCode, err := qemuAgentExecStream(
+	_, _, exitCode, err := qemuAgentExecStream(
 		vzscriptConfig{qemuAgentAddress: address},
 		windowsStartPowerShellScriptCommand(scriptPath),
-		30*time.Second,
+		3*time.Minute,
 		nil,
 		nil,
 	)
 	if err != nil {
-		return fmt.Errorf("start upgrade script: %w", err)
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("start upgrade script exited with code %d\nstdout:\n%s\nstderr:\n%s", exitCode, stdout, stderr)
+		// The detached installer may have outlived the RPC. Never launch it twice.
+		fmt.Printf("Launcher response lost (%v). Checking installation...\n", err)
+	} else if exitCode != 0 {
+		return fmt.Errorf("start upgrade script exited with code %d", exitCode)
 	}
 
 	fmt.Println("Waiting for new Windows agent daemon...")
 	time.Sleep(agentUpgradeReconnectInitialDelay)
-	newVersion, err := waitWindowsQEMUAgentVersion(address, guestTmpPath)
+	info, err := waitWindowsQEMUAgentVersion(address, guestTmpPath, digest)
 	if err != nil {
-		return err
-	}
-	newSHA := ""
-	if info, err := qemuAgentInfo(address, 10*time.Second); err == nil {
-		newSHA = info.GetAgentSha256()
+		return fmt.Errorf("windows upgrade outcome unknown; check the guest upgrade log and both tasks before retrying: %w", err)
 	}
 	if err := waitWindowsUserAgentAfterUpgrade(userAddress); err != nil {
-		return err
+		return fmt.Errorf("new daemon verified, check the interactive task before retrying: %w", err)
 	}
-	if oldSHA != "" || newSHA != "" {
-		fmt.Printf("Upgraded: %s (%s) → %s (%s)\n", oldVersion, oldSHA, newVersion, newSHA)
-	} else {
-		fmt.Printf("Upgraded: %s → %s\n", oldVersion, newVersion)
-	}
+	fmt.Printf("Upgraded: %s (%s) → %s (%s)\n", oldVersion, oldSHA, info.GetAgentVersion(), info.GetAgentSha256())
 	return nil
 }
 
@@ -1239,26 +1231,49 @@ func qemuAgentInfo(address string, timeout time.Duration) (*agentpb.InfoResponse
 	return client.Info(ctx)
 }
 
-func waitWindowsQEMUAgentVersion(address, expected string) (string, error) {
+func waitWindowsQEMUAgentVersion(address, expected, digest string) (*agentpb.InfoResponse, error) {
 	var lastErr error
 	for attempt := 0; attempt < agentUpgradeReconnectAttempts; attempt++ {
-		version, err := qemuAgentPing(address, agentUpgradeReconnectTimeout)
+		if attempt > 0 {
+			time.Sleep(agentUpgradeReconnectDelay)
+		}
+		info, err := checkWindowsUpgrade(address, expected, digest)
 		if err == nil {
-			// The previous agent can still answer if the detached script failed.
-			var marker []byte
-			marker, err = qemuAgentReadFile(address, `C:\Windows\System32\config\systemprofile\cove-upgrade.done`)
-			if err == nil {
-				if strings.TrimSpace(string(marker)) == expected {
-					return version, nil
-				}
-				err = fmt.Errorf("upgrade script has not confirmed installation")
-			}
+			return info, nil
 		}
 		lastErr = err
-		fmt.Printf("  reconnect attempt %d...\n", attempt+1)
-		time.Sleep(agentUpgradeReconnectDelay)
 	}
-	return "", fmt.Errorf("%s: %w", agentUpgradeReconnectTimeoutMessage(), lastErr)
+	return nil, lastErr
+}
+
+func checkWindowsUpgrade(address, expected, digest string) (*agentpb.InfoResponse, error) {
+	client, err := qemuAgentClient(address)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), agentUpgradeReconnectTimeout)
+	defer cancel()
+	marker, err := client.ReadFile(ctx, `C:\Windows\System32\config\systemprofile\cove-upgrade.done`)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(marker)) != expected {
+		return nil, fmt.Errorf("upgrade script has not confirmed installation")
+	}
+	info, err := client.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !windowsAgentDigestMatches(info.GetAgentSha256(), digest) {
+		return nil, fmt.Errorf("running daemon checksum does not match staged binary")
+	}
+	return info, nil
+}
+
+// vz-agent reports the first 12 hex digits of its executable's SHA-256.
+func windowsAgentDigestMatches(reported, digest string) bool {
+	return len(digest) == 64 && len(reported) == 12 && strings.HasPrefix(digest, reported)
 }
 
 func waitWindowsUserAgentAfterUpgrade(address string) error {

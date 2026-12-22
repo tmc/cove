@@ -300,6 +300,24 @@ func TestAgentBuildTargetOS(t *testing.T) {
 	}
 }
 
+func TestWindowsAgentDigestMatches(t *testing.T) {
+	digest := strings.Repeat("abcdef01", 8)
+	for _, tt := range []struct {
+		reported string
+		want     bool
+	}{
+		{digest[:12], true},
+		{digest[:11], false},
+		{"000000000000", false},
+		{"unknown", false},
+		{"", false},
+	} {
+		if got := windowsAgentDigestMatches(tt.reported, digest); got != tt.want {
+			t.Errorf("windowsAgentDigestMatches(%q) = %v, want %v", tt.reported, got, tt.want)
+		}
+	}
+}
+
 func TestWindowsAgentUpgradeScript(t *testing.T) {
 	script := windowsAgentUpgradeScript(
 		`C:\ProgramData\cove\vz-agent-upgrade.exe`,
