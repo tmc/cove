@@ -24,7 +24,7 @@ never marked passed without recorded evidence.
 | SPICE clipboard tools | SPICE guest tools (opt-in target) | `utm-guest-tools-0.1.276.iso` (`vdservice.exe`, `vdagent.exe`, SHA-256 `3acf5b77...c817f`) |
 | Display | Localhost VNC + `cove gui` or Cocoa | `cove-screen` + `cove vz-display` (1080p software fallback); native VirtIO 1080p striped output under investigation |
 | Audio | QEMU audio | Optional `cove-audio` over NAT (`VB-CABLE` Pack 46 licensed separately for disposable test VMs; VirtIO sound driver unverified) |
-| Guest agent | `vz-agent` (SYSTEM daemon + user session) over localhost TCP forwards | `cove-screen` capture/input/confined transfer; VZ `vz-agent` discovery & encrypted NAT routing in progress |
+| Guest agent | `vz-agent` (SYSTEM daemon + user session) over localhost TCP forwards | `cove-screen` capture/input/confined transfer; pinned TLS to SYSTEM and user agents observed on a disposable VZ guest |
 | Suspend / resume & snapshots | Unsupported (gated) | Unsupported (gated); stopped APFS `clone --linked` and `fork` supported |
 | TPM 2.0 / Secure Boot | Bypassed in unattended install | No virtual TPM 2.0; bypassed in unattended install |
 
@@ -107,6 +107,27 @@ reached the loopback status API but macOS queued guest connections pending
 a firewall decision. The timing above excludes that build. The test used
 foreground capture and did not qualify unattended provisioning, Windows
 agent services, or release upgrades.
+
+## Windows agent upgrade, 2026-12-21 Pacific
+
+Two disposable Windows 11 ARM64 clones booted on macOS 27.2.1 with public
+virtualization entitlements and custom SIP. On the first clone the daemon
+updated from `effa5ecc` to `37f072cc`. The user task returned access denied.
+Granting the task user read and execute access to the replacement executable
+restored service. This run required manual intervention.
+
+On a fresh clone with host `4a004d72`, the setup check ended before both
+tasks started. Subsequent pinned TLS probes confirmed SYSTEM and interactive
+user identities. The PowerShell launcher timed out after 30 seconds. A
+read-only check found the old daemon and no completion marker before the
+VM stopped. The unattended upgrade remains **unverified**.
+
+Before retrying an interrupted upgrade, inspect
+`C:\ProgramData\cove\upgrade-vz-agent.log`, both scheduled tasks and the
+installed executable hash. Confirm the previous installer has exited.
+Qualification requires a fresh unattended run with the matching completion
+marker, replacement daemon checksum and a successful user command. Package
+upgrade and rollback require separate testing.
 
 ## Executable qualification gates
 

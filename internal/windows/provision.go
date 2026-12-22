@@ -718,11 +718,16 @@ $UserTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
 $UserPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName 'cove-vz-agent-user' -Action $UserAction -Trigger $UserTrigger -Principal $UserPrincipal -Force | Out-Null
 Start-ScheduledTask -TaskName 'cove-vz-agent-user'
-Start-Sleep -Seconds 3
-$Process = Get-CimInstance Win32_Process -Filter "Name = 'vz-agent.exe'" | Where-Object { $_.CommandLine -like '*-tcp-listen*:%d*' } | Select-Object -First 1
-if (-not $Process) { throw 'vz-agent scheduled task did not start vz-agent.exe' }
-$UserProcess = Get-CimInstance Win32_Process -Filter "Name = 'vz-agent.exe'" | Where-Object { $_.CommandLine -like '*-mode agent*' -and $_.CommandLine -like '*-tcp-listen*:%d*' } | Select-Object -First 1
-if (-not $UserProcess) { throw 'vz-agent user process did not start vz-agent.exe' }
+$Deadline = [DateTime]::UtcNow.AddMinutes(5)
+do {
+  $Agents = Get-CimInstance Win32_Process -Filter "Name = 'vz-agent.exe'" | Where-Object { $_.ExecutablePath -eq $Agent }
+  $Daemon = $Agents | Where-Object { $_.CommandLine -like '*-mode daemon *-tcp-listen 0.0.0.0:%d *' }
+  $UserAgent = $Agents | Where-Object { $_.CommandLine -like '*-mode agent *-tcp-listen 0.0.0.0:%d *' }
+  if ($Daemon -and $UserAgent) { break }
+  Start-Sleep -Seconds 2
+} while ([DateTime]::UtcNow -lt $Deadline)
+if (-not $Daemon) { throw 'vz-agent daemon did not start within five minutes' }
+if (-not $UserAgent) { throw 'vz-agent user task did not start within five minutes' }
 try { Stop-Transcript | Out-Null } catch {}
 `, port, userPort, port, userPort, port, userPort)
 }
