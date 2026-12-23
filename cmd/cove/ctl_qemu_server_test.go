@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -388,32 +387,32 @@ func TestWindowsQEMUControlServerRequestStopAndAgentShutdown(t *testing.T) {
 	}
 
 	monitorPath := filepath.Join(dir, "qemu", "monitor.sock")
-	monLis, err := net.Listen("unix", monitorPath)
+	monLis, err := net.ListenUnix("unix", &net.UnixAddr{Name: monitorPath, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var monMu sync.Mutex
-	var monCmds []string
-	go func() {
-		for {
-			conn, err := monLis.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				_ = c.SetReadDeadline(time.Now().Add(time.Second))
-				buf := make([]byte, 256)
-				n, _ := c.Read(buf)
-				if n > 0 {
-					monMu.Lock()
-					monCmds = append(monCmds, strings.TrimSpace(string(buf[:n])))
-					monMu.Unlock()
-				}
-				_, _ = io.WriteString(c, "(qemu) ")
-			}(conn)
+	checkPowerdown := func() {
+		t.Helper()
+		deadline := time.Now().Add(time.Second)
+		if err := monLis.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
 		}
-	}()
+		conn, err := monLis.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(string(data)) != "system_powerdown" {
+			t.Fatalf("monitor command = %q, want system_powerdown", data)
+		}
+	}
 	stopMonitor := func() {
 		_ = monLis.Close()
 		_ = os.Remove(monitorPath)
@@ -445,12 +444,7 @@ func TestWindowsQEMUControlServerRequestStopAndAgentShutdown(t *testing.T) {
 	if agent.shutdownCalls.Load() != 1 || !agent.lastForce.Load() {
 		t.Fatalf("agent shutdown calls=%d force=%v, want 1 true", agent.shutdownCalls.Load(), agent.lastForce.Load())
 	}
-	monMu.Lock()
-	gotMon := append([]string(nil), monCmds...)
-	monMu.Unlock()
-	if len(gotMon) != 1 || gotMon[0] != "system_powerdown" {
-		t.Fatalf("monitor commands = %q, want [system_powerdown]", gotMon)
-	}
+	checkPowerdown()
 
 	// agent-shutdown and agent-reboot invoke pinned-TLS Shutdown / Reboot RPCs directly.
 	resp = handler.Handle(&controlpb.ControlRequest{
@@ -477,6 +471,8 @@ func TestWindowsQEMUControlServerRequestStopAndAgentShutdown(t *testing.T) {
 	if !resp.Success || resp.Data != "stop requested (ACPI power button sent; guest agent unavailable)" {
 		t.Fatalf("request-stop fallback = %#v", resp)
 	}
+
+	checkPowerdown()
 
 	// When both guest agent and monitor are unavailable, request-stop returns an error reporting both.
 	stopMonitor()
