@@ -16,7 +16,7 @@ import (
 
 const (
 	DefaultMinFreeCloneBytes   uint64 = 10 << 30 // 10 GiB
-	DefaultMinFreeInstallBytes uint64 = 30 << 30 // 30 GiB
+	DefaultMinFreeInstallBytes uint64 = 40 << 30 // 40 GiB
 )
 
 type DiskSnapshot struct {
@@ -96,6 +96,7 @@ func CheckFreeSpace(path string, minBytes uint64) (uint64, error) {
 	return avail, nil
 }
 
+// CheckFileOffline checks for open handles on a file or anywhere in a directory.
 func CheckFileOffline(ctx context.Context, path string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -105,7 +106,15 @@ func CheckFileOffline(ctx context.Context, path string) error {
 	if err != nil {
 		lsofBin = "/usr/sbin/lsof"
 	}
-	out, err := exec.CommandContext(ctx, lsofBin, "-t", "--", abs).CombinedOutput()
+	info, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	arg := "--"
+	if info.IsDir() {
+		arg = "+D"
+	}
+	out, err := exec.CommandContext(ctx, lsofBin, "-t", arg, abs).CombinedOutput()
 	if err == nil {
 		pids := strings.TrimSpace(string(out))
 		return fmt.Errorf("source disk %q is currently open by pid(s): %s", abs, pids)

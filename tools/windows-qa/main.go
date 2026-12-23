@@ -80,7 +80,7 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.candidateToolsDir, "candidate-tools-dir", "", "candidate guest tools directory containing manifest.json for release-upgrade")
 	fs.StringVar(&cfg.guestTestResults, "guest-test-results", "", "path to guest-tests.json from run-guest-tests.ps1 to evaluate native_windows_guest_tests")
 	fs.StringVar(&cfg.scenarios, "scenarios", "gates-only", "comma-separated scenarios, 'gates-only', or 'all'")
-	fs.IntVar(&cfg.installCycles, "install-cycles", 1, "number of clean install cycles to run (full gate: 10)")
+	fs.IntVar(&cfg.installCycles, "install-cycles", 1, "number of clean disk applications (desktop verification is separate)")
 	fs.StringVar(&cfg.bootVMDir, "boot-vm-dir", "", "stopped, provisioned disposable VM with running pinned vz-display")
 	fs.BoolVar(&cfg.bootVMDisposable, "boot-vm-disposable", false, "confirm -boot-vm-dir points to a disposable clone; cycles modify its disk and EFI store")
 	fs.IntVar(&cfg.bootCycles, "boot-cycles", 3, "number of cold boot/shutdown cycles to run (full gate: 100)")

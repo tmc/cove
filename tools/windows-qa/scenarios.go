@@ -22,6 +22,7 @@ import (
 	winsetup "github.com/tmc/cove/internal/windows"
 	"github.com/tmc/cove/internal/winqa"
 	"github.com/tmc/cove/internal/wintransport"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -311,53 +312,112 @@ func (r *harnessRunner) runNativeGuestTests(ctx context.Context) {
 }
 
 func (r *harnessRunner) runCleanInstall(ctx context.Context) {
-	spec := gateSpecByID(winqa.GateCleanInstall10x)
 	if r.cfg.installMedia == "" || r.cfg.gopShim == "" {
-		r.report.SetGate(winqa.GateResult{
-			ID:     winqa.GateCleanInstall10x,
-			Status: winqa.GateBlocked,
-			Detail: "supply -install-media and -gop-shim to execute disposable clean installs (requires >= 30 GiB free)",
-		})
-		return
-	}
-	minFree := winqa.DefaultMinFreeInstallBytes
-	if _, err := winqa.CheckFreeSpace(r.sess.ArtifactDir, minFree); err != nil {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateCleanInstall10x, Status: winqa.GateBlocked, Detail: err.Error()})
-		return
-	}
-	binPath, err := r.ensureSignedCove(ctx)
-	if err != nil {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateCleanInstall10x, Status: winqa.GateFail, Detail: err.Error()})
+		r.report.SetGate(installDiskResult(0, "supply -install-media and -gop-shim to execute disposable clean installs (requires >= 40 GiB free)"))
 		return
 	}
 	cycles := max(1, r.cfg.installCycles)
-	passed := 0
 	for c := 1; c <= cycles; c++ {
-		vmDir := filepath.Join(r.sess.ArtifactDir, fmt.Sprintf("install-cycle-%02d", c))
-		r.sess.TrackDisposablePath(vmDir)
-		if err := os.MkdirAll(vmDir, 0700); err != nil {
-			r.report.SetGate(winqa.EvaluateCountGate(spec, passed, c, 10, err.Error()))
+		if _, err := winqa.CheckFreeSpace(r.sess.ArtifactDir, winqa.DefaultMinFreeInstallBytes); err != nil {
+			r.report.SetGate(installDiskResult(c-1, err.Error()))
 			return
 		}
-		env := append(os.Environ(), "COVE_WINDOWS_GOP_SHIM="+r.cfg.gopShim)
-		start := time.Now()
-		_, err := r.execLogged(ctx, fmt.Sprintf("clean-install-%02d", c), r.cfg.repoRoot, env,
-			binPath, "install", "-windows", "-windows-backend", "vz", "-headless",
-			"-vm-dir", vmDir, "-iso", r.cfg.installMedia, "-disk-format", "asif", "-cpu", "4", "-memory", "8", "-network", "nat")
-		_ = r.sess.RecordTiming(winqa.TimingSample{
-			Scenario:   "clean-install",
-			Phase:      "install",
-			Cycle:      c,
-			DurationMS: time.Since(start).Milliseconds(),
-			OK:         err == nil,
-		})
-		if err != nil {
-			r.report.SetGate(winqa.EvaluateCountGate(spec, passed, c, 10, fmt.Sprintf("cycle %d failed: %v", c, err)))
+		if err := r.installCycle(ctx, c); err != nil {
+			res := installDiskResult(c-1, fmt.Sprintf("cycle %d failed: %v", c, err))
+			res.Status = winqa.GateFail
+			r.report.SetGate(res)
 			return
 		}
-		passed++
 	}
-	r.report.SetGate(winqa.EvaluateCountGate(spec, passed, cycles, 10, ""))
+	r.report.SetGate(installDiskResult(cycles, "usable desktop after first boot still requires separate verification"))
+}
+
+func installDiskResult(count int, detail string) winqa.GateResult {
+	return winqa.GateResult{
+		ID:       winqa.GateCleanInstall10x,
+		Status:   winqa.GateBlocked,
+		Measured: fmt.Sprintf("%d disk applications, no desktops verified", count),
+		Detail:   detail,
+	}
+}
+
+func (r *harnessRunner) installCycle(ctx context.Context, cycle int) error {
+	binPath, err := r.ensureSignedCove(ctx)
+	if err != nil {
+		return err
+	}
+	// Never register these paths for unconditional session cleanup. Keep
+	// incomplete installs and any VM that might still be in use.
+	dir := filepath.Join(r.sess.ArtifactDir, fmt.Sprintf("install-cycle-%02d", cycle))
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	owner, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	env := append(os.Environ(), "COVE_WINDOWS_GOP_SHIM="+r.cfg.gopShim)
+	start := time.Now()
+	_, err = r.execLogged(ctx, fmt.Sprintf("clean-install-%02d", cycle), "", env,
+		binPath, "install", "-windows", "-windows-backend", "vz", "-headless",
+		"-vm-dir", dir, "-iso", r.cfg.installMedia, "-disk-format", "asif", "-cpu", "4", "-memory", "8", "-network", "nat")
+	if err == nil {
+		err = finishInstall(ctx, dir, owner, r.cfg.keepDisposable)
+	}
+	timingErr := r.sess.RecordTiming(winqa.TimingSample{
+		Scenario:   "clean-install",
+		Phase:      "disk_applied",
+		Cycle:      cycle,
+		DurationMS: time.Since(start).Milliseconds(),
+		OK:         err == nil,
+	})
+	return errors.Join(err, timingErr)
+}
+
+func finishInstall(ctx context.Context, dir string, owner os.FileInfo, keep bool) error {
+	current, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !current.IsDir() || !os.SameFile(owner, current) {
+		return errors.New("installer VM directory changed")
+	}
+	st, err := winsetup.LoadSetupState(dir)
+	if err != nil {
+		return err
+	}
+	if st.Backend != "vz" || !st.PhaseCompleted(winsetup.PhaseDiskApplied) {
+		return errors.New("Windows VZ installer did not complete disk_applied")
+	}
+	// Only the desktop installer checks WinPE's APPLIED.TAG and saves its log.
+	for _, name := range []string{"windows-install.log", "windows-disk.img"} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("missing installation evidence in %s", name)
+		}
+	}
+	if err := winqa.CheckFileOffline(ctx, dir); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "run.lock"), os.O_RDWR|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return fmt.Errorf("lock installed VM: %w", err)
+	}
+	if keep {
+		return nil
+	}
+	current, err = os.Lstat(dir)
+	if err != nil || !os.SameFile(owner, current) {
+		return errors.New("installer VM directory changed before cleanup")
+	}
+	return os.RemoveAll(dir)
 }
 
 func (r *harnessRunner) runColdBoot(ctx context.Context) {
