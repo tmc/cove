@@ -502,13 +502,16 @@ func TestEFIPersistenceValidation(t *testing.T) {
 		})
 	}
 
+	t0 := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+	t1 := t0.Add(30 * time.Second)
 	afterTests := []struct {
 		name    string
 		before  winqa.EFISnapshot
 		after   winqa.EFISnapshot
 		wantErr bool
 	}{
-		{"persisted non-empty passes", winqa.EFISnapshot{Exists: true, Size: 65536}, winqa.EFISnapshot{Exists: true, Size: 65536}, false},
+		{"persisted non-empty passes", winqa.EFISnapshot{Exists: true, Size: 65536, Inode: 100, ModTime: t0}, winqa.EFISnapshot{Exists: true, Size: 65536, Inode: 100, ModTime: t0}, false},
+		{"reset non-empty with new inode and mtime passes", winqa.EFISnapshot{Exists: true, Size: 131072, Inode: 100, ModTime: t0}, winqa.EFISnapshot{Exists: true, Size: 131072, Inode: 200, ModTime: t1}, false},
 		{"missing after cycle fails", winqa.EFISnapshot{}, winqa.EFISnapshot{}, true},
 		{"zero size after cycle fails", winqa.EFISnapshot{}, winqa.EFISnapshot{Exists: true, Size: 0}, true},
 		{"unexpected archive fails", winqa.EFISnapshot{Exists: true, Size: 65536, ArchivedCount: 0}, winqa.EFISnapshot{Exists: true, Size: 65536, ArchivedCount: 1}, true},
