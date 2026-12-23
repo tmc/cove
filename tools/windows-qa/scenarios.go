@@ -1199,23 +1199,6 @@ func (r *harnessRunner) runHostSleepWake(ctx context.Context) {
 	})
 }
 
-func (r *harnessRunner) runSustainedDesktop(ctx context.Context) {
-	if r.cfg.soakDuration <= 0 {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateSoak24h, Status: winqa.GateNotRun, Detail: "pass -soak-duration 24h to execute sustained desktop soak"})
-		return
-	}
-	if r.cfg.sourceDisk == "" {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateSoak24h, Status: winqa.GateBlocked, Detail: "supply -source-disk to execute sustained desktop soak"})
-		return
-	}
-	r.report.SetGate(winqa.GateResult{
-		ID:       winqa.GateSoak24h,
-		Status:   winqa.GateBlocked,
-		Measured: fmt.Sprintf("requested soak=%s (required 24h)", r.cfg.soakDuration),
-		Detail:   "sustained desktop soak runs in Phase 2 / dedicated soak host",
-	})
-}
-
 func gateSpecByID(id winqa.GateID) winqa.GateSpec {
 	for _, s := range winqa.StandardGates() {
 		if s.ID == id {

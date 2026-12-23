@@ -34,6 +34,7 @@ type config struct {
 	shutdownTimeout   time.Duration
 	freshEFIPerCycle  bool
 	soakDuration      time.Duration
+	soakVMDir         string
 	minFreeGB         uint64
 	allowHostSleep    bool
 	keepDisposable    bool
@@ -82,6 +83,7 @@ func parseFlags(args []string) (config, error) {
 	fs.DurationVar(&cfg.bootTimeout, "boot-timeout", 2*time.Minute, "timeout waiting for connected display frame per cold-boot cycle")
 	fs.DurationVar(&cfg.shutdownTimeout, "shutdown-timeout", 45*time.Second, "graceful ACPI request-stop timeout before failing cycle and forcing stop")
 	fs.BoolVar(&cfg.freshEFIPerCycle, "fresh-efi-per-cycle", false, "delete efi.nvram before each cold-boot cycle instead of testing existing-EFI restarts")
+	fs.StringVar(&cfg.soakVMDir, "soak-vm-dir", "", "running disposable VM with pinned vz-display; moves pointer and writes one probe in the guest transfer directory")
 	fs.DurationVar(&cfg.soakDuration, "soak-duration", 0, "duration for sustained-desktop soak (full gate: 24h)")
 	fs.Uint64Var(&cfg.minFreeGB, "min-free-gb", 10, "minimum free disk space in GiB before creating disposable clones")
 	fs.BoolVar(&cfg.allowHostSleep, "allow-host-sleep", false, "allow host-sleep-wake scenario to invoke pmset sleep")

@@ -299,12 +299,16 @@ go run ./tools/windows-qa \
   -boot-cycles 100
 ```
 
-24-hour sustained desktop soak:
+Run the 24-hour soak on a running disposable Windows VM with a pinned
+`vz-display` receiver. The probe moves the pointer and writes a small file
+in the guest transfer directory. It samples the VM runner’s memory every
+five minutes. Review the samples in `timings.jsonl` for sustained growth.
+The caller owns shutdown of the VM and receiver.
 
 ```bash
 go run ./tools/windows-qa \
   -artifacts-dir /tmp/cove-winqa-soak24h \
-  -source-disk /path/to/offline-installed.img \
+  -soak-vm-dir /path/to/running-disposable-vm \
   -scenarios sustained-desktop \
   -soak-duration 24h
 ```
