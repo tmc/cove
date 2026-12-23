@@ -660,10 +660,11 @@ func (h *windowsQEMUControlHandler) stop() *controlpb.ControlResponse {
 }
 
 func (h *windowsQEMUControlHandler) requestStop() *controlpb.ControlResponse {
-	if err := qemuMonitorCommand(qemuMonitorPathForVMDir(h.vmDir), "system_powerdown"); err != nil {
-		return &controlpb.ControlResponse{Error: fmt.Sprintf("qemu monitor unavailable; vm is not running or has exited: %v", err)}
+	msg, err := requestWindowsQEMUStop(h.vmDir)
+	if err != nil {
+		return &controlpb.ControlResponse{Error: err.Error()}
 	}
-	return qemuControlMessage("stop requested")
+	return qemuControlMessage(msg)
 }
 
 func (h *windowsQEMUControlHandler) agentPing() *controlpb.ControlResponse {
@@ -867,22 +868,24 @@ func (h *windowsQEMUControlHandler) agentCopy(cmd *controlpb.AgentCopyCommand) *
 	}
 }
 
-func (h *windowsQEMUControlHandler) agentShutdown(cmd *controlpb.AgentShutdownCommand, reboot bool) *controlpb.ControlResponse {
-	args := []string{"shutdown.exe", "/s", "/t", "0"}
+func (h *windowsQEMUControlHandler) agentShutdown(_ *controlpb.AgentShutdownCommand, reboot bool) *controlpb.ControlResponse {
+	client, err := qemuAgentClientForVMDir(h.vmDir)
+	if err != nil {
+		return &controlpb.ControlResponse{Error: err.Error()}
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	if reboot {
-		args = []string{"shutdown.exe", "/r", "/t", "0"}
+		if err := client.Reboot(ctx); err != nil {
+			return &controlpb.ControlResponse{Error: fmt.Sprintf("reboot: %v", err)}
+		}
+		return qemuControlMessage("reboot initiated")
 	}
-	if cmd != nil && cmd.Force {
-		args = append(args, "/f")
+	if err := client.Shutdown(ctx, true); err != nil {
+		return &controlpb.ControlResponse{Error: fmt.Sprintf("shutdown: %v", err)}
 	}
-	resp := h.agentExec(&controlpb.AgentExecCommand{Args: args}, false)
-	if !resp.Success {
-		return resp
-	}
-	if result := resp.GetAgentExecResult(); result != nil && result.ExitCode != 0 {
-		return &controlpb.ControlResponse{Error: fmt.Sprintf("shutdown command exited with code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))}
-	}
-	return qemuControlMessage("stop requested")
+	return qemuControlMessage("shutdown initiated")
 }
 
 func (h *windowsQEMUControlHandler) guiOpen() *controlpb.ControlResponse {
