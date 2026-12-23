@@ -30,6 +30,7 @@ import (
 	"github.com/tmc/cove/internal/controlserver"
 	"github.com/tmc/cove/internal/vmrun"
 	"github.com/tmc/cove/internal/vmstate"
+	"github.com/tmc/cove/internal/wintransport"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
@@ -1263,7 +1264,11 @@ func (s *ControlServer) requestStopVM() *controlpb.ControlResponse {
 	}
 
 	if s.Windows() {
-		return s.requestStopWindowsVM(queryState, sendACPI, s.requestWindowsAgentShutdown, windowsRequestStopAgentTimeout)
+		timeout := windowsRequestStopAgentTimeout
+		if _, err := os.Stat(wintransport.AgentTokenPath(s.effectiveVMDir(), wintransport.AgentRoleDaemon)); err == nil {
+			timeout = 15 * time.Second
+		}
+		return s.requestStopWindowsVM(queryState, sendACPI, s.requestWindowsAgentShutdown, timeout)
 	}
 
 	state, canRequestStop, err := queryState()
