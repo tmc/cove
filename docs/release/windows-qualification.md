@@ -199,6 +199,51 @@ logged `method=agent+acpi`. These checks cover the shutdown wait fix.
 The 100-cycle production gate also requires a connected TLS display
 on every boot.
 
+### Concurrent clones and rotation (2026-12-23)
+
+On macOS 27.2.1 with custom SIP, the local ad-hoc build of `2fc392e4+dirty`
+used only the public virtualization entitlement. We manually provisioned
+two disposable APFS clones with independent display and agent credentials.
+This exercises credential isolation after provisioning. Automatic credential
+provisioning by `clone --linked` remains unverified.
+
+Both receivers delivered 1920×1080 frames concurrently. The clones had
+distinct disk inodes, MAC addresses, platform IDs and display sessions.
+Simultaneous 8 KiB transfers to the same guest path returned the original
+bytes on each clone. Each receiver rejected the other clone’s token (401).
+The offline source inode, size and modification time stayed unchanged.
+
+We rotated the second clone’s display and agent credentials, installed them
+manually and repeated the concurrent transfer checks. The new pins matched,
+and both SYSTEM and interactive commands succeeded. The old display token
+and both stale and sibling agent tokens returned 401. A scan of seven host
+logs found none of the nine raw tokens. The first clone reconnected after a
+cold boot with its original pins.
+
+The local binary also ran `version` and `doctor windows-vz` outside the
+checkout with only system directories on PATH. Release checks still need
+a notarized build and clean Macs. Signed Windows tool builds require
+`osslsigncode` to verify each executable after signing.
+
+### Local endurance trials (2026-12-23)
+
+The first clean install used Microsoft’s Windows 11 ARM64 en-US consumer
+ESD (26100.4349), selected Windows 11 Pro, and verified the catalog size
+and SHA-1. The downloaded ESD’s SHA-256 was
+`c01b6f474c772093159b63fb3a168d2666556b223d288f67efc37c4fbaeddd25`.
+WinPE applied the disk in 313 seconds including media preparation. On
+first boot, the pinned receiver showed a connected 1920×1080 desktop
+747 seconds after starting the install. Keyboard input launched the
+Windows shutdown command and the runner exited cleanly.
+
+The initial endurance trial completed 15 cycles. Cycle 16 delivered an
+interactive desktop in 19.755 seconds but exceeded the 35-second stop
+wait. Windows later reported the prior shutdown as successful. The run
+still failed because the harness could not confirm clean shutdown in time.
+The subsequent trial uses a separate 120-second stop timeout and retains
+the 45-second desktop p95 threshold. Each launch uses the default GOP shim
+EFI reset policy.
+
 ## Executable qualification gates
 
 Gate IDs match `internal/winqa/gates.go` and `tools/windows-qa`. A gate with
@@ -213,15 +258,15 @@ evaluates to `PASS`.
 | `native_windows_guest_tests` | Beta | `vz-agent.test.exe`, `cove-screen.test.exe`, `cove-audio.test.exe` pass in guest | **PASS** (3/3 native binaries, see disposable desktop check) |
 | `reconnect_under_5s` | Beta | Viewer and guest transport reconnect `< 5s` | **PASS** (one permitted receiver restart, frames and control by 0.85 s) |
 | `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **PASS** (1 MiB, interrupted upload and retry, traversal rejected) |
-| `clone_isolation` | Beta | Concurrent APFS clones isolated; source disk inode/size/mtime unchanged | **BLOCKED** (APFS distinct inodes + source invariance verified; dual-VM rotated-credential boot requires updated guest) |
-| `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **BLOCKED** (requires updated guest with TLS `ENDPOINT.JSON` + `vz-agent`) |
+| `clone_isolation` | Beta | Concurrent APFS clones isolated; source disk inode/size/mtime unchanged | **PASS** (two manually provisioned clones, same-path transfers before and after rotation) |
+| `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **PASS** (one manual rotation, both agent roles and display, seven host logs checked) |
 | `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (local guest-tools lifecycle passed, prior published Windows package and host release transition still required) |
-| `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (host `doctor windows-vz` & prebuilt `COVE_WINDOWS_TOOLS_DIR` verified; host disk `18.8 GiB < 40 GiB` and clean Mac without dev toolchain required) |
-| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (0/10; host `/` ~19 GiB free, below 30–40 GiB minimum) |
-| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **BLOCKED** (three shutdown waits passed on `ae99f0c8`; 100 cycles with a connected TLS display remain untested) |
-| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **NOT RUN** (base `target.img` runs legacy `PUSH.URL` agent rather than TLS `ENDPOINT.JSON`) |
-| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **NOT RUN** (requires dedicated host + 24h window) |
-| `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **NOT RUN** (requires dedicated host + live Windows Update run) |
+| `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (local ad-hoc smoke passed, clean-Mac release test pending) |
+| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (one full installation verified, 10 required) |
+| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **FAIL** (initial trial stopped on cycle 16 at the 35-second shutdown deadline) |
+| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **BLOCKED** (incomplete initial series) |
+| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **BLOCKED** (15-second pilot passed two probes, full 24 hours required) |
+| `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **BLOCKED** (online scan and baseline recorded on build 26100.9445, reboot verification pending) |
 | `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires dedicated host + `-allow-host-sleep`) |
 | `stock_sip_multi_gen` | Production | `>= 2` stock-SIP Apple Silicon generations + notarized Developer ID build | **BLOCKED** (tested host is custom SIP `Mac16,8`, ad-hoc signed; requires `>= 2` stock-SIP Macs, Developer ID notarization, and Windows Authenticode cert) |
 
@@ -278,9 +323,13 @@ go run ./tools/windows-qa \
 
 ### 5. Full production qualification runs (long horizon)
 
-10/10 clean installs (requires >= 30 GiB free):
+The disk application test needs 40 GiB free before each cycle. It checks
+the WinPE log and setup state before removing each stopped test VM. Use
+`-keep-disposable` to retain them. The production gate also needs a usable
+desktop on all ten first boots. The disk test alone leaves it blocked.
 
 ```bash
+COVE_WINDOWS_SCREEN=/path/to/cove-screen.exe \
 go run ./tools/windows-qa \
   -artifacts-dir /tmp/cove-winqa-install10 \
   -install-media "$HOME/Downloads/windows.esd" \
@@ -289,12 +338,16 @@ go run ./tools/windows-qa \
   -install-cycles 10
 ```
 
-100/100 cold boot/shutdown cycles and p95 < 45s latency gate:
+For the 100-cycle test, stop a disposable, provisioned VM and keep its
+pinned `vz-display` receiver running. The test modifies the clone’s disk
+and EFI store. Every cycle must deliver input and a new 1080p keyframe in
+a fresh session and shut down cleanly. The p95 limit is 45 seconds.
 
 ```bash
 go run ./tools/windows-qa \
   -artifacts-dir /tmp/cove-winqa-boot100 \
-  -source-disk /path/to/offline-installed.img \
+  -boot-vm-dir /path/to/stopped-disposable-vm -boot-vm-disposable \
+  -shutdown-timeout 120s \
   -scenarios cold-boot \
   -boot-cycles 100
 ```
