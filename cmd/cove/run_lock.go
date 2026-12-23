@@ -88,6 +88,21 @@ func (l *RunLock) Release() error {
 // errors.Is(err, ErrRunLockHeld) to match.
 var ErrRunLockHeld = unix.EWOULDBLOCK
 
+func runnerExited(dir, sock string) bool {
+	if dir == "" || sock == "" {
+		return false
+	}
+	if _, err := os.Lstat(sock); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	f, err := os.OpenFile(filepath.Join(dir, runLockFile), os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil
+}
+
 // runLockHolderHint returns " (recover with: lsof <path>)" so the
 // operator has a recipe when the lock is contested. The hint is
 // best-effort and never returns an error — a missing lsof is fine.
