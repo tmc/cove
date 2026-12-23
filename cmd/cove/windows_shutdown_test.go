@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -18,6 +19,7 @@ import (
 	"connectrpc.com/connect"
 	vz "github.com/tmc/apple/virtualization"
 	"golang.org/x/net/http2"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/tmc/cove/internal/wintransport"
 	pb "github.com/tmc/cove/proto/agentpb"
@@ -355,5 +357,104 @@ func TestRequestStopWindowsVMPinnedTLSAgentIntegration(t *testing.T) {
 	}
 	if acpiCount != 2 {
 		t.Fatalf("acpiCount = %d, want 2", acpiCount)
+	}
+}
+
+func TestCtlRequestStopWaitSocketUnlinkedAfterRequest(t *testing.T) {
+	oldPoll := ctlShutdownPollInterval
+	ctlShutdownPollInterval = time.Millisecond
+	t.Cleanup(func() { ctlShutdownPollInterval = oldPoll })
+
+	for _, tt := range []struct {
+		name           string
+		statusBeforeRM bool
+		holdLockFor    time.Duration
+	}{
+		{name: "unlinked before first status poll"},
+		{name: "unlinked after running status poll", statusBeforeRM: true},
+		{name: "waits until run.lock released after unlink", statusBeforeRM: true, holdLockFor: 20 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vmDir := shortSharedFolderVMDir(t)
+			sock := GetControlSocketPathForVM(vmDir)
+
+			lock, err := AcquireRunLock(vmDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lock.Release() })
+
+			t.Setenv(controlTokenEnvVar, "token")
+			if err := os.WriteFile(GetControlTokenPathForVM(vmDir), []byte("token\n"), 0o600); err != nil {
+				t.Fatalf("write control token: %v", err)
+			}
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatalf("listen %q: %v", sock, err)
+			}
+
+			responses := []*controlpb.ControlResponse{
+				{
+					Success: true,
+					Data:    "stop requested (guest agent shutdown and ACPI power button sent)",
+				},
+			}
+			if tt.statusBeforeRM {
+				responses = append(responses, &controlpb.ControlResponse{
+					Success: true,
+					Result: &controlpb.ControlResponse_Status{Status: &controlpb.StatusResponse{
+						State: "running",
+					}},
+				})
+			}
+
+			serverDone := make(chan struct{})
+			go func() {
+				defer close(serverDone)
+				for _, resp := range responses {
+					conn, err := ln.Accept()
+					if err != nil {
+						t.Errorf("accept: %v", err)
+						return
+					}
+					if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+						conn.Close()
+						t.Errorf("read request: %v", err)
+						return
+					}
+					data, err := protojson.Marshal(resp)
+					if err != nil {
+						conn.Close()
+						t.Errorf("marshal response: %v", err)
+						return
+					}
+					_, _ = conn.Write(append(data, '\n'))
+					conn.Close()
+				}
+				_ = ln.Close()
+				_ = os.Remove(sock)
+				time.Sleep(tt.holdLockFor)
+				_ = lock.Release()
+			}()
+			t.Cleanup(func() {
+				_ = ln.Close()
+				<-serverDone
+			})
+
+			start := time.Now()
+			out := captureStdout(t, func() error {
+				return ctlCommand([]string{"-socket", sock, "request-stop", "--wait=2s"})
+			})
+			elapsed := time.Since(start)
+			if !strings.Contains(out, "stop requested") || !strings.Contains(out, "VM state: stopped") {
+				t.Fatalf("output = %q", out)
+			}
+			if tt.holdLockFor > 0 && elapsed < tt.holdLockFor {
+				t.Fatalf("returned in %s before run.lock release (%s)", elapsed, tt.holdLockFor)
+			}
+			if elapsed >= time.Second {
+				t.Fatalf("elapsed = %s, expected immediate stop detection", elapsed)
+			}
+		})
 	}
 }

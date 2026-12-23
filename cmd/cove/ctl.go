@@ -1252,8 +1252,11 @@ func ctlCommand(args []string) error {
 	if err := ctlPrintResponse(resp, cmdType, *raw, *outputFile); err != nil {
 		return err
 	}
-	if shutdownWait > 0 {
-		return ctlWaitForVMStopped(sock, shutdownWait)
+	if shutdownWait > 0 && resp.Success {
+		if targetVMDir == "" && filepath.Base(sock) == "control.sock" {
+			targetVMDir = filepath.Dir(sock)
+		}
+		return ctlWaitForVMStopped(sock, targetVMDir, shutdownWait)
 	}
 	return nil
 }
@@ -3021,9 +3024,15 @@ func ctlVMStatusStateUntil(sock string, timeout time.Duration, deadline time.Tim
 	return vmstate.Canonical(rawState), nil
 }
 
-func ctlWaitForVMStopped(sock string, wait time.Duration) error {
+func ctlWaitForVMStopped(sock, dir string, wait time.Duration) error {
 	return ctlWaitForVMStoppedWithStatus(sock, wait, func(timeout time.Duration, deadline time.Time) (string, error) {
-		return ctlVMStatusStateUntil(sock, timeout, deadline)
+		state, err := ctlVMStatusStateUntil(sock, timeout, deadline)
+		// After acknowledging shutdown the runner may unlink the socket
+		// before we can poll it. Wait for the run lock to be released too.
+		if err != nil && runnerExited(dir, sock) {
+			return vmstate.Canonical("stopped"), nil
+		}
+		return state, err
 	})
 }
 

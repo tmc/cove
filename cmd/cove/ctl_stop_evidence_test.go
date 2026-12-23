@@ -55,7 +55,7 @@ func TestCtlStopStatusErrorsAreNotStopEvidence(t *testing.T) {
 }
 
 func TestCtlStopMissingSocketDoesNotSucceed(t *testing.T) {
-	err := ctlWaitForVMStopped("/nonexistent-cove-control.sock", 5*time.Millisecond)
+	err := ctlWaitForVMStopped("/nonexistent-cove-control.sock", t.TempDir(), 5*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "stop not verified") {
 		t.Fatalf("error=%v", err)
 	}
@@ -121,5 +121,33 @@ func TestCtlStopStatusTransportUsesOriginalDeadline(t *testing.T) {
 	<-done
 	if err == nil {
 		t.Fatal("accepted status beyond original deadline")
+	}
+}
+
+func TestCtlStopRelocatedSocket(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(t.TempDir(), "c.sock")
+	if runnerExited(dir, sock) {
+		t.Fatal("missing lock reported as released")
+	}
+	lock, err := AcquireRunLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	if runnerExited(dir, sock) {
+		t.Fatal("runner still holds lock")
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctlWaitForVMStopped(sock, dir, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if runnerExited(dir, sock) {
+		t.Fatal("socket still exists")
 	}
 }
