@@ -43,8 +43,11 @@ func TestVerifyWindowsDisplayPattern(t *testing.T) {
 	})
 
 	t.Run("virtio stride mismatch striping", func(t *testing.T) {
-		// Simulate a 1920x1080 buffer read with a mismatched stride (e.g., 2048px pitch),
-		// which produces the characteristic diagonal/vertical striping seen with viogpudo.
+		// Simulate a 1920x1080 buffer read with a mismatched stride, reproducing
+		// the diagonal/vertical striping seen with viogpudo 0.1.285 on Apple VZ
+		// (upstream virtio-win/kvm-guest-drivers-windows Issue #1720, where
+		// RESOURCE_UNREF refusal leaves the 1024px boot-resource stride stuck
+		// after switching to 1920x1080).
 		src := generateWindowsDisplayPattern(1920, 1080)
 		sheared := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
 		const wrongStridePx = 2048
