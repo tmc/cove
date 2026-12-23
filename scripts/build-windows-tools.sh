@@ -14,6 +14,11 @@ DATE=${SOURCE_DATE_EPOCH:+$(date -u -r "$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 DATE=${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 OUT_DIR=${1:-"$REPO_ROOT/dist/windows-tools-$VERSION"}
 
+if [[ -n "${COVE_WINDOWS_SIGN_CMD:-}" ]] && ! command -v osslsigncode >/dev/null; then
+    echo "error: signed Windows builds require osslsigncode to verify Authenticode signatures" >&2
+    exit 1
+fi
+
 mkdir -p "$OUT_DIR"
 
 LDFLAGS="-s -w -buildid= -X main.version=$VERSION -X main.commit=$COMMIT -X main.date=$DATE"
@@ -36,8 +41,15 @@ SIGN_STATUS="unsigned"
 SIGNER=""
 if [[ -n "${COVE_WINDOWS_SIGN_CMD:-}" ]]; then
     echo ">>> signing Windows ARM64 executables with COVE_WINDOWS_SIGN_CMD"
-    for exe in "$OUT_DIR/cove-screen.exe" "$OUT_DIR/vz-agent.exe" "$OUT_DIR/cove-audio.exe"; do
+    exes=("$OUT_DIR/cove-screen.exe" "$OUT_DIR/vz-agent.exe" "$OUT_DIR/cove-audio.exe")
+    for exe in "${exes[@]}"; do
         "$COVE_WINDOWS_SIGN_CMD" "$exe"
+    done
+    for exe in "${exes[@]}"; do
+        if ! osslsigncode verify -in "$exe"; then
+            echo "error: Authenticode verification failed for $exe" >&2
+            exit 1
+        fi
     done
     SIGN_STATUS="signed"
     SIGNER="${COVE_WINDOWS_SIGNER:-configured-signer}"
