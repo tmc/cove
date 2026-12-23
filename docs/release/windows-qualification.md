@@ -168,6 +168,37 @@ Qualification requires a fresh unattended run with the matching completion
 marker, replacement daemon checksum and a successful user command. Package
 upgrade and rollback require separate testing.
 
+## Windows VZ relaunch and shutdown, December 22–23, 2026
+
+Both runs used disposable APFS clones, public virtualization entitlements
+and ad-hoc signing on the same custom-SIP Mac. The source disk inode,
+size and modification time were unchanged after each run.
+
+On `7e50e3b8`, the first two boots reached the Windows desktop in 26.7 and
+9.6 seconds. The third connected to the pinned agent in 8.1 seconds.
+Cove reset the EFI store on both relaunches without operator intervention.
+The native ARM64 agent suite reported 47 passes and two opt-in clipboard
+skips. Windows shut down through the agent and ACPI in 4.5 and 4.8 seconds.
+On the first shutdown the CLI timed out despite the clean exit because
+the runner removed the control socket between status polls.
+
+On `ae99f0c8`, the first boot reached the desktop using the existing capture
+agent. We manually staged the new guest agent from a read-only FAT32 USB
+disk, then detached it. On all three boots the daemon and user TLS 1.3
+certificates matched the original pins. The daemon reported SHA-256 prefix
+`79121f27d191`. Both relaunches used automatic EFI reset.
+
+| Boot | `cove ctl request-stop --wait 35s` | Runner exit |
+|---|---|---|
+| Initial | Stopped in 6.61 s | 0 |
+| First relaunch | Stopped in 5.93 s | 0 |
+| Second relaunch | Stopped in 5.39 s | 0 |
+
+Each command returned zero and printed `VM state: stopped`. Each runner
+logged `method=agent+acpi`. These checks cover the shutdown wait fix.
+The 100-cycle production gate also requires a connected TLS display
+on every boot.
+
 ## Executable qualification gates
 
 Gate IDs match `internal/winqa/gates.go` and `tools/windows-qa`. A gate with
@@ -187,7 +218,7 @@ evaluates to `PASS`.
 | `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (local guest-tools lifecycle passed, prior published Windows package and host release transition still required) |
 | `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (host `doctor windows-vz` & prebuilt `COVE_WINDOWS_TOOLS_DIR` verified; host disk `18.8 GiB < 40 GiB` and clean Mac without dev toolchain required) |
 | `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (0/10; host `/` ~19 GiB free, below 30–40 GiB minimum) |
-| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **BLOCKED** (1/2 partial smoke cycles reached DHCP/screenshot; Cycle 1 ACPI timeout 45s, Cycle 2 early exit; 100/100 not run) |
+| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **BLOCKED** (three shutdown waits passed on `ae99f0c8`; 100 cycles with a connected TLS display remain untested) |
 | `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **NOT RUN** (base `target.img` runs legacy `PUSH.URL` agent rather than TLS `ENDPOINT.JSON`) |
 | `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **NOT RUN** (requires dedicated host + 24h window) |
 | `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **NOT RUN** (requires dedicated host + live Windows Update run) |
