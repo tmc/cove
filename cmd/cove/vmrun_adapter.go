@@ -336,6 +336,7 @@ func (opts runtimeOptions) vmrunHostConfig() vmrun.HostConfig {
 		LaunchOrder:          opts.LaunchOrder,
 		SandboxLevel:         opts.SandboxLevel,
 		HostContainment:      opts.HostContainment,
+		Hardened:             opts.Hardened,
 		AutoMountVolumes:     opts.AutoMountVolumes,
 		AutoUpgradeAgent:     opts.AutoUpgradeAgent,
 		RecoverIdentity:      opts.RecoverIdentity,

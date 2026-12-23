@@ -1,9 +1,6 @@
 package main
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 const windowsCopyExistsExitCode = 17
 
@@ -22,5 +19,5 @@ func windowsCopyPublishError(guestPath string, overwrite bool, exitCode int, std
 	if !overwrite && exitCode == windowsCopyExistsExitCode {
 		return fmt.Errorf("destination %q already exists (use -f to overwrite)", guestPath)
 	}
-	return fmt.Errorf("cp publish: %s", strings.TrimSpace(string(stderr)))
+	return fmt.Errorf("cp publish: %s", guestStderr(stderr))
 }

@@ -70,8 +70,12 @@ func (f *fakeAttachAgent) openStream(ctx context.Context, execID string, tty boo
 		stream.queue(&pb.ExecOutput{Stream: 0, Data: []byte(strings.Join(args[1:], " ") + "\n")})
 		exit := int32(0)
 		stream.queue(&pb.ExecOutput{ExitCode: &exit})
+	} else if args[0] == "noexit" {
+		// A hostile guest closes the stream without an exit status.
 	} else if f.streams != nil {
 		f.streams <- stream
+		exit := int32(0)
+		stream.queue(&pb.ExecOutput{ExitCode: &exit})
 	}
 	stream.close()
 	return stream, nil
@@ -345,6 +349,28 @@ func TestServeAgentExecAttachConcurrentSessionsUseIndependentExecIDs(t *testing.
 	}
 	if first[0]["stdin"] != true || second[0]["stdin"] != true {
 		t.Fatalf("stdin handshake = %v / %v, want true", first[0], second[0])
+	}
+}
+
+func TestServeAgentExecAttachMissingExitStatus(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	cs := &ControlServer{}
+	go func() {
+		raw, _ := json.Marshal(map[string]any{"type": "agent-exec-attach", "args": []string{"noexit"}})
+		cs.serveAgentExecAttach(server, raw, &fakeAttachAgent{})
+		server.Close()
+	}()
+
+	frames := readAttachFrames(t, client, 5*time.Second)
+	if len(frames) == 0 {
+		t.Fatal("no frames")
+	}
+	last := frames[len(frames)-1]
+	if !strings.Contains(last.GetError(), "before final exit status") {
+		t.Fatalf("last frame = %#v, want missing exit status error", last)
 	}
 }
 

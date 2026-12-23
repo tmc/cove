@@ -289,9 +289,9 @@ func cloneOptionalFiles(sourceOS string) []string {
 	if sourceOS == "Windows" {
 		// Never copy parent secrets (control.token, display tokens, TLS keys,
 		// agent tokens, or windows-password) into a Windows clone/fork.
-		return []string{"boot-args.txt", "config.json", "shared_folders.json", "efi.nvram", "mac.address"}
+		return []string{"boot-args.txt", "config.json", "shared_folders.json", "efi.nvram", "mac.address", hardenedMarkerFile}
 	}
-	files := []string{"boot-args.txt", "control.token", "config.json", "shared_folders.json", loginScreenCredentialsFile}
+	files := []string{"boot-args.txt", "control.token", "config.json", "shared_folders.json", loginScreenCredentialsFile, hardenedMarkerFile}
 	if sourceOS == "Linux" {
 		files = append(files, "efi.nvram", "linux-installed", "cloud-init.iso", "vmlinuz", "initrd", linuxRootUUIDFileName, linuxRootDeviceFileName)
 	} else {

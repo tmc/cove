@@ -1718,6 +1718,9 @@ func stageInstalledLinuxBootArtifacts(vmDir, mountPoint string) error {
 }
 
 func attachLinuxDiskReadOnly(diskPath string) ([]string, error) {
+	if err := refuseHardenedMount(filepath.Dir(diskPath)); err != nil {
+		return nil, err
+	}
 	out, err := exec.Command("hdiutil", "attach", "-readonly", "-nomount", diskPath).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("hdiutil attach: %w: %s", err, strings.TrimSpace(string(out)))

@@ -2,19 +2,15 @@
 //
 // The PortForwardManager type and its forward goroutines live in
 // internal/controlserver. This file keeps the CLI flag types, the
-// startup wire-up, the *ControlServer-bound dispatcher, and the
-// host-side vsock listener primitives used by reverse forwards.
+// startup wire-up, and the *ControlServer-bound dispatcher.
 
 package main
 
 import (
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/tmc/cove/internal/controlserver"
 	controlpb "github.com/tmc/cove/proto/controlpb"
@@ -166,6 +162,19 @@ func (s *ControlServer) handlePortForward(cmd *controlpb.PortForwardCommand) *co
 	}
 }
 
+// listenVMVsock is ListenVsock; tests replace it.
+var listenVMVsock = ListenVsock
+
+// listenGuestVsock listens for reverse-forward connections from this
+// server's VM only. A host AF_VSOCK socket would not do: it is not
+// scoped to one VM, and macOS hosts have no vsock transport for it.
+func (s *ControlServer) listenGuestVsock(port uint32) (net.Listener, error) {
+	s.mu.Lock()
+	vm, queue := s.vm, s.vmQueue
+	s.mu.Unlock()
+	return listenVMVsock(vm, queue, port)
+}
+
 func (s *ControlServer) portForwardManager() *PortForwardManager {
 	return s.network.PortForwards()
 }
@@ -173,51 +182,6 @@ func (s *ControlServer) portForwardManager() *PortForwardManager {
 func (s *ControlServer) clearPortForwardManager() *PortForwardManager {
 	return s.network.ClearPortForwards()
 }
-
-type hostVsockListener struct {
-	file *os.File
-}
-
-func (l *hostVsockListener) Accept() (net.Conn, error) {
-	fd, _, errno := syscall.Syscall(syscall.SYS_ACCEPT, l.file.Fd(), 0, 0)
-	if errno != 0 {
-		return nil, errno
-	}
-	f := os.NewFile(uintptr(fd), "host-vsock-conn")
-	return &hostVsockConn{file: f}, nil
-}
-
-func (l *hostVsockListener) Close() error {
-	return l.file.Close()
-}
-
-func (l *hostVsockListener) Addr() net.Addr {
-	return hostVsockAddr{}
-}
-
-type hostVsockConn struct {
-	file *os.File
-}
-
-func (c *hostVsockConn) Read(b []byte) (int, error)  { return c.file.Read(b) }
-func (c *hostVsockConn) Write(b []byte) (int, error) { return c.file.Write(b) }
-func (c *hostVsockConn) Close() error                { return c.file.Close() }
-func (c *hostVsockConn) LocalAddr() net.Addr         { return hostVsockAddr{} }
-func (c *hostVsockConn) RemoteAddr() net.Addr        { return hostVsockAddr{} }
-func (c *hostVsockConn) SetDeadline(t time.Time) error {
-	return c.file.SetDeadline(t)
-}
-func (c *hostVsockConn) SetReadDeadline(t time.Time) error {
-	return c.file.SetReadDeadline(t)
-}
-func (c *hostVsockConn) SetWriteDeadline(t time.Time) error {
-	return c.file.SetWriteDeadline(t)
-}
-
-type hostVsockAddr struct{}
-
-func (hostVsockAddr) Network() string { return "vsock" }
-func (hostVsockAddr) String() string  { return "vsock" }
 
 func joinLines(ss []string) string {
 	result := ""

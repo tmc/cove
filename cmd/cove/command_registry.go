@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
 	"github.com/tmc/apple/x/vzkit/disk"
 	"github.com/tmc/cove/internal/covecli"
+	"github.com/tmc/cove/internal/termfilter"
 	"github.com/tmc/cove/internal/vmconfig"
 	"github.com/tmc/cove/internal/vmrun"
 )
@@ -121,7 +123,7 @@ func commandError(env commandEnv, err error) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintf(env.Stderr, "error: %v\n", err)
+	printCommandError(env.Stderr, err)
 	var ue *usageError
 	if errors.As(err, &ue) {
 		return 2
@@ -129,11 +131,18 @@ func commandError(env commandEnv, err error) int {
 	return 1
 }
 
+// printCommandError prints err. Errors can carry guest-supplied text,
+// such as agent stderr, so escape sequences and control characters
+// other than newline and tab are removed.
+func printCommandError(w io.Writer, err error) {
+	fmt.Fprintf(w, "error: %s\n", termfilter.Text(err.Error()))
+}
+
 func commandUsageError(env commandEnv, err error) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintf(env.Stderr, "error: %v\n", err)
+	printCommandError(env.Stderr, err)
 	return 2
 }
 

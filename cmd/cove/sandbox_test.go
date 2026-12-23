@@ -336,32 +336,10 @@ func TestEffectiveSharedFoldersRespectsSandboxForSavedState(t *testing.T) {
 		t.Fatalf("effectiveSharedFolders() = %#v, want %#v", got, want)
 	}
 
-	sandboxLevel = "strict"
-	if got := effectiveSharedFolders(vmDirectory); len(got) != 0 {
-		t.Fatalf("effectiveSharedFolders() with sandbox = %#v, want nil", got)
-	}
-}
-
-func TestSharedFoldersDeviceAllowed(t *testing.T) {
-	oldSandboxLevel, oldHostContainment := sandboxLevel, hostContainment
-	t.Cleanup(func() {
-		sandboxLevel, hostContainment = oldSandboxLevel, oldHostContainment
-	})
-
-	tests := []struct {
-		level           string
-		hostContainment bool
-		want            bool
-	}{
-		{level: "", want: true},
-		{level: "minimal", want: false},
-		{level: "strict", want: false},
-		{level: "", hostContainment: true, want: false},
-	}
-	for _, tt := range tests {
-		sandboxLevel, hostContainment = tt.level, tt.hostContainment
-		if got := sharedFoldersDeviceAllowed(); got != tt.want {
-			t.Errorf("sharedFoldersDeviceAllowed() with level %q, host containment %v = %v, want %v", tt.level, tt.hostContainment, got, tt.want)
+	for _, level := range []string{"strict", "bogus"} {
+		sandboxLevel = level
+		if got := effectiveSharedFolders(vmDirectory); len(got) != 0 {
+			t.Fatalf("effectiveSharedFolders() with level %q = %#v, want nil", level, got)
 		}
 	}
 }
@@ -406,6 +384,8 @@ func TestSandboxLevelHelpers(t *testing.T) {
 		{level: "minimal", wantActive: true, wantStrict: false, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
 		{level: "strict", wantActive: true, wantStrict: true, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
 		{level: "host-containment", wantActive: true, wantStrict: true, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
+		// A level that does not parse fails closed.
+		{level: "bogus", wantActive: true, wantStrict: true, wantAgentProv: false, wantAgentUpgrade: false, upgradeFlag: true},
 	}
 	for _, tc := range cases {
 		hostContainment = false
@@ -414,8 +394,11 @@ func TestSandboxLevelHelpers(t *testing.T) {
 		if got := sandboxActive(); got != tc.wantActive {
 			t.Fatalf("sandboxActive(%q) = %v, want %v", tc.level, got, tc.wantActive)
 		}
-		if got := sandboxStrict(); got != tc.wantStrict {
-			t.Fatalf("sandboxStrict(%q) = %v, want %v", tc.level, got, tc.wantStrict)
+		if got := effectiveSandboxPolicy().Strict(); got != tc.wantStrict {
+			t.Fatalf("effectiveSandboxPolicy(%q).Strict() = %v, want %v", tc.level, got, tc.wantStrict)
+		}
+		if got := sandboxAllowsVsock(); got == tc.wantStrict {
+			t.Fatalf("sandboxAllowsVsock(%q) = %v, want %v", tc.level, got, !tc.wantStrict)
 		}
 		if got := sandboxAllowsAgentProvision(); got != tc.wantAgentProv {
 			t.Fatalf("sandboxAllowsAgentProvision(%q) = %v, want %v", tc.level, got, tc.wantAgentProv)

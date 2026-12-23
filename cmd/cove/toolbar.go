@@ -897,7 +897,7 @@ var setWindowSubtitle = func(window appkit.NSWindow, subtitle string) {
 // It finds the first directory sharing device and sets a VZMultipleDirectoryShare
 // containing all configured folders.
 func (t *VMToolbar) applySharedFoldersToVM(folders []SharedFolderEntry) (int, error) {
-	return newSharedFolderRuntimeApplier(t.vm, t.vmQueue).Apply(folders)
+	return newSharedFolderRuntimeApplier(t.vm, t.vmQueue, hostSandboxPolicy(t.hc)).Apply(folders)
 }
 
 func (t *VMToolbar) ensureGuestSharedFoldersMounted() error {

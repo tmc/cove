@@ -58,3 +58,47 @@ func TestResolvePath(t *testing.T) {
 		t.Errorf("resolvePath(missing) = %q, want %q", got, missing)
 	}
 }
+
+func TestSerialSandboxed(t *testing.T) {
+	tests := []struct {
+		name            string
+		hardened        bool
+		level           string
+		hostContainment bool
+		want            bool
+	}{
+		{"default", false, "", false, false},
+		{"hardened", true, "", false, true},
+		{"minimal", false, "minimal", false, true},
+		{"host containment", false, "", true, true},
+		{"unknown level", false, "bogus", false, true},
+	}
+	oldH, oldL, oldC := hardenedRun, sandboxLevel, hostContainment
+	t.Cleanup(func() { hardenedRun, sandboxLevel, hostContainment = oldH, oldL, oldC })
+	for _, tt := range tests {
+		hardenedRun, sandboxLevel, hostContainment = tt.hardened, tt.level, tt.hostContainment
+		if got := serialSandboxed(); got != tt.want {
+			t.Errorf("%s: serialSandboxed() = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestPumpSerialOutput(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	done := make(chan error)
+	go func() { done <- pumpSerialOutput(&out, r) }()
+	// Split an OSC 52 clipboard write across two pipe writes.
+	w.WriteString("login: \x1b]52;c;cHdu")
+	w.WriteString("ZWQ=\x07\x1b[1mok\x1b[0m\r\n")
+	w.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("pumpSerialOutput: %v", err)
+	}
+	if got, want := out.String(), "login: \x1b[1mok\x1b[0m\r\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}

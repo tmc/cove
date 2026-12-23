@@ -1,0 +1,28 @@
+# What a hardened guest and its host process expose. Needs a run started
+# by start.txtar or start_snapshot.txtar.
+
+# The guest has virtio devices (so the probe works) but no VirtioFS,
+# no virtio network device, and no default route.
+guest-sh probe.sh
+stdout '^ioreg=ok$'
+stdout '^virtio_total=[1-9][0-9]*$'
+stdout '^virtiofs=0$'
+stdout '^virtionet=0$'
+stdout '^defroute4=no$'
+stdout '^defroute6=no$'
+stdout '^probe=done$'
+
+# The cove run process and its children listen on no host TCP port.
+host-listeners
+! stdout .
+
+-- probe.sh --
+export PATH="$PATH:/usr/sbin:/sbin:/usr/bin:/bin"
+io=$(ioreg -l 2>/dev/null) && [ -n "$io" ] && echo ioreg=ok || echo ioreg=failed
+echo "virtio_total=$(printf '%s\n' "$io" | grep -c '"IOClass" = "AppleVirtIO')"
+echo "virtiofs=$(printf '%s\n' "$io" | grep -c '"IOClass" = "AppleVirtIOFS')"
+echo "virtionet=$(printf '%s\n' "$io" | grep -ci '"IOClass" = "AppleVirtIONet')"
+route -n get default 2>/dev/null | grep -q "interface:" && echo defroute4=yes || echo defroute4=no
+route -n get -inet6 default 2>/dev/null | grep -q "interface:" && echo defroute6=yes || echo defroute6=no
+echo "ifaces=$(ifconfig -l 2>/dev/null)"
+echo probe=done

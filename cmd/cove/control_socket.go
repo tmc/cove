@@ -83,6 +83,7 @@ type ControlServer struct {
 	metrics             runMetricRecorder
 	runConfig           vmrun.RunConfig
 	hostConfig          vmrun.HostConfig
+	policy              atomic.Pointer[controlPolicy] // nil: no sandbox policy
 
 	opsMu  sync.Mutex                    // guards opsReg lazy init
 	opsReg *operations.OperationRegistry // file-backed at <vmDir>/operations/, lazy
@@ -108,7 +109,7 @@ func NewControlServerWithVMDir(socketPath, vmDirectory string) *ControlServer {
 	}
 	s.startLifecycleContext()
 	s.bridge = controlserver.NewAgentBridge(s)
-	s.network = controlserver.NewNetworkBridge(s, listenHostVsock)
+	s.network = controlserver.NewNetworkBridge(s, s.listenGuestVsock)
 	s.input = controlserver.NewInputBridge(s)
 	s.capture.SetMetrics(s)
 	capture, input := resolveAutomationBackends()
@@ -121,10 +122,22 @@ func (s *ControlServer) SetRunContext(rc vmrun.RunConfig, hc vmrun.HostConfig) {
 	if hc.VMDir == "" {
 		hc.VMDir = s.vmDir
 	}
+	policy := newControlPolicy(hc)
 	s.mu.Lock()
 	s.runConfig = rc
 	s.hostConfig = hc
 	s.mu.Unlock()
+	s.policy.Store(&policy)
+}
+
+// controlPolicy returns the policy set by SetRunContext. A server
+// without a run context enforces no sandbox policy; every run path
+// calls SetRunContext before Start.
+func (s *ControlServer) controlPolicy() controlPolicy {
+	if p := s.policy.Load(); p != nil {
+		return *p
+	}
+	return controlPolicy{}
 }
 
 func (s *ControlServer) lifecycleContext() context.Context {
@@ -441,6 +454,10 @@ func (s *ControlServer) Authorize(token string) bool {
 }
 
 func (s *ControlServer) HandleStream(conn net.Conn, req *controlpb.ControlRequest, raw []byte) (bool, bool) {
+	if resp := s.controlPolicy().admit(req, raw); resp != nil {
+		writeResponse(conn, resp)
+		return true, false
+	}
 	if req.Type == "agent-cp-stream" {
 		s.handleCopyStream(conn, req)
 		return true, true
@@ -465,6 +482,9 @@ func (s *ControlServer) HandleStream(conn net.Conn, req *controlpb.ControlReques
 }
 
 func (s *ControlServer) HandleRaw(req *controlpb.ControlRequest, raw []byte) (*controlpb.ControlResponse, bool) {
+	if resp := s.controlPolicy().admit(req, raw); resp != nil {
+		return resp, true
+	}
 	if req.Type == "ocr" {
 		if ocrCmd := req.GetOcr(); ocrCmd != nil {
 			mapped := &controlpb.ControlRequest{Type: "ocr-" + ocrCmd.Action}
@@ -517,6 +537,10 @@ func (s *ControlServer) Event(reqType string, resp *controlpb.ControlResponse) {
 }
 
 func (s *ControlServer) handleRequest(req *controlpb.ControlRequest) *controlpb.ControlResponse {
+	// HTTP calls handleRequest directly, without the raw JSON line.
+	if resp := s.controlPolicy().admit(req, nil); resp != nil {
+		return resp
+	}
 	// Agent commands use a separate mutex so long-running agent-exec calls
 	// don't block non-agent operations (screenshots, key events, etc.).
 	if resp, ok := s.handleAgentCommand(req); ok {

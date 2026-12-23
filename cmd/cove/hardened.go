@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/tmc/cove/internal/vmconfig"
+	"github.com/tmc/cove/internal/vmquota"
+	"github.com/tmc/cove/internal/vmrun"
 )
 
 // Hardened runs boot a throwaway clone of a stopped VM for untrusted
@@ -22,7 +24,9 @@ var (
 
 // hardenedInput is the subset of run flags that a hardened run checks.
 type hardenedInput struct {
+	Guest            vmrun.GuestOS
 	SandboxLevel     string
+	HostContainment  bool
 	Network          string
 	NetworkExplicit  bool
 	Volumes          int
@@ -43,6 +47,13 @@ type hardenedInput struct {
 	ProvisionUser    string
 	ForkFrom         string
 	FromDiskSnapshot string
+	Serial           string // -serial value
+	SerialExplicit   bool
+	Rosetta          bool // explicit -rosetta
+	Pprof            string
+	IPSW             string // install media: a hardened run boots an installed clone
+	ForceInstall     bool
+	ForceDFU         bool
 }
 
 // hardenedPlan is the run configuration a hardened run forces.
@@ -52,18 +63,33 @@ type hardenedPlan struct {
 	Disposable       bool
 	RollbackSnapshot string
 	SkipResume       bool
+	Serial           string
 }
 
 // planHardenedRun validates in against the hardened-run rules and
 // returns the settings to apply. It is pure so it can be table-tested
 // and is idempotent: feeding a plan's own output back in succeeds.
 func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
+	if err := checkHardenedGuest(in.Guest); err != nil {
+		return hardenedPlan{}, err
+	}
 	level, err := ParseSandboxLevel(in.SandboxLevel)
 	if err != nil {
 		return hardenedPlan{}, err
 	}
-	if level == SandboxLevelUnset {
-		// minimal keeps vsock, which carries cove exec and results.
+	// A hardened run promises cove exec, which needs vsock. Only
+	// minimal keeps vsock, so every other explicit level is a conflict,
+	// never silently overridden.
+	switch {
+	case in.HostContainment && level != SandboxLevelUnset && level != SandboxLevelHostContainment:
+		return hardenedPlan{}, fmt.Errorf("-host-containment conflicts with -sandbox-level %s", level)
+	case in.HostContainment || level == SandboxLevelHostContainment:
+		return hardenedPlan{}, errors.New("-hardened keeps vsock for cove exec; -host-containment removes it")
+	case level == SandboxLevelStrict:
+		return hardenedPlan{}, errors.New("-hardened keeps vsock for cove exec; -sandbox-level strict removes it")
+	case level == SandboxLevelUnset && strings.TrimSpace(in.SandboxLevel) != "":
+		return hardenedPlan{}, fmt.Errorf("-hardened does not allow -sandbox-level %s", strings.TrimSpace(in.SandboxLevel))
+	case level == SandboxLevelUnset:
 		level = SandboxLevelMinimal
 	}
 
@@ -92,6 +118,13 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 	reject(in.Clipboard, "-clipboard")
 	reject(strings.TrimSpace(in.ProvisionUser) != "", "-provision-user")
 	reject(strings.TrimSpace(in.ForkFrom) != "", "-fork-from")
+	serial := vmrun.NormalizeSerial(in.Serial)
+	reject(serial != "stdout" && serial != "none", "-serial <path>")
+	reject(in.Rosetta, "-rosetta")
+	reject(strings.TrimSpace(in.Pprof) != "", "-pprof (or VZMAC_PPROF)")
+	reject(strings.TrimSpace(in.IPSW) != "", "-ipsw")
+	reject(in.ForceInstall, "-force")
+	reject(in.ForceDFU, "-force-dfu")
 	if len(rejected) > 0 {
 		return hardenedPlan{}, fmt.Errorf("-hardened does not allow %s", strings.Join(rejected, ", "))
 	}
@@ -102,13 +135,30 @@ func planHardenedRun(in hardenedInput) (hardenedPlan, error) {
 			return hardenedPlan{}, err
 		}
 	}
+	// The serial console writes guest bytes to the host terminal in
+	// raw mode and reads host stdin. Keep it only if asked for.
+	if !in.SerialExplicit {
+		serial = "none"
+	}
 	return hardenedPlan{
 		SandboxLevel:     level,
 		Network:          "none",
 		Disposable:       snapshot == "",
 		RollbackSnapshot: snapshot,
 		SkipResume:       true,
+		Serial:           serial,
 	}, nil
+}
+
+// checkHardenedGuest reports an error unless guest has hardened-run
+// support: device plans, boot checks and control admission exist only
+// in the macOS and Linux runners.
+func checkHardenedGuest(guest vmrun.GuestOS) error {
+	switch guest {
+	case vmrun.GuestMacOS, vmrun.GuestLinux:
+		return nil
+	}
+	return fmt.Errorf("-hardened supports macOS and Linux guests, not %s", guest)
 }
 
 // applyHardenedRun expands -hardened and -from-disk-snapshot into the
@@ -127,13 +177,10 @@ func applyHardenedRun() error {
 		}
 		return nil
 	}
-	if hostContainment {
-		// -host-containment overrides -sandbox-level in
-		// currentSandboxPolicy; keep the stricter level.
-		sandboxLevel = string(SandboxLevelHostContainment)
-	}
 	plan, err := planHardenedRun(hardenedInput{
+		Guest:            currentGuestOS(),
 		SandboxLevel:     sandboxLevel,
+		HostContainment:  hostContainment,
 		Network:          networkMode,
 		NetworkExplicit:  flagWasSet("network") || flagWasSet("net"),
 		Volumes:          len(volumes),
@@ -154,6 +201,13 @@ func applyHardenedRun() error {
 		ProvisionUser:    provisionUser,
 		ForkFrom:         ephemeralForkParent,
 		FromDiskSnapshot: fromDiskSnapshot,
+		Serial:           serialOutput,
+		SerialExplicit:   flagWasSet("serial"),
+		Rosetta:          enableRosetta && flagWasSet("rosetta"),
+		Pprof:            pprofRequestedAddr(),
+		IPSW:             ipswPath,
+		ForceInstall:     forceInstall,
+		ForceDFU:         forceDFU,
 	})
 	if err != nil {
 		return err
@@ -163,13 +217,72 @@ func applyHardenedRun() error {
 	disposableMode = plan.Disposable
 	rollbackSnapshotName = plan.RollbackSnapshot
 	skipResume = plan.SkipResume
+	serialOutput = plan.Serial
 	enableClipboard = false
+	enableRosetta = false
 	return nil
 }
 
 // hardenedScrubFiles are removed from a hardened clone before boot.
-// cloneOptionalFiles copies them from the source VM.
-var hardenedScrubFiles = []string{loginScreenCredentialsFile, "shared_folders.json"}
+// cloneOptionalFiles copies them from the source VM. Removing
+// control.token makes the clone's control server generate its own,
+// so the source VM's token does not drive the hardened guest.
+var hardenedScrubFiles = []string{loginScreenCredentialsFile, "shared_folders.json", controlTokenFileName}
+
+// hardenedMarkerFile marks a VM directory that booted an untrusted
+// workload. Such a directory may only run again with -hardened.
+// cloneOptionalFiles copies it, so clones of it stay marked.
+const hardenedMarkerFile = "hardened.marker"
+
+// checkHardenedBoot is checkHardenedMarker for the boot functions,
+// which install, up and utm call without runVMWithConfig. It also
+// refuses a hardened boot of an unmarked directory: only a clone that
+// prepareHardenedClone scrubbed may boot under -hardened.
+func checkHardenedBoot(dir string, hardened bool) error {
+	if !hardened {
+		return checkHardenedMarker(dir, false)
+	}
+	if _, err := os.Stat(filepath.Join(dir, hardenedMarkerFile)); err != nil {
+		return fmt.Errorf("-hardened boots only a hardened clone made by cove run -hardened; %s is not one", dir)
+	}
+	return nil
+}
+
+// checkHardenedMarker refuses to run a marked VM directory without
+// -hardened.
+func checkHardenedMarker(dir string, hardened bool) error {
+	if hardened || dir == "" {
+		return nil
+	}
+	_, err := os.Stat(filepath.Join(dir, hardenedMarkerFile))
+	switch {
+	case err == nil:
+		return fmt.Errorf("%s ran an untrusted workload under -hardened; run it only with -hardened, or delete the VM", dir)
+	case os.IsNotExist(err):
+		return nil
+	default:
+		return fmt.Errorf("check %s: %w", hardenedMarkerFile, err)
+	}
+}
+
+// refuseHardenedMount reports an error if dir holds a VM that ran an
+// untrusted workload under -hardened. Its disk holds a filesystem the
+// guest wrote; mounting it on the host makes the host kernel parse it
+// and cove follow paths inside it, often as root.
+func refuseHardenedMount(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	_, err := os.Stat(filepath.Join(dir, hardenedMarkerFile))
+	switch {
+	case err == nil:
+		return fmt.Errorf("%s ran an untrusted workload under -hardened; cove will not mount its disk on the host; delete the VM", dir)
+	case os.IsNotExist(err):
+		return nil
+	default:
+		return fmt.Errorf("check %s: %w", hardenedMarkerFile, err)
+	}
+}
 
 // prepareHardenedClone removes host-credential and host-share state
 // from a hardened run's clone and reports what it found on the source.
@@ -190,6 +303,10 @@ func prepareHardenedClone(w io.Writer, sourceDir, cloneDir string) error {
 			return fmt.Errorf("hardened clone: remove %s: %w", name, err)
 		}
 	}
+	marker := "cove: this VM ran an untrusted workload under -hardened\n"
+	if err := os.WriteFile(filepath.Join(cloneDir, hardenedMarkerFile), []byte(marker), 0o644); err != nil {
+		return fmt.Errorf("hardened clone: write marker: %w", err)
+	}
 	cfg, err := vmconfig.Load(cloneDir)
 	if err != nil {
 		return fmt.Errorf("hardened clone: load config: %w", err)
@@ -204,15 +321,78 @@ func prepareHardenedClone(w io.Writer, sourceDir, cloneDir string) error {
 	return nil
 }
 
-// hardenedSourceStopped reports an error if the source VM is running.
-// A linked clone of a running VM's disk is not crash-consistent.
-func hardenedSourceStopped(sourceDir string, hooks RunHooks) error {
+// Tests replace these.
+var (
+	hardenedQuotaSupported = vmquota.APFSQuotaSupported
+	applyHardenedQuota     = vmquota.ApplyAPFSQuota
+)
+
+// hardenedQuotaHeadroomGB is added to the clone's size for files the
+// run writes beside the disk: logs, the control token, NVRAM growth.
+const hardenedQuotaHeadroomGB = 1
+
+// limitHardenedClone puts an APFS directory quota on a hardened clone.
+// Its disk is a copy-on-write clone, so every block the guest writes
+// allocates a new host block; without a quota a guest can fill the
+// host volume up to the virtual disk size. The quota is the clone's
+// logical size (the full virtual disk plus aux and NVRAM files) plus
+// headroom, so the guest can still use its whole disk.
+//
+// A missing quota is reported, not fatal: the guest's writes stay
+// bounded by the virtual disk size, which a -hardened run cannot
+// change, and refusing would make -hardened unusable on hosts whose
+// diskutil has no setQuota verb.
+func limitHardenedClone(w io.Writer, cloneDir string) {
+	gb, err := hardenedQuotaGB(cloneDir)
+	if err != nil {
+		fmt.Fprintf(w, "warning: hardened clone: no disk quota: %v\n", err)
+		return
+	}
+	if !hardenedQuotaSupported() {
+		fmt.Fprintf(w, "warning: hardened clone: this host has no APFS directory quotas; the guest can use up to %d GB of host disk\n", gb)
+		return
+	}
+	if err := applyHardenedQuota(cloneDir, gb); err != nil {
+		fmt.Fprintf(w, "warning: hardened clone: no disk quota; the guest can use up to %d GB of host disk: %v\n", gb, err)
+	}
+}
+
+// hardenedQuotaGB returns the quota for a hardened clone in GB: the
+// logical size of its files, rounded up, plus headroom. diskutil reads
+// the quota's "g" suffix as 10^9 bytes, so the unit here is the same.
+func hardenedQuotaGB(cloneDir string) (uint64, error) {
+	var total uint64
+	err := filepath.WalkDir(cloneDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		total += uint64(info.Size())
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("size clone: %w", err)
+	}
+	const gb = 1e9
+	return (total+gb-1)/gb + hardenedQuotaHeadroomGB, nil
+}
+
+// lockHardenedSource takes the source VM's run lock, failing if the
+// source is running. The caller holds it until the clone is made: a
+// linked clone of a running VM's disk is not crash-consistent.
+func lockHardenedSource(sourceDir string, hooks RunHooks) (*RunLock, error) {
 	lock, err := acquireRuntimeRunLock(sourceDir, hooks)
 	if err != nil {
 		if errors.Is(err, ErrRunLockHeld) {
-			return fmt.Errorf("-hardened: source VM in %s is running; stop it first (cove ctl -vm <name> stop)", sourceDir)
+			return nil, fmt.Errorf("-hardened: source VM in %s is running; stop it first (cove ctl -vm <name> stop)", sourceDir)
 		}
-		return fmt.Errorf("-hardened: probe source run.lock: %w", err)
+		return nil, fmt.Errorf("-hardened: probe source run.lock: %w", err)
 	}
-	return lock.Release()
+	return lock, nil
 }

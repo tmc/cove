@@ -189,6 +189,8 @@ func runVMWithConfig(cfg RunConfig) error {
 	}
 	hooks := cfg.Hooks.withDefaults()
 	rc, hc := cfg.vmrunConfigs()
+	// Devices, control admission and the boot check key on hc.
+	hc.Hardened = cfg.Hardened
 	if rc.SaveCompress || compressedSuspendRequested() {
 		if compressedSuspendAvailable() {
 			rc.SaveCompress = true
@@ -199,6 +201,9 @@ func runVMWithConfig(cfg RunConfig) error {
 	}
 	originalVMName := cfg.VM.Name
 	originalVMDir := cfg.VM.Directory
+	if err := checkHardenedMarker(originalVMDir, cfg.Hardened); err != nil {
+		return err
+	}
 
 	if cfg.Disposable && cfg.RollbackSnapshot != "" {
 		return fmt.Errorf("rollback snapshot runs already create a disposable clone")
@@ -206,8 +211,16 @@ func runVMWithConfig(cfg RunConfig) error {
 	if cfg.EphemeralForkParent != "" && (cfg.Disposable || cfg.RollbackSnapshot != "") {
 		return fmt.Errorf("-fork-from is not compatible with -disposable or rollback snapshot runs")
 	}
+	if cfg.Hardened {
+		if err := checkHardenedGuest(cfg.guestOS()); err != nil {
+			return err
+		}
+	}
 	if cfg.Hardened && !cfg.Disposable && cfg.RollbackSnapshot == "" {
 		return fmt.Errorf("-hardened requires a disposable or rollback snapshot clone")
+	}
+	if (cfg.Disposable || cfg.RollbackSnapshot != "") && strings.TrimSpace(rc.DiskPath) != "" {
+		return fmt.Errorf("-disk is not compatible with disposable or rollback snapshot runs: they boot the clone's disk")
 	}
 
 	if cfg.EphemeralForkParent != "" {
@@ -264,8 +277,10 @@ func runVMWithConfig(cfg RunConfig) error {
 			created disposable.Clone
 			err     error
 		)
+		var sourceLock *RunLock
 		if cfg.Hardened {
-			if err := hardenedSourceStopped(originalVMDir, hooks); err != nil {
+			sourceLock, err = lockHardenedSource(originalVMDir, hooks)
+			if err != nil {
 				return err
 			}
 		}
@@ -286,16 +301,20 @@ func runVMWithConfig(cfg RunConfig) error {
 				SourceDiskPath: cfg.DisposableSourceDiskPath,
 			})
 		}
-		if err != nil {
-			return err
-		}
-		if cfg.Hardened {
-			if err := prepareHardenedClone(cfg.Stdout, originalVMDir, created.Path); err != nil {
+		if err == nil && cfg.Hardened {
+			if err = prepareHardenedClone(cfg.Stdout, originalVMDir, created.Path); err != nil {
 				if cleanupErr := hooks.CleanupDisposableClone(created.Path); cleanupErr != nil {
 					fmt.Fprintf(cfg.Stderr, "warning: cleanup hardened clone: %v\n", cleanupErr)
 				}
-				return err
+			} else {
+				limitHardenedClone(cfg.Stderr, created.Path)
 			}
+		}
+		if releaseErr := sourceLock.Release(); releaseErr != nil {
+			fmt.Fprintf(cfg.Stderr, "warning: release source run.lock: %v\n", releaseErr)
+		}
+		if err != nil {
+			return err
 		}
 		clone = created
 		vmName = clone.Name

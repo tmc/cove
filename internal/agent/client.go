@@ -33,6 +33,18 @@ const UserPort = 1025
 const defaultAgentExecArgvLimit = 16 * 1024
 const agentExecArgvLimitEnv = "COVE_AGENT_EXEC_ARGV_LIMIT"
 
+// defaultCopyFromGuestLimit bounds one file copied from the guest. It
+// matches cove's default 64 GB guest disk, so no file in a default VM
+// exceeds it, while a hostile agent cannot stream without end.
+const defaultCopyFromGuestLimit = 64 << 30
+const copyFromGuestLimitEnv = "COVE_AGENT_COPY_LIMIT"
+
+// maxAgentMessageBytes bounds one message read from the guest agent.
+// Without it a guest can make the host buffer a single message of up to
+// 4 GiB. Streams carry data in small chunks, so only unary Exec output
+// and ReadFile contents approach this.
+const maxAgentMessageBytes = 256 << 20
+
 // AgentClient wraps the connect-go client for the guest agent.
 type AgentClient struct {
 	client    agentpbconnect.AgentClient
@@ -58,6 +70,14 @@ func agentExecArgvLimit() int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		return defaultAgentExecArgvLimit
+	}
+	return n
+}
+
+func copyFromGuestLimit() int64 {
+	n, err := strconv.ParseInt(os.Getenv(copyFromGuestLimitEnv), 10, 64)
+	if err != nil || n <= 0 {
+		return defaultCopyFromGuestLimit
 	}
 	return n
 }
@@ -131,6 +151,7 @@ func newAgentClientWithDialAndToken(dial func(context.Context) (net.Conn, error)
 		httpClient,
 		"http://vsock-guest",
 		connect.WithGRPC(),
+		connect.WithReadMaxBytes(maxAgentMessageBytes),
 	)
 	var closeFn func()
 	if len(closeFns) > 0 {
@@ -534,65 +555,77 @@ func (c *AgentClient) CopyReaderToGuest(ctx context.Context, r io.Reader, guestP
 	return nil
 }
 
-// CopyWriterFromGuest streams a file from the guest to an io.Writer.
-func (c *AgentClient) CopyWriterFromGuest(ctx context.Context, guestPath string, w io.Writer) error {
+// copyOut streams guestPath from the guest into w and returns the mode
+// the guest reported for it. The guest chooses the declared size, the
+// stream length and the mode, so copyOut enforces the host's copy limit
+// and rejects a stream longer or shorter than the declared size.
+// Callers must sanitize the mode.
+func (c *AgentClient) copyOut(ctx context.Context, guestPath string, w io.Writer) (os.FileMode, error) {
 	stream, err := c.client.CopyOut(ctx, connect.NewRequest(&pb.CopyOutRequest{Path: guestPath}))
 	if err != nil {
-		return fmt.Errorf("open stream: %w", err)
+		return 0, fmt.Errorf("open stream: %w", err)
 	}
+	defer stream.Close()
 
 	if !stream.Receive() {
 		if err := stream.Err(); err != nil {
-			return fmt.Errorf("recv init: %w", err)
+			return 0, fmt.Errorf("recv init: %w", err)
 		}
-		return fmt.Errorf("expected init message")
+		return 0, fmt.Errorf("expected init message")
 	}
-	first := stream.Msg()
-	if first.GetInit() == nil {
-		return fmt.Errorf("expected init message")
+	init := stream.Msg().GetInit()
+	if init == nil {
+		return 0, fmt.Errorf("expected init message")
 	}
+	limit := copyFromGuestLimit()
+	if init.TotalSize > uint64(limit) {
+		return 0, fmt.Errorf("guest file is %d bytes, over the %d-byte copy limit (set %s to raise it)", init.TotalSize, limit, copyFromGuestLimitEnv)
+	}
+	size := int64(init.TotalSize)
 
 	var received int64
 	for stream.Receive() {
 		chunk := stream.Msg()
-		if data := chunk.GetData(); len(data) > 0 {
+		if chunk.GetInit() != nil {
+			return 0, fmt.Errorf("unexpected second init message")
+		}
+		data := chunk.GetData()
+		if int64(len(data)) > size-received {
+			return 0, fmt.Errorf("guest sent more than its declared %d bytes", size)
+		}
+		if len(data) > 0 {
 			if _, err := w.Write(data); err != nil {
-				return fmt.Errorf("write: %w", err)
+				return 0, fmt.Errorf("write local: %w", err)
 			}
 			received += int64(len(data))
-			reportCopyProgress(ctx, received, int64(first.GetInit().TotalSize))
+			reportCopyProgress(ctx, received, size)
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return fmt.Errorf("recv: %w", err)
+		return 0, fmt.Errorf("recv: %w", err)
 	}
-	return nil
+	if received != size {
+		return 0, fmt.Errorf("guest sent %d of its declared %d bytes", received, size)
+	}
+	return os.FileMode(init.Mode), nil
+}
+
+// copyFromGuestMode returns the host mode for a file copied from the guest.
+// It keeps only permission bits, so a guest cannot plant setuid, setgid or
+// sticky files on the host, and drops group and other write so the copy is
+// never writable by other host users. A result of 0 becomes 0644.
+func copyFromGuestMode(guest os.FileMode) os.FileMode {
+	mode := guest.Perm() & 0o755
+	if mode == 0 {
+		mode = 0o644
+	}
+	return mode
 }
 
 // CopyFromGuest streams a file from the guest to a local path.
+// It fails if the guest declares or sends more than the copy limit,
+// 64 GiB by default; COVE_AGENT_COPY_LIMIT sets another limit in bytes.
 func (c *AgentClient) CopyFromGuest(ctx context.Context, guestPath, localPath string) error {
-	stream, err := c.client.CopyOut(ctx, connect.NewRequest(&pb.CopyOutRequest{Path: guestPath}))
-	if err != nil {
-		return fmt.Errorf("open stream: %w", err)
-	}
-
-	if !stream.Receive() {
-		if err := stream.Err(); err != nil {
-			return fmt.Errorf("recv init: %w", err)
-		}
-		return fmt.Errorf("expected init message")
-	}
-	first := stream.Msg()
-	init := first.GetInit()
-	if init == nil {
-		return fmt.Errorf("expected init message")
-	}
-
-	mode := os.FileMode(init.Mode)
-	if mode == 0 {
-		mode = 0644
-	}
-
 	// Write to a temporary file beside localPath and rename it into place
 	// on success, so a failed copy never truncates or removes an existing
 	// file at localPath.
@@ -608,21 +641,11 @@ func (c *AgentClient) CopyFromGuest(ctx context.Context, guestPath, localPath st
 		}
 	}()
 
-	var received int64
-	for stream.Receive() {
-		chunk := stream.Msg()
-		if data := chunk.GetData(); len(data) > 0 {
-			if _, err := f.Write(data); err != nil {
-				return fmt.Errorf("write local: %w", err)
-			}
-			received += int64(len(data))
-			reportCopyProgress(ctx, received, int64(init.TotalSize))
-		}
+	mode, err := c.copyOut(ctx, guestPath, f)
+	if err != nil {
+		return err
 	}
-	if err := stream.Err(); err != nil {
-		return fmt.Errorf("recv: %w", err)
-	}
-	if err := f.Chmod(mode); err != nil {
+	if err := f.Chmod(copyFromGuestMode(mode)); err != nil {
 		return fmt.Errorf("chmod local: %w", err)
 	}
 	if err := f.Close(); err != nil {
@@ -706,6 +729,7 @@ func newUserAgentClientWithDialAndToken(dial func(context.Context) (net.Conn, er
 		httpClient,
 		"http://vsock-guest-user",
 		connect.WithGRPC(),
+		connect.WithReadMaxBytes(maxAgentMessageBytes),
 	)
 	var closeFn func()
 	if len(closeFns) > 0 {

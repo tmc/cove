@@ -347,6 +347,9 @@ func provisionAgentRunning(sock string) error {
 // LaunchDaemon plist (port 1024), and LaunchAgent plist (port 1025).
 // No user provisioning is performed.
 func injectAgentOnlyForVM(target vmSelection) error {
+	if err := refuseHardenedMount(target.Directory); err != nil {
+		return err
+	}
 	if err := checkVMNotRunningAt(target.Directory); err != nil {
 		return err
 	}

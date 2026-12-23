@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tmc/cove/internal/metrics"
+	"github.com/tmc/cove/internal/termfilter"
 	controlpb "github.com/tmc/cove/proto/controlpb"
 )
 
@@ -23,6 +24,7 @@ type execOptions struct {
 	user        string
 	vm          string
 	daemon      bool
+	output      guestOutputFlags
 }
 
 func execCommand(args []string) error {
@@ -31,6 +33,10 @@ func execCommand(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return err
+	}
+	output, err := opts.output.mode()
+	if err != nil {
 		return err
 	}
 	if dir, err := requireExistingVMForControl(vm); err == nil {
@@ -48,7 +54,7 @@ func execCommand(args []string) error {
 				return fmt.Errorf("windows exec does not support -u/--user; use --daemon for the SYSTEM service or omit it for the interactive user session")
 			}
 			if !opts.interactive && !opts.tty {
-				return execWindowsVZControl(vm, opts, argv)
+				return execWindowsVZControl(vm, opts, argv, output.filter(vmDirMarkedHardened(dir)))
 			}
 		} else if opts.daemon {
 			return fmt.Errorf("exec --daemon is only supported for Windows VMs")
@@ -85,6 +91,8 @@ func execCommand(args []string) error {
 		Interactive: opts.interactive,
 		User:        opts.user,
 		WorkingDir:  opts.workDir,
+		Output:      output,
+		Hardened:    vmMarkedHardened(vm),
 	}, stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
@@ -95,7 +103,7 @@ func execCommand(args []string) error {
 	return nil
 }
 
-func execWindowsVZControl(vm string, opts execOptions, argv []string) error {
+func execWindowsVZControl(vm string, opts execOptions, argv []string, filter bool) error {
 	sock, err := resolveShellSocket(vm)
 	if err != nil {
 		return err
@@ -125,20 +133,24 @@ func execWindowsVZControl(vm string, opts execOptions, argv []string) error {
 		return err
 	}
 	if !resp.Success && resp.GetAgentExecResult() == nil {
-		return fmt.Errorf("%s", resp.Error)
+		return fmt.Errorf("%s", termfilter.Text(resp.Error))
+	}
+	var stdout, stderr io.Writer = os.Stdout, os.Stderr
+	if filter {
+		stdout, stderr = termfilter.NewWriter(stdout), termfilter.NewWriter(stderr)
 	}
 	res := resp.GetAgentExecResult()
 	if res == nil {
 		if resp.Data != "" {
-			fmt.Print(masker.ApplyString(resp.Data))
+			fmt.Fprint(stdout, masker.ApplyString(resp.Data))
 		}
 		return nil
 	}
 	if res.Stdout != "" {
-		fmt.Print(masker.ApplyString(res.Stdout))
+		fmt.Fprint(stdout, masker.ApplyString(res.Stdout))
 	}
 	if res.Stderr != "" {
-		fmt.Fprint(os.Stderr, masker.ApplyString(res.Stderr))
+		fmt.Fprint(stderr, masker.ApplyString(res.Stderr))
 	}
 	if res.ExitCode != 0 {
 		os.Exit(int(res.ExitCode))
@@ -172,6 +184,7 @@ func parseExecArgsWithDefault(args []string, defaultVM string) (execOptions, str
 	fs.StringVar(&opts.user, "user", "", "user to run as in the guest")
 	fs.StringVar(&opts.vm, "vm", "", "VM name")
 	fs.BoolVar(&opts.daemon, "daemon", false, "run through the daemon agent")
+	opts.output.register(fs)
 
 	if err := fs.Parse(args); err != nil {
 		return execOptions{}, "", nil, err
@@ -267,6 +280,14 @@ Options:
   -u, --user USER          run as guest user
       --vm VM              VM name
       --daemon             run through the daemon agent (QEMU Windows)
+      --raw                pass guest output to the terminal unfiltered
+      --sanitize           filter guest output even if the VM is not sandboxed
+
+Output of a VM run under -hardened or a -sandbox-level is filtered by
+default: escape sequences other than SGR colour, cursor movement and
+erase are removed, so the guest cannot set the host clipboard (OSC 52),
+change the title, plant hyperlinks, or make the terminal answer
+queries. Filtering corrupts binary output; use --raw to pipe it.
 
 Examples:
   cove exec ubuntu uname -a

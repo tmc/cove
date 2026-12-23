@@ -109,6 +109,7 @@ func TestWindowsCopyPublishError(t *testing.T) {
 	}{
 		{"success", false, 0, "", ""},
 		{"exists without force", false, windowsCopyExistsExitCode, "", `destination "/C:/dst.bin" already exists (use -f to overwrite)`},
+		{"strip terminal escapes", false, 1, "\x1b[31mdenied\x1b[0m", "cp publish: denied"},
 		{"other error without force", false, 1, "access denied\n", "cp publish: access denied"},
 		{"error with force", true, windowsCopyExistsExitCode, "replace failed\n", "cp publish: replace failed"},
 	}
@@ -143,7 +144,7 @@ func TestCopyDirectoryToHostInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	tw.Write([]byte("partial"))
-	err := copyDirectoryToHost(context.Background(), dest, true, func(w io.Writer) error { _, err := w.Write(archive.Bytes()); return err })
+	_, err := copyDirectoryToHost(context.Background(), dest, true, func(_ context.Context, w io.Writer) error { _, err := w.Write(archive.Bytes()); return err })
 	if err == nil {
 		t.Fatal("truncated archive succeeded")
 	}

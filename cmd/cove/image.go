@@ -281,7 +281,7 @@ func normalizeAgentFeatures(features []string) []string {
 }
 
 func effectiveSandboxMode() string {
-	if policy, err := currentSandboxPolicy(); err == nil && policy.Active() {
+	if policy := effectiveSandboxPolicy(); policy.Active() {
 		return string(policy.Level)
 	}
 	return "default"

@@ -357,6 +357,12 @@ func (s *ControlServer) handleSnapshotCommand(cmd *controlpb.SnapshotCommand) *c
 	if s.Windows() && (cmd.Action == "save" || cmd.Action == "restore") {
 		return &controlpb.ControlResponse{Error: windowsSuspendUnsupportedError("snapshot " + cmd.Action).Error()}
 	}
+	// The name becomes a path under the VM's snapshots directory.
+	if cmd.Name != "" {
+		if err := validateSnapshotName(cmd.Name); err != nil {
+			return &controlpb.ControlResponse{Error: err.Error()}
+		}
+	}
 	if s.vm.ID == 0 || s.vmQueue.Handle() == 0 {
 		return &controlpb.ControlResponse{Error: "VM not configured"}
 	}

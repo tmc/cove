@@ -23,6 +23,7 @@ import (
 	"github.com/tmc/cove/internal/bytefmt"
 	"github.com/tmc/cove/internal/controlclient"
 	pw "github.com/tmc/cove/internal/password"
+	"github.com/tmc/cove/internal/termfilter"
 	"github.com/tmc/cove/internal/vmconfig"
 	"github.com/tmc/cove/internal/vmstate"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1694,7 +1695,7 @@ func ctlExecStream(sock string, req *controlpb.ControlRequest, timeout time.Dura
 			if strings.HasPrefix(req.Type, "agent-") {
 				return ctlAgentCommandError(sock, req.Type, resp.Error)
 			}
-			return fmt.Errorf("command failed: %s", resp.Error)
+			return fmt.Errorf("command failed: %s", termfilter.Text(resp.Error))
 		}
 		if resp.Data == "" {
 			continue
@@ -1858,13 +1859,14 @@ func resolveControlTokenForSocket(sock string) string {
 // ctlPrintResponse handles formatting and output of a control response.
 func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool, outputFile string) error {
 	if raw {
+		// protojson escapes C0 controls but not the C1 range.
 		data, _ := protojsonMarshaler.Marshal(resp)
-		fmt.Println(string(data))
+		fmt.Println(termfilter.Text(string(data)))
 		return nil
 	}
 
 	if !resp.Success {
-		return fmt.Errorf("command failed: %s", resp.Error)
+		return fmt.Errorf("command failed: %s", termfilter.Text(resp.Error))
 	}
 
 	// Special handling for screenshot
@@ -1888,7 +1890,7 @@ func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool,
 
 	if cmdType == "agent-sshd" {
 		if rendered := controlclient.FormatAgentSSHDResponse(resp); rendered != "" {
-			fmt.Print(rendered)
+			fmt.Print(termfilter.Text(rendered))
 			return nil
 		}
 	}
@@ -1896,19 +1898,20 @@ func ctlPrintResponse(resp *controlpb.ControlResponse, cmdType string, raw bool,
 	// Newer commands carry results in typed proto Result fields rather than
 	// the legacy resp.Data string. Render those before falling back to Data.
 	if rendered := controlclient.FormatOperationsResponse(resp); rendered != "" {
-		fmt.Print(rendered)
+		fmt.Print(termfilter.Text(rendered))
 		return nil
 	}
 
-	// Print response data
+	// Print response data. It can carry guest output, so strip
+	// controls: JSON escapes C0 but not the C1 range.
 	if resp.Data != "" {
 		// Try to pretty print JSON
 		var parsed interface{}
 		if err := json.Unmarshal([]byte(resp.Data), &parsed); err == nil {
 			pretty, _ := json.MarshalIndent(parsed, "", "  ")
-			fmt.Println(string(pretty))
+			fmt.Println(termfilter.Text(string(pretty)))
 		} else {
-			fmt.Println(resp.Data)
+			fmt.Println(termfilter.Text(resp.Data))
 		}
 	} else {
 		fmt.Println("OK")
@@ -2510,6 +2513,9 @@ func ctlResetPasswordForVM(target vmSelection, sock string, timeout time.Duratio
 	fmt.Println("Guest agent not reachable, attempting offline password reset...")
 	if target.Directory == "" {
 		return fmt.Errorf("cannot resolve VM directory for offline password reset; pass -vm <name>")
+	}
+	if err := refuseHardenedMount(target.Directory); err != nil {
+		return err
 	}
 	diskPath := target.diskPath()
 	if _, statErr := os.Stat(diskPath); os.IsNotExist(statErr) {

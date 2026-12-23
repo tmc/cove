@@ -223,38 +223,32 @@ func (p SandboxPolicy) EffectiveAgentUpgrade(requested bool) bool {
 	return p.AllowsAgentUpgrade()
 }
 
-func sandboxActive() bool {
+// effectiveSandboxPolicy returns the current sandbox policy and never
+// fails. applySandboxDefaults rejects a bad policy at startup; if the
+// globals later hold one anyway, it resolves to host-containment, the
+// most restrictive level, so every helper below fails closed.
+func effectiveSandboxPolicy() SandboxPolicy {
 	policy, err := currentSandboxPolicy()
-	return err == nil && policy.Active()
+	if err != nil {
+		return SandboxPolicy{Level: SandboxLevelHostContainment}
+	}
+	return policy
 }
 
-func sandboxStrict() bool {
-	policy, err := currentSandboxPolicy()
-	return err == nil && policy.Strict()
+func sandboxActive() bool {
+	return effectiveSandboxPolicy().Active()
 }
 
 func sandboxAllowsVsock() bool {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return true
-	}
-	return policy.AllowsVsock()
+	return effectiveSandboxPolicy().AllowsVsock()
 }
 
 func sandboxAllowsAgentProvision() bool {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return true
-	}
-	return policy.AllowsAgentProvision()
+	return effectiveSandboxPolicy().AllowsAgentProvision()
 }
 
 func sandboxAllowsAgentUpgrade() bool {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return autoUpgradeAgent
-	}
-	return policy.EffectiveAgentUpgrade(autoUpgradeAgent)
+	return effectiveSandboxPolicy().EffectiveAgentUpgrade(autoUpgradeAgent)
 }
 
 func applySandboxDefaults() error {
@@ -448,11 +442,7 @@ func sharedFoldersDeviceAllowed() bool {
 }
 
 func effectiveSharedFolders(vmDirectory string) []SharedFolderEntry {
-	policy, err := currentSandboxPolicy()
-	if err != nil {
-		return nil
-	}
-	return policy.EffectiveSharedFolders(LoadSharedFolders(vmDirectory))
+	return effectiveSandboxPolicy().EffectiveSharedFolders(LoadSharedFolders(vmDirectory))
 }
 
 func sharedFolderCommandBlocked(args []string) bool {
@@ -467,7 +457,10 @@ func sharedFolderCommandBlocked(args []string) bool {
 	}
 }
 
-func flagWasSet(name string) bool {
+// flagWasSet reports whether the named flag was set on the command
+// line. It is a variable so tests can mark flags explicit without
+// visiting flag.CommandLine, which stays set for the whole test binary.
+var flagWasSet = func(name string) bool {
 	seen := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == name {

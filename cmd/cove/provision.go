@@ -354,6 +354,9 @@ func applyProvisioningFilesForVM(target vmSelection) error {
 }
 
 func applyProvisioningFilesForVMForce(target vmSelection, force bool) error {
+	if err := refuseHardenedMount(target.Directory); err != nil {
+		return err
+	}
 	stagingDir := provisionStagingDirForVM(target)
 
 	manifest, err := readManifest(stagingDir)

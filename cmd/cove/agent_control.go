@@ -585,7 +585,7 @@ func (s *ControlServer) userAgentReadFile(ctx context.Context, path string) ([]b
 		return nil, err
 	}
 	if result.ExitCode != 0 {
-		return nil, fmt.Errorf("base64 -i %s: exit %d: %s", path, result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+		return nil, fmt.Errorf("base64 -i %s: exit %d: %s", path, result.ExitCode, guestStderr(result.Stderr))
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(result.Stdout)))
 	if err != nil {
@@ -642,7 +642,7 @@ func (s *ControlServer) userAgentWriteFile(ctx context.Context, path string, dat
 		return err
 	}
 	if result.ExitCode != 0 {
-		return fmt.Errorf("user-agent write %s: exit %d: %s", path, result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+		return fmt.Errorf("user-agent write %s: exit %d: %s", path, result.ExitCode, guestStderr(result.Stderr))
 	}
 	return nil
 }
@@ -804,7 +804,7 @@ func (s *ControlServer) handleAgentMountVolumes() *controlpb.ControlResponse {
 		if err != nil {
 			entry["error"] = err.Error()
 		} else if result.ExitCode != 0 {
-			entry["error"] = string(result.Stderr)
+			entry["error"] = guestStderr(result.Stderr)
 		} else {
 			entry["mounted"] = true
 		}
@@ -998,7 +998,7 @@ func chownGuest(ctx context.Context, a *agentstate.AgentClient, user, path strin
 		return fmt.Errorf("chown %s: %w", path, err)
 	}
 	if result.ExitCode != 0 {
-		return fmt.Errorf("chown %s: exit %d: %s", path, result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+		return fmt.Errorf("chown %s: exit %d: %s", path, result.ExitCode, guestStderr(result.Stderr))
 	}
 	return nil
 }
@@ -1147,7 +1147,7 @@ func (s *ControlServer) handleAgentCopyContext(parent context.Context, cmd *cont
 			return &controlpb.ControlResponse{Error: fmt.Sprintf("cp: %v", err)}
 		}
 		if result.ExitCode != 0 {
-			return &controlpb.ControlResponse{Error: fmt.Sprintf("cp: exit %d: %s", result.ExitCode, strings.TrimSpace(string(result.Stderr)))}
+			return &controlpb.ControlResponse{Error: fmt.Sprintf("cp: exit %d: %s", result.ExitCode, guestStderr(result.Stderr))}
 		}
 
 		if ua == nil && targetUser != "" {
@@ -1199,7 +1199,7 @@ src="$1"; case "$src" in "~/"*) src="$HOME/${src#\~/}" ;; esac
 			return &controlpb.ControlResponse{Error: fmt.Sprintf("cp: %v", err)}
 		}
 		if result.ExitCode != 0 {
-			return &controlpb.ControlResponse{Error: fmt.Sprintf("cp: exit %d: %s", result.ExitCode, strings.TrimSpace(string(result.Stderr)))}
+			return &controlpb.ControlResponse{Error: fmt.Sprintf("cp: exit %d: %s", result.ExitCode, guestStderr(result.Stderr))}
 		}
 		if err := copyFileToHost(ctx, cmd.HostPath, cmd.Overwrite, func(dest string) error { return a.CopyFromGuest(ctx, stagePath, dest) }); err != nil {
 			return &controlpb.ControlResponse{Error: fmt.Sprintf("cp: %v", err)}
@@ -1305,7 +1305,7 @@ func (s *ControlServer) handleAgentCopyDir(ctx context.Context, a *agentstate.Ag
 			return &controlpb.ControlResponse{Error: fmt.Sprintf("extract tar on guest: %v", err)}
 		}
 		if result.ExitCode != 0 {
-			return &controlpb.ControlResponse{Error: fmt.Sprintf("extract tar: exit %d: %s", result.ExitCode, string(result.Stderr))}
+			return &controlpb.ControlResponse{Error: fmt.Sprintf("extract tar: exit %d: %s", result.ExitCode, guestStderr(result.Stderr))}
 		}
 		sizeResult, _ := ua.UserExec(ctx, []string{"/bin/sh", "-c", `dest="$1"; case "$dest" in "~/"*) dest="$HOME/${dest#\~/}" ;; esac; du -sh "$dest"`, "vz-cp-size", guestDir}, nil, "")
 		sizeStr := ""
@@ -1325,7 +1325,7 @@ func (s *ControlServer) handleAgentCopyDir(ctx context.Context, a *agentstate.Ag
 		return &controlpb.ControlResponse{Error: fmt.Sprintf("extract tar on guest: %v", err)}
 	}
 	if result.ExitCode != 0 {
-		return &controlpb.ControlResponse{Error: fmt.Sprintf("extract tar: exit %d: %s", result.ExitCode, result.Stderr)}
+		return &controlpb.ControlResponse{Error: fmt.Sprintf("extract tar: exit %d: %s", result.ExitCode, guestStderr(result.Stderr))}
 	}
 
 	if targetUser != "" {
@@ -1357,10 +1357,8 @@ func (s *ControlServer) handleAgentCopyDirFromGuest(ctx context.Context, a *agen
 		}
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	args := []string{"/bin/sh", "-c", guestDirectoryExportScript, "vz-cp-tar", path.Clean(guestDir)}
-	if err := copyDirectoryToHost(ctx, hostDir, overwrite, func(w io.Writer) error {
+	skips, err := copyDirectoryToHost(ctx, hostDir, overwrite, func(ctx context.Context, w io.Writer) error {
 		var stream agentstate.ExecStreamReceiver
 		var err error
 		if ua != nil {
@@ -1372,11 +1370,15 @@ func (s *ControlServer) handleAgentCopyDirFromGuest(ctx context.Context, a *agen
 			return fmt.Errorf("start guest tar: %w", err)
 		}
 		return copyGuestDirectoryStream(agentstate.CopyProgressWriter(ctx, w), stream)
-	}); err != nil {
+	})
+	if err != nil {
 		return &controlpb.ControlResponse{Error: err.Error()}
 	}
 
 	msg := fmt.Sprintf("guest:%s -> %s", guestDir, hostDir)
+	if skips.Total() > 0 {
+		msg += " (" + skips.String() + ")"
+	}
 	return &controlpb.ControlResponse{
 		Success: true,
 		Data:    msg,
@@ -1388,7 +1390,7 @@ const guestDirectoryExportScript = `set -e
 src="$1"; case "$src" in "~/"*) src="$HOME/${src#\~/}" ;; esac
 dir=$(dirname "$src")
 base=$(basename "$src")
-exec tar cf - -C "$dir" -- "$base"`
+COPYFILE_DISABLE=1 exec tar cf - -C "$dir" -- "$base"`
 
 func copyGuestDirectoryStream(w io.Writer, stream agentstate.ExecStreamReceiver) error {
 	var stderr []byte
@@ -1402,7 +1404,7 @@ func copyGuestDirectoryStream(w io.Writer, stream agentstate.ExecStreamReceiver)
 		}
 		if msg.ExitCode != nil {
 			if *msg.ExitCode != 0 {
-				return fmt.Errorf("guest tar: exit %d: %s", *msg.ExitCode, strings.TrimSpace(string(stderr)))
+				return fmt.Errorf("guest tar: exit %d: %s", *msg.ExitCode, guestStderr(stderr))
 			}
 			return nil
 		}
@@ -1483,7 +1485,7 @@ func (s *ControlServer) handleAgentUpgradeStage(hostPath string) *controlpb.Cont
 		return &controlpb.ControlResponse{Error: "upgrade staging returned no execution result"}
 	}
 	if result.ExitCode != 0 {
-		return &controlpb.ControlResponse{Error: fmt.Sprintf("create upgrade stage: exit %d: %.4096s", result.ExitCode, result.Stderr)}
+		return &controlpb.ControlResponse{Error: fmt.Sprintf("create upgrade stage: exit %d: %.4096s", result.ExitCode, guestStderr(result.Stderr))}
 	}
 	dir := strings.TrimSpace(string(result.Stdout))
 	if !path.IsAbs(dir) || !strings.HasPrefix(path.Base(dir), "cove-agent-upgrade.") || strings.ContainsAny(dir, "\r\n") {

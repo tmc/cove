@@ -19,8 +19,8 @@ import (
 
 // NetworkBridge holds the network-listener state owned by a ControlServer.
 type NetworkBridge struct {
-	host            NetworkHost
-	listenHostVsock HostVsockListener
+	host        NetworkHost
+	listenVsock VsockListener
 
 	mu              sync.Mutex
 	iterm2Proxy     *ITerm2Proxy
@@ -31,12 +31,12 @@ type NetworkBridge struct {
 }
 
 // NewNetworkBridge returns a network bridge wired to host.
-func NewNetworkBridge(host NetworkHost, listeners ...HostVsockListener) NetworkBridge {
-	var listenHostVsock HostVsockListener
+func NewNetworkBridge(host NetworkHost, listeners ...VsockListener) NetworkBridge {
+	var listenVsock VsockListener
 	if len(listeners) > 0 {
-		listenHostVsock = listeners[0]
+		listenVsock = listeners[0]
 	}
-	return NetworkBridge{host: host, listenHostVsock: listenHostVsock}
+	return NetworkBridge{host: host, listenVsock: listenVsock}
 }
 
 func (b *NetworkBridge) lifecycleContext() context.Context {
@@ -60,7 +60,7 @@ func (b *NetworkBridge) PortForwards() *PortForwardManager {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.portForwards == nil {
-		b.portForwards = NewPortForwardManager(b.lifecycleContext(), b.listenHostVsock)
+		b.portForwards = NewPortForwardManager(b.lifecycleContext(), b.listenVsock)
 	}
 	return b.portForwards
 }

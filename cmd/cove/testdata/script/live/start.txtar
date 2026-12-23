@@ -1,0 +1,15 @@
+# Boot a plain -hardened run of the covetest copy $SRC. -hardened makes
+# the run disposable: cove boots a linked clone and deletes it on exit.
+
+source-hash
+cp stdout before.sha
+
+hardened-run
+stdout '^Disposable clone: covetest-'
+stdout '^Disposable path: '
+stdout '^Control socket: '
+! stdout '^Rollback clone: '
+exists $CLONE_DIR
+
+wait-exec
+stdout 'cove exec covetest-.* ok'

@@ -497,6 +497,9 @@ func agentExecExitOK(resp *controlpb.ControlResponse, err error) bool {
 var ErrVMDiskImageMissing = errors.New("vm disk image not found")
 
 func verifyStoppedForVM(target vmSelection, verbose, fix bool) error {
+	if err := refuseHardenedMount(target.Directory); err != nil {
+		return err
+	}
 	platform := agentstate.Platform(target.Directory)
 	if platform == agentstate.PlatformLinux {
 		linuxDiskPath := target.linuxDiskPath()

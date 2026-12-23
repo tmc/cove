@@ -104,12 +104,12 @@ cove run [flags]
 | `-vnc-bonjour <name>` | | Bonjour service name for VNC |
 | `-gdb <addr>` | | Attach GDB debug stub (e.g., `:1234`) |
 | `-gdb-listen-all` | false | Listen on all interfaces for GDB |
-| `-sandbox-level <level>` | | Research isolation: minimal, strict, or host-containment |
+| `-sandbox-level <level>` | | Research isolation: minimal, strict, or host-containment. Every level drops the host microphone (except during install) and makes the control socket refuse runtime disk, USB, port-forward, shared-folder and VM-state snapshot changes; strict and host-containment also remove vsock |
 | `-host-containment` | false | Fail closed for host-escape features |
 | `-pcap <path>` | | Write PCAP when using `-network filehandle` |
 | `--port-forward <host:guest>` / `--pf <host:guest>` | | Forward host TCP to a guest vsock port (repeatable) |
 | `-disposable` | false | Run from a disposable linked clone |
-| `-hardened` | false | Run a disposable clone of a stopped VM for untrusted work: no network device, shares, clipboard, autologin credentials, suspend resume, or host listeners; vsock stays. See [Security Research Sandbox](../examples/security-sandbox.md#hardened-runs). |
+| `-hardened` | false | Run a disposable clone of a stopped VM for untrusted work: no network device, shares, USB controller, microphone, clipboard, serial console (unless `-serial stdout`), autologin credentials, suspend resume, or host listeners; the control socket refuses runtime host attachments; vsock stays. Implies `-sandbox-level minimal` and rejects other levels. See [Security Research Sandbox](../examples/security-sandbox.md#hardened-runs). |
 | `-from-disk-snapshot <name>` | | Run a disposable clone of the named disk snapshot |
 | `-fork-from <image-ref\|vm>` | | Boot a fresh VM from a local image ref (`<name>:<tag>`) or stopped VM parent; see [`cove image`](#image). VM parents use a temporary linked clone while the temporary-RAM overlay path remains disabled. Auto-bundles per-run artifacts (`manifest.json`, `events.jsonl`, `stdout.log`, `stderr.log`, `screenshots/`) under `~/.vz/runs/<run-id>/` for post-mortem inspection. |
 | `-fork-name <name>` | | Explicit name for the forked VM |
@@ -176,6 +176,8 @@ cove -vm <vm> exec [options] <cmd> [args...]
 | `-u`, `--user USER` | | Run as guest user |
 | `--vm VM` | | VM name |
 | `--daemon` | false | Run through the daemon agent for QEMU Windows VMs |
+| `--raw` | false | Pass guest output to the terminal unfiltered |
+| `--sanitize` | false | Filter guest output even if the VM is not sandboxed |
 
 ```bash
 cove exec ubuntu uname -a
@@ -191,6 +193,18 @@ Use `cove shell <vm>` as a shortcut for an interactive login shell. For Windows
 QEMU VMs, plain `cove exec` and one-shot `cove shell <vm> -- <cmd>` run in the
 logged-in Windows user session. Use `--daemon` for service-agent commands.
 Interactive shell sessions are not supported yet.
+
+Guest output of a VM run under `-hardened` or a `-sandbox-level` is filtered by
+default, so the guest cannot act on the host terminal. Text, BEL, BS, TAB, CR,
+LF, SGR colour, cursor movement, erase, insert, delete and scroll-region
+sequences pass. OSC strings (OSC 52 clipboard writes, titles, OSC 8 hyperlinks,
+iTerm2 OSC 1337), DCS, APC, PM and SOS strings, terminal queries and reports,
+and mode changes, including the alternate screen, are removed; 8-bit C1 forms
+are treated the same way. Full-screen programs such as `vim` work but draw on
+the main screen. Filtering corrupts binary output, so pass `--raw` to pipe it.
+Other VMs get raw output unless you pass `--sanitize`. `cove shell` and
+`cove vzscript run` take the same flags. Errors that carry guest text are
+always stripped of control characters.
 
 ---
 
@@ -1486,6 +1500,8 @@ cove -vm <vm> shell -- <argv>...
 |------|-------------|
 | `--env NAME=VALUE` | Pass an env var into the guest exec (repeatable; not redacted). |
 | `--secret-env NAME=value\|env://VAR\|file:///path` | Pass a secret env var; resolved value is registered with the run-log redactor (repeatable). `--secret-env` overrides `--env` of the same name with a stderr warning. |
+| `-raw` | Pass guest output to the terminal unfiltered. |
+| `-sanitize` | Filter guest output even if the VM is not sandboxed. Output of sandboxed VMs is filtered by default; see [exec](#exec). |
 
 ```bash
 cove shell my-vm                                # interactive bash -l

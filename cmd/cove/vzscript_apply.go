@@ -20,6 +20,7 @@ import (
 
 	coveassets "github.com/tmc/cove"
 	agentstate "github.com/tmc/cove/internal/agent"
+	"github.com/tmc/cove/internal/termfilter"
 	"github.com/tmc/cove/internal/vmconfig"
 	"golang.org/x/tools/txtar"
 	"rsc.io/script"
@@ -278,7 +279,13 @@ func vzscriptRun(args []string) error {
 	rf.Var(&templateVars, "var", "Template variable name=value (repeatable)")
 	envVars := envFlag{}
 	rf.Var(&envVars, "env", "Guest environment variable KEY=VALUE (repeatable)")
+	var outFlags guestOutputFlags
+	outFlags.register(rf)
 	if err := rf.Parse(args); err != nil {
+		return err
+	}
+	output, err := outFlags.mode()
+	if err != nil {
 		return err
 	}
 	if rf.NArg() < 1 {
@@ -329,6 +336,7 @@ func vzscriptRun(args []string) error {
 		qemuAgentAddress:     qemuAgentAddress,
 		qemuUserAgentAddress: qemuUserAgentAddress,
 		qemuArtifactDir:      filepath.Join(targetVMDir, "qemu", "vzscript"),
+		sanitize:             output.filter(vmDirMarkedHardened(targetVMDir)),
 	}
 
 	// Open a persistent log file in the VM directory.
@@ -623,6 +631,9 @@ func runVZScriptContext(ctx context.Context, data []byte, name string, cfg vzscr
 
 	// Wrap output writers with recipe name prefix for clarity.
 	cfg = prefixOutputWriters(cfg, name)
+	if cfg.sanitize {
+		cfg = filterOutputWriters(cfg)
+	}
 	if cfg.labels == nil {
 		cfg.labels = &vzscriptLabelStack{}
 	}
@@ -660,7 +671,11 @@ func runVZScriptContext(ctx context.Context, data []byte, name string, cfg vzscr
 	err = engine.Execute(state, name, bufio.NewReader(bytes.NewReader(ar.Comment)), out)
 	setVZScriptWindowLabel(cfg, "", nil)
 	if !cfg.verbose && logBuf.Len() > 0 {
-		os.Stderr.Write(logBuf.Bytes())
+		var stderr io.Writer = os.Stderr
+		if cfg.sanitize {
+			stderr = termfilter.NewWriter(stderr)
+		}
+		stderr.Write(logBuf.Bytes())
 	}
 
 	// Log footer with duration and result.
@@ -692,6 +707,15 @@ func prefixOutputWriters(cfg vzscriptConfig, name string) vzscriptConfig {
 		cfg.streamErr = os.Stderr
 	}
 	cfg.streamErr = newPrefixWriter(cfg.streamErr, prefix)
+	return cfg
+}
+
+// filterOutputWriters passes cfg's log and stream writers, which carry
+// guest output, through internal/termfilter.
+func filterOutputWriters(cfg vzscriptConfig) vzscriptConfig {
+	cfg.logWriter = termfilter.NewWriter(cfg.logWriter)
+	cfg.streamOut = termfilter.NewWriter(cfg.streamOut)
+	cfg.streamErr = termfilter.NewWriter(cfg.streamErr)
 	return cfg
 }
 

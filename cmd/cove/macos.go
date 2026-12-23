@@ -22,11 +22,9 @@ import (
 	"github.com/tmc/apple/objectivec"
 	vz "github.com/tmc/apple/virtualization"
 	"github.com/tmc/apple/x/vzkit"
-	audiox "github.com/tmc/apple/x/vzkit/audio"
 	"github.com/tmc/apple/x/vzkit/clipboard"
 	configx "github.com/tmc/apple/x/vzkit/config"
 	"github.com/tmc/apple/x/vzkit/disk"
-	displayx "github.com/tmc/apple/x/vzkit/display"
 	identityx "github.com/tmc/apple/x/vzkit/identity"
 	macosconfig "github.com/tmc/apple/x/vzkit/macosconfig"
 	"github.com/tmc/cove/internal/assets"
@@ -425,6 +423,9 @@ func runMacOSVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBu
 		fmt.Println("=== macOS VM Runner ===")
 	}
 	target := vmSelectionFromHostConfig(hc)
+	if err := checkHardenedBoot(target.Directory, hc.Hardened); err != nil {
+		return err
+	}
 	cfg, err := vmconfig.Load(target.Directory)
 	if err != nil {
 		return err
@@ -509,20 +510,7 @@ func runMacOSVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBu
 		fmt.Printf("[login-watchdog] cache credentials: %v\n", err)
 	}
 
-	bootLoginScreenCredentials = loginScreenCredentials{}
-	if !rc.Headless && diskExists && !hardenedRun {
-		creds, err := loadBootLoginScreenCredentials(target.Directory, resolvedDiskPath)
-		if err != nil {
-			if hc.Verbose {
-				fmt.Printf("[login-watchdog] cached credentials unavailable: %v\n", err)
-			}
-		} else if creds.Valid() {
-			bootLoginScreenCredentials = creds
-			if hc.Verbose {
-				fmt.Printf("[login-watchdog] cached credentials loaded for %s\n", creds.Username)
-			}
-		}
-	}
+	bootLoginScreenCredentials = bootLoginCredentialsForRun(rc, hc, diskExists, target.Directory, resolvedDiskPath)
 
 	// Build VM configuration
 	if hc.Verbose {
@@ -723,32 +711,9 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 		builderNetwork = macosconfig.Network{}
 	}
 
-	var audioConfig *audiox.Config
-	if plan.Audio.Enabled {
-		audioConfig = &audiox.Config{
-			InputEnabled:  plan.Audio.HostInput,
-			OutputEnabled: plan.Audio.HostOutput,
-		}
-	}
-
-	displayConfigs := make([]displayx.Config, 0, len(plan.Display))
-	for _, d := range plan.Display {
-		displayConfigs = append(displayConfigs, displayx.Config{Width: d.Width, Height: d.Height, PPI: d.PPI})
-	}
-	minimalProfile := hc.RuntimeProfile == "minimal"
-	config, err := macosconfig.Build(macosconfig.Config{
-		CPUCount:      plan.CPUCount,
-		MemoryGB:      plan.MemoryGB,
-		Display:       displayConfigs,
-		Network:       builderNetwork,
-		Audio:         audioConfig,
-		Keyboard:      true,
-		Pointing:      true,
-		Entropy:       true,
-		USBController: !minimalProfile,
-		MemoryBalloon: !minimalProfile,
-		Socket:        !minimalProfile,
-	})
+	devices := planMacOSDevices(rc, hc)
+	deviceConfig := macOSDeviceConfig(plan, devices, builderNetwork)
+	config, err := macosconfig.Build(deviceConfig)
 	if err != nil {
 		return config, fmt.Errorf("build macos device config: %w", err)
 	}
@@ -817,7 +782,7 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 	configx.SetStorageDevices(config, storageConfig)
 
 	if hc.Verbose {
-		for i, d := range displayConfigs {
+		for i, d := range deviceConfig.Display {
 			fmt.Printf("  Display %d: %dx%d @ %d PPI\n", i+1, d.Width, d.Height, d.PPI)
 		}
 	}
@@ -836,7 +801,7 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 
 	// USB storage devices
 	if len(usbDevices) > 0 {
-		if minimalProfile {
+		if !devices.USBStorage {
 			fmt.Println("warning: ignoring -usb devices with -runtime-profile minimal")
 		} else {
 			if err := AddUSBStorageToConfig(config, usbDevices); err != nil {
@@ -846,7 +811,7 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 	}
 
 	// Serial console (for streaming output to stdout/stderr)
-	if minimalProfile {
+	if !devices.Serial {
 		if rc.SerialOutput != "none" {
 			fmt.Println("warning: ignoring -serial with -runtime-profile minimal")
 		}
@@ -861,11 +826,11 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 	}
 
 	// Clipboard sharing (SPICE agent over Virtio console)
-	if minimalProfile {
+	if !devices.Clipboard {
 		if rc.EnableClipboard {
 			fmt.Println("warning: ignoring -clipboard with -runtime-profile minimal")
 		}
-	} else if rc.EnableClipboard {
+	} else {
 		clipboardDevice, err := clipboard.NewConfig()
 		if err != nil {
 			fmt.Printf("  warning: clipboard: %v\n", err)
@@ -879,39 +844,8 @@ func buildVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, dis
 		}
 	}
 
-	if !minimalProfile {
-		// Volume mounts (VirtioFS) - docker-style -v flag
-		var allVirtioConfigs []vz.VZVirtioFileSystemDeviceConfiguration
-
-		effectiveVolumes := getEffectiveVolumes()
-		if len(effectiveVolumes) > 0 {
-			volumeConfigs, err := createVolumeConfigs(effectiveVolumes)
-			if err != nil {
-				fmt.Printf("warning: volume config: %v\n", err)
-			} else {
-				allVirtioConfigs = append(allVirtioConfigs, volumeConfigs...)
-			}
-		}
-
-		// Dedicated VirtioFS device for toolbar-managed shared folders,
-		// created so the GUI can hotplug folders at runtime. Sandboxed
-		// runs omit it.
-		if sharedFoldersDeviceAllowed() {
-			sharedFoldersDevice := createSharedFoldersDevice(effectiveSharedFolders(hc.VMDir))
-			if sharedFoldersDevice.ID != 0 {
-				allVirtioConfigs = append(allVirtioConfigs, sharedFoldersDevice)
-			}
-		}
-
-		// Apply all VirtioFS configurations
-		if len(allVirtioConfigs) > 0 {
-			setDirectorySharingDevicesMulti(config, allVirtioConfigs)
-		}
-	} else {
-		effectiveVolumes := getEffectiveVolumes()
-		if len(effectiveVolumes) > 0 || len(LoadSharedFolders(hc.VMDir)) > 0 {
-			fmt.Println("warning: ignoring shared folders/volumes with -runtime-profile minimal")
-		}
+	if fsConfigs := macOSDirectorySharingDevices(devices, hc.VMDir); len(fsConfigs) > 0 {
+		setDirectorySharingDevicesMulti(config, fsConfigs)
 	}
 
 	if err := applyPrivateVMConfigurationWithRunConfig(config, rc); err != nil {

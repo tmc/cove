@@ -692,3 +692,21 @@ func requireArchiveFile(files map[string]bool, path string) error {
 	}
 	return fmt.Errorf("referenced archive file %q not found", path)
 }
+
+func TestRunVZScriptSanitize(t *testing.T) {
+	script := []byte("echo a\x1b]52;c;eA==\x07b\n")
+	for _, sanitize := range []bool{false, true} {
+		var log bytes.Buffer
+		cfg := vzscriptConfig{verbose: true, logWriter: &log, sanitize: sanitize}
+		if err := runVZScript(script, "osc.vzscript", cfg); err != nil {
+			t.Fatal(err)
+		}
+		got := log.String()
+		if raw := strings.Contains(got, "\x1b]52"); raw == sanitize {
+			t.Errorf("sanitize=%v: log = %q", sanitize, got)
+		}
+		if !strings.Contains(got, "ab") && sanitize {
+			t.Errorf("sanitize=%v: log = %q, want text kept", sanitize, got)
+		}
+	}
+}

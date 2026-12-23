@@ -65,6 +65,7 @@ func buildLinuxVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig
 		displayConfigs = append(displayConfigs, displayx.Config{Width: d.Width, Height: d.Height, PPI: d.PPI})
 	}
 
+	devices := planRunDevices(hc, vmrun.GuestLinux)
 	config, err := linuxconfig.Build(linuxconfig.Config{
 		CPUCount:      plan.CPUCount,
 		MemoryGB:      plan.MemoryGB,
@@ -74,9 +75,9 @@ func buildLinuxVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig
 		Keyboard:      true,
 		Pointing:      true,
 		Entropy:       true,
-		USBController: true,
-		MemoryBalloon: true,
-		Socket:        true,
+		USBController: devices.USBController,
+		MemoryBalloon: devices.MemoryBalloon,
+		Socket:        devices.Socket,
 	})
 	if err != nil {
 		return config, fmt.Errorf("build linux device config: %w", err)
@@ -198,7 +199,7 @@ func buildLinuxVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig
 
 	// Volume mounts (VirtioFS) - docker-style -v flag, plus the dedicated
 	// shared-folders device that runtime live-apply mutates.
-	virtioFSConfigs := linuxVirtioFSDeviceConfigs(nil, effectiveSharedFolders(hc.VMDir), sharedFoldersDeviceAllowed())
+	virtioFSConfigs := linuxVirtioFSDeviceConfigs(nil, LoadSharedFolders(hc.VMDir), devices.SharedFolders)
 	if volumeConfigs, err := createVolumeConfigs(getEffectiveVolumes()); err != nil {
 		fmt.Printf("warning: volume config: %v\n", err)
 	} else {
@@ -210,7 +211,7 @@ func buildLinuxVMConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig
 
 	// Rosetta support for x86-64 binary translation
 	rosettaRuntimeSetup = false
-	if rc.EnableRosetta && !sandboxStrict() {
+	if rc.EnableRosetta && devices.Rosetta {
 		if err := AddRosettaToLinuxVM(config, hc.VMDir); err != nil {
 			fmt.Printf("optional Rosetta setup skipped; x86_64 Linux binaries may not run: %v\n", err)
 		} else {
@@ -410,6 +411,9 @@ func loadOrCreateGenericMachineIdentifier() vz.VZGenericMachineIdentifier {
 // runLinuxVM runs a Linux VM with the configured settings.
 func runLinuxVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *RunBundle, metrics runMetricRecorder) error {
 	fmt.Println("=== Linux VM Runner ===")
+	if err := checkHardenedBoot(hc.VMDir, hc.Hardened); err != nil {
+		return err
+	}
 
 	// Validate settings
 	if err := validateVMSettings(); err != nil {
