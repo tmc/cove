@@ -275,7 +275,7 @@ func buildWindowsBaseConfigurationWithConfig(rc vmrun.RunConfig, hc vmrun.HostCo
 	if rc.WindowsOverlayDir != "" {
 		efiDir = rc.WindowsOverlayDir
 	}
-	bootloader, err := createEFIBootLoaderAt(filepath.Join(efiDir, "efi.nvram"))
+	bootloader, err := createWindowsEFIBootLoader(filepath.Join(efiDir, "efi.nvram"), rc)
 	if err != nil {
 		return config, err
 	}
@@ -623,12 +623,15 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 	}
 
 	if !windowsDisposable {
-		archived, err := ensureFreshWindowsNVRAMForDisk(hc.VMDir, resolvedDiskPath)
+		efiAction, err := prepareWindowsEFIVariableStore(hc.VMDir, resolvedDiskPath, rc)
 		if err != nil {
-			return fmt.Errorf("check Windows EFI variable store: %w", err)
+			return fmt.Errorf("prepare Windows EFI variable store: %w", err)
 		}
-		if archived {
+		switch efiAction {
+		case windowsEFIStoreArchivedForDisk:
 			fmt.Println("  Archived stale EFI variable store for new Windows disk")
+		case windowsEFIStoreResetForGOPShim:
+			fmt.Println("  Reset Windows EFI variable store for GOP shim boot")
 		}
 	}
 	fmt.Printf("Configuring VM: %d CPUs, %d GB RAM\n", rc.CPUCount, rc.MemoryGB)
@@ -665,6 +668,13 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 		return fmt.Errorf("windows VZ launch failed: create virtual machine (preflight: %s); rerun with: %s", preflight.summary(), windowsQEMURerunHint("run", rc, hc))
 	}
 	vm.Retain()
+	vmDelegate := attachWindowsVZStopDelegate(vm, os.Stderr)
+	defer func() {
+		if vmDelegate.ID != 0 {
+			vm.SetDelegate(vz.VZVirtualMachineDelegateObject{})
+			vmDelegate.Release()
+		}
+	}()
 
 	fmt.Println("Starting virtual machine...")
 	if err := startVMWithQueueForRun(vm, vmQueue, bundle, metrics, rc, hc); err != nil {
@@ -816,12 +826,15 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	}
 
 	if !windowsDisposable {
-		archived, err := ensureFreshWindowsNVRAMForDisk(hc.VMDir, resolvedDiskPath)
+		efiAction, err := prepareWindowsEFIVariableStore(hc.VMDir, resolvedDiskPath, rc)
 		if err != nil {
-			return fmt.Errorf("check Windows EFI variable store: %w", err)
+			return fmt.Errorf("prepare Windows EFI variable store: %w", err)
 		}
-		if archived {
+		switch efiAction {
+		case windowsEFIStoreArchivedForDisk:
 			fmt.Println("  Archived stale EFI variable store for new Windows disk")
+		case windowsEFIStoreResetForGOPShim:
+			fmt.Println("  Reset Windows EFI variable store for GOP shim boot")
 		}
 	}
 	fmt.Printf("Configuring VM: %d CPUs, %d GB RAM\n", rc.CPUCount, rc.MemoryGB)

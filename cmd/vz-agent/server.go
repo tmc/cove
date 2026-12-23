@@ -719,11 +719,21 @@ func (s *agentServer) CopyOut(_ context.Context, req *connect.Request[pb.CopyOut
 	return nil
 }
 
+var (
+	systemShutdownFunc = func(reboot, force bool) error {
+		return shutdownCommand(reboot, force).Run()
+	}
+	shutdownDelay = 500 * time.Millisecond
+)
+
 func (s *agentServer) Shutdown(_ context.Context, req *connect.Request[pb.ShutdownRequest]) (*connect.Response[pb.ShutdownResponse], error) {
-	slog.Info("shutdown requested")
+	force := req.Msg.GetForce()
+	slog.Info("shutdown requested", "force", force)
 	go func() {
-		time.Sleep(500 * time.Millisecond)
-		if err := shutdownCommand(false, req.Msg.Force).Run(); err != nil {
+		if shutdownDelay > 0 {
+			time.Sleep(shutdownDelay)
+		}
+		if err := systemShutdownFunc(false, force); err != nil {
 			slog.Error("shutdown", "err", err)
 		}
 	}()
@@ -733,8 +743,10 @@ func (s *agentServer) Shutdown(_ context.Context, req *connect.Request[pb.Shutdo
 func (s *agentServer) Reboot(_ context.Context, _ *connect.Request[pb.RebootRequest]) (*connect.Response[pb.RebootResponse], error) {
 	slog.Info("reboot requested")
 	go func() {
-		time.Sleep(500 * time.Millisecond)
-		if err := shutdownCommand(true, false).Run(); err != nil {
+		if shutdownDelay > 0 {
+			time.Sleep(shutdownDelay)
+		}
+		if err := systemShutdownFunc(true, false); err != nil {
 			slog.Error("reboot", "err", err)
 		}
 	}()

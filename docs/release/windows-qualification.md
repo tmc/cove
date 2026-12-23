@@ -22,7 +22,7 @@ never marked passed without recorded evidence.
 | Guest OS | Windows 11 Pro ARM64 (24H2) | Windows 11 Pro ARM64 (24H2, build 26100.4349 observed) |
 | Pinned VirtIO drivers | `virtio-win-0.1.285.iso` | `virtio-win-0.1.285.iso` (`NetKVM`, `vioserial`, optional `viogpudo`/`vgpusrv`); `0.1.302` unqualified |
 | SPICE clipboard tools | SPICE guest tools (opt-in target) | `utm-guest-tools-0.1.276.iso` (`vdservice.exe`, `vdagent.exe`, SHA-256 `3acf5b77...c817f`) |
-| Display | Localhost VNC + `cove gui` or Cocoa | `cove-screen` + `cove vz-display` (1080p software fallback); native VirtIO 1080p striped output under investigation |
+| Display | Localhost VNC + `cove gui` or Cocoa | `cove-screen` + `cove vz-display` (1080p software fallback); native VirtIO `1920x1080` **BLOCKED** on upstream signed `viogpudo.sys` (`virtio-win/kvm-guest-drivers-windows` Issue #1720, PRs #1687/#1717: `SoftwareVirtioGpuRenderer::resource_unref` `0x1205` refusal leaves the `1024px` boot-resource stride stuck) |
 | Audio | QEMU audio | Optional `cove-audio` over NAT (`VB-CABLE` Pack 46 licensed separately for disposable test VMs; VirtIO sound driver unverified) |
 | Guest agent | `vz-agent` (SYSTEM daemon + user session) over localhost TCP forwards | `cove-screen` capture/input/confined transfer; pinned TLS to SYSTEM and user agents observed on a disposable VZ guest |
 | Suspend / resume & snapshots | Unsupported (gated) | Unsupported (gated); stopped APFS `clone --linked` and `fork` supported |

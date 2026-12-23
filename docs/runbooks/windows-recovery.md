@@ -67,24 +67,42 @@ cove up -windows -windows-backend qemu -vm <name>
 
 ## 2. Boot failure, stale EFI NVRAM, and interrupted installs
 
-Symptoms: VM starts but never produces frames or guest agent heartbeat; firmware
-bypasses the GOP shim after importing or cloning a disk.
+Symptoms: VM stops immediately after startup or never produces frames or guest
+agent heartbeat; Windows Update overwrote `\EFI\Microsoft\Boot\bootmgfw.efi`
+so an in-guest Windows restart (`shutdown /r`) bypasses the GOP shim.
 
-Recovery steps:
+Normal relaunch behavior:
+
+- On standard Apple `VZEFIBootLoader` launches (without `-windows-efi-rom`),
+  `cove` automatically resets `efi.nvram` before each launch so Windows-written
+  `Boot000x`/`BootOrder` entries pointing directly to
+  `\EFI\Microsoft\Boot\bootmgfw.efi` cannot bypass `\EFI\BOOT\BOOTAA64.EFI` on
+  relaunch. Machine identity (`windows-machine.id`), NIC identity
+  (`mac.address`), and Windows BCD/OS state on `windows-disk.img` are
+  preserved.
+- If Windows Update overwrites `\EFI\Microsoft\Boot\bootmgfw.efi`, an in-guest
+  Windows restart can still stop the VZ runner; relaunching `cove run`
+  recovers automatically with a fresh `efi.nvram`.
+
+Recovery steps when the guest ESP or a custom `-windows-efi-rom` store needs
+repair:
 
 1. Stop the VM cleanly (or force-stop if hung):
    ```bash
    cove ctl -vm <name> request-stop
    cove ctl -vm <name> stop
    ```
-2. Archive the stale EFI variable store so `cove` creates a fresh one on next
-   boot:
+2. If running a custom `-windows-efi-rom` configuration (which preserves
+   `efi.nvram` across same-disk boots) or an older `cove` build, archive the
+   stale EFI variable store so `cove` creates a fresh one on next boot:
    ```bash
    mv "$HOME/.vz/vms/<name>/efi.nvram" "$HOME/.vz/vms/<name>/previous-efi-$(date -u +%Y%m%dT%H%M%SZ).nvram"
    ```
 3. Confirm the guest EFI system partition contains the installed GOP shim
-   (`INSTALLED.EFI`) at `\EFI\BOOT\BOOTAA64.EFI` and the Windows boot manager
-   target matches what the shim loads.
+   (`INSTALLED.EFI`) at both `\EFI\BOOT\BOOTAA64.EFI` and
+   `\EFI\Microsoft\Boot\bootmgfw.efi` (with the genuine Microsoft boot manager
+   preserved at `\EFI\Microsoft\Boot\bootmgfw-real.efi`) so both cold boots
+   and in-guest Windows restarts boot through the shim.
 4. For interrupted unattended installations, inspect `windows-install.log` in
    the VM directory, verify free disk space (`df -h`), and resume or re-run
    against a fresh disposable disk directory.

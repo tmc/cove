@@ -5,12 +5,16 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -252,5 +256,232 @@ func TestWindowsQEMUControlServerAgentBearerAuth(t *testing.T) {
 		Command: &controlpb.ControlRequest_AgentExec{AgentExec: &controlpb.AgentExecCommand{Args: []string{"echo"}}},
 	}); !resp.Success || resp.GetAgentExecResult().GetStdout() != "user-ok" {
 		t.Fatalf("agent-user-exec after daemon token mismatch = %#v, want user-ok", resp)
+	}
+}
+
+func TestRequestWindowsQEMUStopWith(t *testing.T) {
+	tests := []struct {
+		name     string
+		agentErr error
+		acpiErr  error
+		wantMsg  string
+		wantErr  string
+	}{
+		{
+			name:    "agent and acpi succeed",
+			wantMsg: "stop requested (guest agent shutdown and ACPI power button sent)",
+		},
+		{
+			name:    "agent succeeds when monitor fails",
+			acpiErr: errors.New("dial unix: no such file"),
+			wantMsg: "stop requested (guest agent shutdown initiated)",
+		},
+		{
+			name:     "acpi succeeds when agent unavailable",
+			agentErr: errors.New("dial tcp: connection refused"),
+			wantMsg:  "stop requested (ACPI power button sent; guest agent unavailable)",
+		},
+		{
+			name:     "both fail",
+			agentErr: errors.New("token missing"),
+			acpiErr:  errors.New("monitor closed"),
+			wantErr:  "qemu monitor unavailable; vm is not running or has exited: monitor closed (guest agent: token missing)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, err := requestWindowsQEMUStopWith(
+				func(ctx context.Context) error {
+					if _, ok := ctx.Deadline(); !ok {
+						t.Error("agent shutdown context missing deadline")
+					}
+					return tt.agentErr
+				},
+				func() error { return tt.acpiErr },
+				50*time.Millisecond,
+			)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want substring %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if msg != tt.wantMsg {
+				t.Fatalf("msg = %q, want %q", msg, tt.wantMsg)
+			}
+		})
+	}
+}
+
+type testQEMUShutdownAgent struct {
+	agentpbconnect.UnimplementedAgentHandler
+	shutdownCalls atomic.Int32
+	rebootCalls   atomic.Int32
+	lastForce     atomic.Bool
+}
+
+func (a *testQEMUShutdownAgent) Shutdown(_ context.Context, req *connect.Request[agentpb.ShutdownRequest]) (*connect.Response[agentpb.ShutdownResponse], error) {
+	a.shutdownCalls.Add(1)
+	a.lastForce.Store(req.Msg.GetForce())
+	return connect.NewResponse(&agentpb.ShutdownResponse{}), nil
+}
+
+func (a *testQEMUShutdownAgent) Reboot(_ context.Context, _ *connect.Request[agentpb.RebootRequest]) (*connect.Response[agentpb.RebootResponse], error) {
+	a.rebootCalls.Add(1)
+	return connect.NewResponse(&agentpb.RebootResponse{}), nil
+}
+
+func TestWindowsQEMUControlServerRequestStopAndAgentShutdown(t *testing.T) {
+	// Use a short directory under /tmp so the Unix monitor socket stays within sun_path limits.
+	dir, err := os.MkdirTemp("", "cove-qstop-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+
+	if err := os.MkdirAll(filepath.Join(dir, "qemu"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := wintransport.EnsureAgentCredentials(dir)
+	if err != nil {
+		t.Fatalf("EnsureAgentCredentials: %v", err)
+	}
+
+	agent := &testQEMUShutdownAgent{}
+	mux := http.NewServeMux()
+	p, h := agentpbconnect.NewAgentHandler(agent)
+	mux.Handle(p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, got, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(got), []byte(creds.Daemon.Token)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	tlsCfg, err := wintransport.ServerTLSConfig(creds.Daemon.CertPEM, creds.Daemon.KeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentSrv := &http.Server{Handler: mux, TLSConfig: tlsCfg}
+	go agentSrv.Serve(tls.NewListener(agentLis, tlsCfg))
+	stopAgent := func() {
+		_ = agentSrv.Close()
+		_ = agentLis.Close()
+	}
+	t.Cleanup(stopAgent)
+
+	agentHost, agentPortStr, err := net.SplitHostPort(agentLis.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentPort, err := strconv.Atoi(agentPortStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	monitorPath := filepath.Join(dir, "qemu", "monitor.sock")
+	monLis, err := net.Listen("unix", monitorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var monMu sync.Mutex
+	var monCmds []string
+	go func() {
+		for {
+			conn, err := monLis.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = c.SetReadDeadline(time.Now().Add(time.Second))
+				buf := make([]byte, 256)
+				n, _ := c.Read(buf)
+				if n > 0 {
+					monMu.Lock()
+					monCmds = append(monCmds, strings.TrimSpace(string(buf[:n])))
+					monMu.Unlock()
+				}
+				_, _ = io.WriteString(c, "(qemu) ")
+			}(conn)
+		}
+	}()
+	stopMonitor := func() {
+		_ = monLis.Close()
+		_ = os.Remove(monitorPath)
+	}
+	t.Cleanup(stopMonitor)
+
+	meta := windowsQEMUMetadata{
+		Backend:          "qemu-hvf",
+		MonitorSockPath:  monitorPath,
+		AgentHostAddress: agentHost,
+		AgentHostPort:    agentPort,
+		AgentGuestPort:   1024,
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "qemu", "metadata.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := &windowsQEMUControlHandler{vmDir: dir}
+
+	// request-stop invokes both pinned-TLS guest agent Shutdown(force=true) and QEMU system_powerdown.
+	resp := handler.Handle(&controlpb.ControlRequest{Type: "request-stop"})
+	if !resp.Success || resp.Data != "stop requested (guest agent shutdown and ACPI power button sent)" {
+		t.Fatalf("request-stop = %#v", resp)
+	}
+	if agent.shutdownCalls.Load() != 1 || !agent.lastForce.Load() {
+		t.Fatalf("agent shutdown calls=%d force=%v, want 1 true", agent.shutdownCalls.Load(), agent.lastForce.Load())
+	}
+	monMu.Lock()
+	gotMon := append([]string(nil), monCmds...)
+	monMu.Unlock()
+	if len(gotMon) != 1 || gotMon[0] != "system_powerdown" {
+		t.Fatalf("monitor commands = %q, want [system_powerdown]", gotMon)
+	}
+
+	// agent-shutdown and agent-reboot invoke pinned-TLS Shutdown / Reboot RPCs directly.
+	resp = handler.Handle(&controlpb.ControlRequest{
+		Type:    "agent-shutdown",
+		Command: &controlpb.ControlRequest_AgentShutdown{AgentShutdown: &controlpb.AgentShutdownCommand{Force: false}},
+	})
+	if !resp.Success || resp.Data != "shutdown initiated" {
+		t.Fatalf("agent-shutdown = %#v", resp)
+	}
+	if agent.shutdownCalls.Load() != 2 || !agent.lastForce.Load() {
+		t.Fatalf("agent shutdown calls=%d force=%v, want 2 true", agent.shutdownCalls.Load(), agent.lastForce.Load())
+	}
+	resp = handler.Handle(&controlpb.ControlRequest{Type: "agent-reboot"})
+	if !resp.Success || resp.Data != "reboot initiated" {
+		t.Fatalf("agent-reboot = %#v", resp)
+	}
+	if agent.rebootCalls.Load() != 1 {
+		t.Fatalf("agent reboot calls = %d, want 1", agent.rebootCalls.Load())
+	}
+
+	// Stopping the guest agent falls back cleanly to QEMU ACPI system_powerdown.
+	stopAgent()
+	resp = handler.Handle(&controlpb.ControlRequest{Type: "request-stop"})
+	if !resp.Success || resp.Data != "stop requested (ACPI power button sent; guest agent unavailable)" {
+		t.Fatalf("request-stop fallback = %#v", resp)
+	}
+
+	// When both guest agent and monitor are unavailable, request-stop returns an error reporting both.
+	stopMonitor()
+	resp = handler.Handle(&controlpb.ControlRequest{Type: "request-stop"})
+	if resp.Success || !strings.Contains(resp.Error, "qemu monitor unavailable") || !strings.Contains(resp.Error, "guest agent") {
+		t.Fatalf("request-stop both failed = %#v", resp)
 	}
 }

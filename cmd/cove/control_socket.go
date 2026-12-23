@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -59,13 +60,14 @@ type ControlServer struct {
 	vmQueue             dispatch.Queue
 	mu                  sync.Mutex
 	running             atomic.Bool
-	capture             controlserver.Capture       // diff cache + lazy OCR service, self-guarded
-	bridge              controlserver.AgentBridge   // agent clients + health state (owns its own mutexes)
-	consoleUserOverride func() (string, int, error) // for tests or overrides
-	network             controlserver.NetworkBridge // iterm2 proxy, port forwards, HTTP listeners, VNC/debug status
-	input               controlserver.InputBridge   // mouse/keyboard delivery
-	windowNum           int                         // cached window number for thread-safe screenshot
-	viewContentHeight   int                         // cached view content height in pixels (excludes title bar)
+	capture             controlserver.Capture                    // diff cache + lazy OCR service, self-guarded
+	bridge              controlserver.AgentBridge                // agent clients + health state (owns its own mutexes)
+	consoleUserOverride func() (string, int, error)              // for tests or overrides
+	vmStateOverride     func() (vz.VZVirtualMachineState, error) // for tests or overrides
+	network             controlserver.NetworkBridge              // iterm2 proxy, port forwards, HTTP listeners, VNC/debug status
+	input               controlserver.InputBridge                // mouse/keyboard delivery
+	windowNum           int                                      // cached window number for thread-safe screenshot
+	viewContentHeight   int                                      // cached view content height in pixels (excludes title bar)
 	windowTitleMu       sync.RWMutex
 	windowTitleBase     string
 	windowTitleState    string
@@ -556,6 +558,8 @@ func (s *ControlServer) handleRequest(req *controlpb.ControlRequest) *controlpb.
 		return &controlpb.ControlResponse{Success: true, Data: label, Result: &controlpb.ControlResponse_Message{Message: &controlpb.MessageResponse{Message: label}}}
 	case "reboot-to-recovery", "boot-recovery":
 		return s.rebootToRecovery()
+	case "request-stop":
+		return s.requestStopVM()
 	case "shared-folders-apply":
 		return s.handleSharedFoldersApply()
 	case "shared-folders-apply-native":
@@ -616,8 +620,6 @@ func (s *ControlServer) handleRequest(req *controlpb.ControlRequest) *controlpb.
 		return s.resumeVM()
 	case "stop":
 		return s.stopVM()
-	case "request-stop":
-		return s.requestStopVM()
 	case "snapshot":
 		cmd := req.GetSnapshot()
 		if cmd == nil {
@@ -1213,36 +1215,135 @@ func (s *ControlServer) rebootToRecovery() *controlpb.ControlResponse {
 	}
 }
 
-// requestStopVM sends an ACPI power button event for graceful shutdown.
+const windowsRequestStopAgentTimeout = 5 * time.Second
+
+func controlMessageResponse(msg string) *controlpb.ControlResponse {
+	return &controlpb.ControlResponse{
+		Success: true,
+		Data:    msg,
+		Result:  &controlpb.ControlResponse_Message{Message: &controlpb.MessageResponse{Message: msg}},
+	}
+}
+
+// requestStopVM requests a graceful guest shutdown.
+// On Windows VMs, it also invokes the guest agent's Shutdown RPC when reachable
+// because Apple VZ's ACPI power button is ignored unless Windows power settings
+// map PBUTTONACTION to Shut Down.
 func (s *ControlServer) requestStopVM() *controlpb.ControlResponse {
-	if s.vm.ID == 0 || s.vmQueue.Handle() == 0 {
+	s.mu.Lock()
+	vm := s.vm
+	queue := s.vmQueue
+	s.mu.Unlock()
+	if vm.ID == 0 || queue.Handle() == 0 {
 		return &controlpb.ControlResponse{Error: "VM not configured"}
 	}
 
-	// Check state and request stop on VM queue
-	var canRequestStop bool
-	var state vz.VZVirtualMachineState
-	var success bool
-	done := make(chan struct{})
-	DispatchAsyncQueue(s.vmQueue, func() {
-		defer close(done)
-		canRequestStop = s.vm.CanRequestStop()
-		state = vz.VZVirtualMachineState(s.vm.State())
-		if canRequestStop {
-			success, _ = s.vm.RequestStopWithError()
-		}
-	})
-	<-done
+	queryState := func() (vz.VZVirtualMachineState, bool, error) {
+		var canRequestStop bool
+		var state vz.VZVirtualMachineState
+		done := make(chan struct{})
+		DispatchAsyncQueue(queue, func() {
+			defer close(done)
+			canRequestStop = vm.CanRequestStop()
+			state = vz.VZVirtualMachineState(vm.State())
+		})
+		<-done
+		return state, canRequestStop, nil
+	}
+	sendACPI := func() (bool, error) {
+		var ok bool
+		var err error
+		done := make(chan struct{})
+		DispatchAsyncQueue(queue, func() {
+			defer close(done)
+			ok, err = vm.RequestStopWithError()
+		})
+		<-done
+		return ok, err
+	}
 
+	if s.Windows() {
+		return s.requestStopWindowsVM(queryState, sendACPI, s.requestWindowsAgentShutdown, windowsRequestStopAgentTimeout)
+	}
+
+	state, canRequestStop, err := queryState()
+	if err != nil {
+		return &controlpb.ControlResponse{Error: err.Error()}
+	}
 	if !canRequestStop {
 		return &controlpb.ControlResponse{Error: fmt.Sprintf("cannot request stop in state: %s", state.String())}
 	}
-
-	if !success {
+	ok, err := sendACPI()
+	if err != nil || !ok {
+		if err != nil {
+			return &controlpb.ControlResponse{Error: fmt.Sprintf("request stop failed: %v", err)}
+		}
 		return &controlpb.ControlResponse{Error: "request stop failed"}
 	}
+	return controlMessageResponse("stop requested (ACPI power button sent)")
+}
 
-	return &controlpb.ControlResponse{Success: true, Data: "stop requested (ACPI power button sent)", Result: &controlpb.ControlResponse_Message{Message: &controlpb.MessageResponse{Message: "stop requested (ACPI power button sent)"}}}
+func (s *ControlServer) requestStopWindowsVM(
+	queryState func() (vz.VZVirtualMachineState, bool, error),
+	sendACPI func() (bool, error),
+	agentShutdown func(context.Context) error,
+	agentTimeout time.Duration,
+) *controlpb.ControlResponse {
+	state, canRequestStop, err := queryState()
+	if err != nil {
+		return &controlpb.ControlResponse{Error: err.Error()}
+	}
+	if !canRequestStop && state != vz.VZVirtualMachineStateRunning {
+		return &controlpb.ControlResponse{Error: fmt.Sprintf("cannot request stop in state: %s", state.String())}
+	}
+
+	if agentTimeout <= 0 {
+		agentTimeout = windowsRequestStopAgentTimeout
+	}
+
+	var agentOK bool
+	var agentErr error
+	if state == vz.VZVirtualMachineStateRunning && agentShutdown != nil {
+		ctx, cancel := s.timeoutContext(agentTimeout)
+		agentErr = agentShutdown(ctx)
+		cancel()
+		agentOK = agentErr == nil
+		if agentErr != nil {
+			slog.Warn("request-stop: windows guest agent shutdown unavailable", "err", agentErr)
+		}
+	}
+
+	var acpiOK bool
+	var acpiErr error
+	if canRequestStop && sendACPI != nil {
+		acpiOK, acpiErr = sendACPI()
+		if !acpiOK && acpiErr == nil {
+			acpiErr = fmt.Errorf("request stop returned false")
+		}
+		if acpiErr != nil {
+			slog.Warn("request-stop: windows ACPI power button failed", "err", acpiErr)
+		}
+	}
+
+	switch {
+	case agentOK && acpiOK:
+		slog.Info("request-stop: windows shutdown requested", "method", "agent+acpi")
+		return controlMessageResponse("stop requested (guest agent shutdown and ACPI power button sent)")
+	case agentOK:
+		slog.Info("request-stop: windows shutdown requested", "method", "agent")
+		return controlMessageResponse("stop requested (guest agent shutdown initiated)")
+	case acpiOK:
+		slog.Info("request-stop: windows shutdown requested", "method", "acpi", "agent_err", agentErr)
+		return controlMessageResponse("stop requested (ACPI power button sent; guest agent unavailable)")
+	default:
+		if !canRequestStop {
+			return &controlpb.ControlResponse{Error: fmt.Sprintf("cannot request stop in state: %s (guest agent: %v)", state.String(), agentErr)}
+		}
+		if agentErr != nil {
+			return &controlpb.ControlResponse{Error: fmt.Sprintf("request stop failed (acpi: %v; guest agent: %v)", acpiErr, agentErr)}
+		}
+		return &controlpb.ControlResponse{Error: fmt.Sprintf("request stop failed: %v", acpiErr)}
+	}
 }
 
 // handleNetworkInfo returns the VM's network configuration including MAC address

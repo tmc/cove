@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -1081,10 +1082,84 @@ func ctlWindowsQEMUStop(vmDir string, timeout time.Duration) error {
 }
 
 func ctlWindowsQEMURequestStop(vmDir string) error {
-	if err := qemuMonitorCommand(qemuMonitorPathForVMDir(vmDir), "system_powerdown"); err != nil {
-		return fmt.Errorf("qemu monitor unavailable; vm is not running or has exited: %w", err)
+	msg, err := requestWindowsQEMUStop(vmDir)
+	if err != nil {
+		return err
 	}
-	fmt.Println("stop requested (ACPI power button sent)")
+	fmt.Println(msg)
+	return nil
+}
+
+func requestWindowsQEMUStop(vmDir string) (string, error) {
+	return requestWindowsQEMUStopWith(
+		func(ctx context.Context) error {
+			return requestWindowsQEMUAgentShutdown(ctx, vmDir)
+		},
+		func() error {
+			return qemuMonitorCommand(qemuMonitorPathForVMDir(vmDir), "system_powerdown")
+		},
+		windowsRequestStopAgentTimeout,
+	)
+}
+
+func requestWindowsQEMUStopWith(
+	agentShutdown func(context.Context) error,
+	sendACPI func() error,
+	agentTimeout time.Duration,
+) (string, error) {
+	if agentTimeout <= 0 {
+		agentTimeout = windowsRequestStopAgentTimeout
+	}
+
+	var agentOK bool
+	var agentErr error
+	if agentShutdown != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), agentTimeout)
+		agentErr = agentShutdown(ctx)
+		cancel()
+		agentOK = agentErr == nil
+		if agentErr != nil {
+			slog.Warn("request-stop: qemu windows guest agent shutdown unavailable", "err", agentErr)
+		}
+	}
+
+	var acpiOK bool
+	var acpiErr error
+	if sendACPI != nil {
+		acpiErr = sendACPI()
+		acpiOK = acpiErr == nil
+		if acpiErr != nil {
+			slog.Warn("request-stop: qemu ACPI powerdown failed", "err", acpiErr)
+		}
+	}
+
+	switch {
+	case agentOK && acpiOK:
+		slog.Info("request-stop: qemu windows shutdown requested", "method", "agent+acpi")
+		return "stop requested (guest agent shutdown and ACPI power button sent)", nil
+	case agentOK:
+		slog.Info("request-stop: qemu windows shutdown requested", "method", "agent")
+		return "stop requested (guest agent shutdown initiated)", nil
+	case acpiOK:
+		slog.Info("request-stop: qemu windows shutdown requested", "method", "acpi", "agent_err", agentErr)
+		return "stop requested (ACPI power button sent; guest agent unavailable)", nil
+	default:
+		if agentErr != nil {
+			return "", fmt.Errorf("qemu monitor unavailable; vm is not running or has exited: %w (guest agent: %v)", acpiErr, agentErr)
+		}
+		return "", fmt.Errorf("qemu monitor unavailable; vm is not running or has exited: %w", acpiErr)
+	}
+}
+
+func requestWindowsQEMUAgentShutdown(ctx context.Context, vmDir string) error {
+	client, err := qemuAgentClientForVMDir(vmDir)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if err := client.Shutdown(ctx, true); err != nil {
+		return fmt.Errorf("agent shutdown rpc: %w", err)
+	}
 	return nil
 }
 
@@ -1291,12 +1366,14 @@ func windowsClipboardGetCommand() []string {
 	return []string{`C:\ProgramData\cove\vz-agent.exe`, "-clipboard-get"}
 }
 
-func ctlWindowsQEMUAgentShutdown(vmDir string, force bool, timeout time.Duration) error {
-	args := []string{"shutdown.exe", "/s", "/t", "0"}
-	if force {
-		args = append(args, "/f")
+func ctlWindowsQEMUAgentShutdown(vmDir string, _ bool, timeout time.Duration) error {
+	rpcTimeout := 10 * time.Second
+	if timeout > 0 && timeout < rpcTimeout {
+		rpcTimeout = timeout
 	}
-	if err := ctlWindowsQEMUAgentExec(vmDir, args, 0, timeout, false); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	defer cancel()
+	if err := requestWindowsQEMUAgentShutdown(ctx, vmDir); err != nil {
 		return err
 	}
 	if err := waitWindowsQEMUCTLStopped(vmDir, timeout); err != nil {

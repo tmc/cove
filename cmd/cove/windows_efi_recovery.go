@@ -3,12 +3,144 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
+
+	"github.com/tmc/apple/foundation"
+	pvz "github.com/tmc/apple/private/virtualization"
+	vz "github.com/tmc/apple/virtualization"
+	platformx "github.com/tmc/apple/x/vzkit/platform"
+	"github.com/tmc/cove/internal/vmrun"
 )
 
 const windowsNVRAMDiskMarker = "efi.nvram.disk"
+
+type windowsEFIStoreAction int
+
+const (
+	windowsEFIStoreFresh windowsEFIStoreAction = iota
+	windowsEFIStorePreserved
+	windowsEFIStoreArchivedForDisk
+	windowsEFIStoreResetForGOPShim
+)
+
+func windowsEFIRomPathForRun(rc vmrun.RunConfig) string {
+	if p := strings.TrimSpace(rc.WindowsEFIRomPath); p != "" {
+		return p
+	}
+	return strings.TrimSpace(windowsEFIRomPath)
+}
+
+// Apple's built-in VZEFIBootLoader provides only PixelBltOnly GOP, so Windows
+// must boot through the guest ESP fallback \EFI\BOOT\BOOTAA64.EFI GOP shim.
+// Windows writes a Boot000x entry pointing directly at
+// \EFI\Microsoft\Boot\bootmgfw.efi ahead of the fallback entry in BootOrder on
+// every boot; reusing that store on relaunch bypasses the shim and causes VZ
+// to stop immediately.
+func windowsRequiresFreshEFIStore(rc vmrun.RunConfig) bool {
+	return windowsEFIRomPathForRun(rc) == ""
+}
+
+func resetWindowsEFIStoreFile(efiStorePath string) (bool, error) {
+	info, err := os.Lstat(efiStorePath)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("stat windows EFI variable store: %w", err)
+	}
+	if info.IsDir() {
+		return false, fmt.Errorf("windows EFI variable store path is a directory: %s", efiStorePath)
+	}
+	if err := os.Remove(efiStorePath); err != nil {
+		return false, fmt.Errorf("reset windows EFI variable store: %w", err)
+	}
+	return true, nil
+}
+
+func prepareWindowsEFIVariableStore(efiDir, diskPath string, rc vmrun.RunConfig) (windowsEFIStoreAction, error) {
+	archived, err := ensureFreshWindowsNVRAMForDisk(efiDir, diskPath)
+	if err != nil {
+		return windowsEFIStoreFresh, err
+	}
+	if archived {
+		return windowsEFIStoreArchivedForDisk, nil
+	}
+
+	nvramPath := filepath.Join(efiDir, "efi.nvram")
+	if !windowsRequiresFreshEFIStore(rc) {
+		if _, err := os.Lstat(nvramPath); os.IsNotExist(err) {
+			return windowsEFIStoreFresh, nil
+		} else if err != nil {
+			return windowsEFIStoreFresh, fmt.Errorf("stat windows EFI variable store: %w", err)
+		}
+		return windowsEFIStorePreserved, nil
+	}
+
+	existed, err := resetWindowsEFIStoreFile(nvramPath)
+	if err != nil {
+		return windowsEFIStoreFresh, err
+	}
+	if existed {
+		return windowsEFIStoreResetForGOPShim, nil
+	}
+	return windowsEFIStoreFresh, nil
+}
+
+func createWindowsEFIBootLoader(efiStorePath string, rc vmrun.RunConfig) (vz.VZEFIBootLoader, error) {
+	romPath := windowsEFIRomPathForRun(rc)
+	if romPath != "" {
+		romPath = resolvePath(romPath)
+		if _, err := os.Stat(romPath); err != nil {
+			return vz.VZEFIBootLoader{}, fmt.Errorf("windows EFI ROM not found: %w", err)
+		}
+	}
+
+	bootloader, created, err := platformx.CreateEFIBootLoader(efiStorePath)
+	if err != nil {
+		return bootloader, err
+	}
+	if created {
+		fmt.Println("  Creating EFI variable store...")
+	} else {
+		fmt.Println("  Loading existing EFI variable store...")
+	}
+	if romPath != "" {
+		romURL := foundation.NewURLFileURLWithPath(romPath)
+		if romURL.ID == 0 {
+			return bootloader, fmt.Errorf("create windows EFI ROM url")
+		}
+		romURL.Retain()
+		if err := (pvz.VZEFIBootLoader{VZEFIBootLoader: bootloader}).SetROMImageURL(romURL); err != nil {
+			return bootloader, fmt.Errorf("set windows EFI ROM: %w", err)
+		}
+		fmt.Printf("  Windows EFI ROM: %s\n", romPath)
+	}
+	return bootloader, nil
+}
+
+func attachWindowsVZStopDelegate(vm vz.VZVirtualMachine, w io.Writer) vz.VZVirtualMachineDelegateObject {
+	if w == nil {
+		w = os.Stderr
+	}
+	delegate := vz.NewVZVirtualMachineDelegate(vz.VZVirtualMachineDelegateConfig{
+		VirtualMachineDidStopWithError: func(_ vz.VZVirtualMachine, err foundation.NSError) {
+			if err.ID == 0 {
+				fmt.Fprintln(w, "windows VZ stopped with error")
+				return
+			}
+			fmt.Fprintf(w, "windows VZ stopped with error (domain=%s code=%d): %s\n",
+				err.Domain(), err.Code(), err.LocalizedDescription())
+		},
+	})
+	if delegate.ID != 0 {
+		vm.SetDelegate(delegate)
+	}
+	return delegate
+}
 
 func windowsDiskIdentity(diskPath string) (string, error) {
 	abs, err := filepath.Abs(diskPath)

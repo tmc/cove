@@ -664,7 +664,7 @@ func clearAutoLogonCommand() string {
 }
 
 func powerSettingsCommand() string {
-	return `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "powercfg /change monitor-timeout-ac 0; powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0; powercfg /setactive SCHEME_CURRENT"`
+	return `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "powercfg /change monitor-timeout-ac 0; powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0; powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 3; powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 3; powercfg /setactive SCHEME_CURRENT"`
 }
 
 func windowsAgentInstallScript(port, userPort int) string {

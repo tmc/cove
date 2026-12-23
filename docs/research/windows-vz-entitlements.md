@@ -326,6 +326,20 @@ window backing size is disabled for Windows views: it can advertise sizes
 the display-only driver does not support. Window resizing scales the
 image while the explicit API requests the configured display size.
 
+Root-cause analysis traced the `1920×1080` striping to an upstream
+`viogpudo.sys` (`virtio-win-0.1.285`) mode-switch bug
+(`virtio-win/kvm-guest-drivers-windows` Issue #1720, PRs #1687 and #1717),
+rather than a Cove screenshot or IOSurface alignment issue. When switching from
+the `1024×768` boot resource (`resource_id = 1`) to `1920×1080`, `viogpudo`
+issues `VIRTIO_GPU_CMD_RESOURCE_UNREF` while `scanout[0]` still references
+`resource[1]`. Apple VZ's `SoftwareVirtioGpuRenderer::resource_unref` refuses
+with `0x1205` (`VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER`), leaving `resource[1]`
+stuck at the `1024px` boot-resource stride (`4096` B/row) when `viogpudo`
+reuses `id = 1` and attaches the `1920×1080` (`7680` B/row) backing buffer.
+Native `1920×1080` VirtIO display remains blocked on an upstream signed
+`viogpudo.sys` containing the Issue #1720 fix; `cove-screen` + `cove vz-display`
+remains the qualified 1080p display path.
+
 A follow-up fetched the ARM64 display files from the official virtio-win
 0.1.302 archive over HTTPS. Elevated PowerShell stalled before producing
 an upgrade transcript. The guest stopped during a subsequent pnputil

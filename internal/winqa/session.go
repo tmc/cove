@@ -1,6 +1,7 @@
 package winqa
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -14,15 +15,18 @@ import (
 	"time"
 )
 
+const maxGuestTestSummaryBytes = 4 << 20
+
 type Session struct {
 	ID          string
 	ArtifactDir string
 	LogsDir     string
 	ScreensDir  string
 
-	mu       sync.Mutex
-	manifest SessionManifest
-	usedPort map[int]struct{}
+	mu         sync.Mutex
+	manifest   SessionManifest
+	usedPort   map[int]struct{}
+	activePIDs map[int]struct{}
 }
 
 func NewSession(baseDir string, host HostInfo) (*Session, error) {
@@ -51,7 +55,8 @@ func NewSession(baseDir string, host HostInfo) (*Session, error) {
 			ArtifactDir: artDir,
 			Host:        host,
 		},
-		usedPort: make(map[int]struct{}),
+		usedPort:   make(map[int]struct{}),
+		activePIDs: make(map[int]struct{}),
 	}
 	if err := s.writeManifestLocked(); err != nil {
 		return nil, err
@@ -87,7 +92,19 @@ func (s *Session) TrackPID(pid int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.manifest.PIDs = append(s.manifest.PIDs, pid)
+	s.activePIDs[pid] = struct{}{}
 	_ = s.writeManifestLocked()
+}
+
+// UntrackPID marks a previously tracked PID as reaped so Cleanup will not
+// signal a PID that the OS may later recycle.
+func (s *Session) UntrackPID(pid int) {
+	if pid <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.activePIDs, pid)
 }
 
 func (s *Session) TrackMount(mountPoint string) {
@@ -147,30 +164,63 @@ func (s *Session) SaveReport(report Report) error {
 		return fmt.Errorf("marshal report: %w", err)
 	}
 	raw = append(raw, '\n')
-	if err := os.WriteFile(filepath.Join(s.ArtifactDir, "gates.json"), raw, 0600); err != nil {
+	md := FormatMarkdown(report)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := writeFileAtomic(filepath.Join(s.ArtifactDir, "gates.json"), raw, 0600); err != nil {
 		return fmt.Errorf("write gates.json: %w", err)
 	}
-	md := FormatMarkdown(report)
-	if err := os.WriteFile(filepath.Join(s.ArtifactDir, "report.md"), []byte(md), 0600); err != nil {
+	if err := writeFileAtomic(filepath.Join(s.ArtifactDir, "report.md"), []byte(md), 0600); err != nil {
 		return fmt.Errorf("write report.md: %w", err)
 	}
 	return nil
 }
 
-// Cleanup terminates only PIDs, mounts, and disposable paths registered in this session.
+// Cleanup terminates only still-active PIDs, mounts, and disposable paths
+// registered in this session.
 func (s *Session) Cleanup() error {
 	s.mu.Lock()
-	pids := append([]int(nil), s.manifest.PIDs...)
+	var pids []int
+	for i := len(s.manifest.PIDs) - 1; i >= 0; i-- {
+		pid := s.manifest.PIDs[i]
+		if _, active := s.activePIDs[pid]; active {
+			pids = append(pids, pid)
+			delete(s.activePIDs, pid)
+		}
+	}
 	mounts := append([]string(nil), s.manifest.Mounts...)
 	paths := append([]string(nil), s.manifest.Paths...)
 	s.mu.Unlock()
 
 	var firstErr error
-	for i := len(pids) - 1; i >= 0; i-- {
-		pid := pids[i]
-		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("sigterm pid %d: %w", pid, err)
+	var signaled []int
+	for _, pid := range pids {
+		if err := syscall.Kill(pid, syscall.SIGTERM); err == nil {
+			signaled = append(signaled, pid)
+		} else if err != syscall.ESRCH && firstErr == nil {
+			firstErr = fmt.Errorf("sigterm pid %d: %w", pid, err)
+		}
+	}
+	if len(signaled) > 0 {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			alive := false
+			for _, pid := range signaled {
+				if syscall.Kill(pid, 0) == nil {
+					alive = true
+					break
+				}
+			}
+			if !alive {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		for _, pid := range signaled {
+			if syscall.Kill(pid, 0) == nil {
+				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH && firstErr == nil {
+					firstErr = fmt.Errorf("sigkill pid %d: %w", pid, err)
+				}
 			}
 		}
 	}
@@ -197,8 +247,63 @@ func (s *Session) writeManifestLocked() error {
 		return fmt.Errorf("marshal manifest: %w", err)
 	}
 	raw = append(raw, '\n')
-	if err := os.WriteFile(filepath.Join(s.ArtifactDir, "session.json"), raw, 0600); err != nil {
+	if err := writeFileAtomic(filepath.Join(s.ArtifactDir, "session.json"), raw, 0600); err != nil {
 		return fmt.Errorf("write session.json: %w", err)
 	}
+	return nil
+}
+
+func ReadGuestTestSummary(path string) (GuestTestSummary, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return GuestTestSummary{}, fmt.Errorf("stat guest test summary %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return GuestTestSummary{}, fmt.Errorf("guest test summary %q is not a regular file", path)
+	}
+	if info.Size() > maxGuestTestSummaryBytes {
+		return GuestTestSummary{}, fmt.Errorf("guest test summary %q exceeds %d bytes", path, maxGuestTestSummaryBytes)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return GuestTestSummary{}, fmt.Errorf("read guest test summary %q: %w", path, err)
+	}
+	// Strip UTF-8 BOM produced by Windows PowerShell 5.1 Set-Content -Encoding UTF8.
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var summary GuestTestSummary
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		return GuestTestSummary{}, fmt.Errorf("parse guest test summary %q: %w", path, err)
+	}
+	return summary, nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".winqa-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
