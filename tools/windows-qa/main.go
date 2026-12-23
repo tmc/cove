@@ -30,6 +30,8 @@ type config struct {
 	scenarios         string
 	installCycles     int
 	bootCycles        int
+	bootVMDir         string
+	bootVMDisposable  bool
 	bootTimeout       time.Duration
 	shutdownTimeout   time.Duration
 	freshEFIPerCycle  bool
@@ -79,6 +81,8 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&cfg.guestTestResults, "guest-test-results", "", "path to guest-tests.json from run-guest-tests.ps1 to evaluate native_windows_guest_tests")
 	fs.StringVar(&cfg.scenarios, "scenarios", "gates-only", "comma-separated scenarios, 'gates-only', or 'all'")
 	fs.IntVar(&cfg.installCycles, "install-cycles", 1, "number of clean install cycles to run (full gate: 10)")
+	fs.StringVar(&cfg.bootVMDir, "boot-vm-dir", "", "stopped, provisioned disposable VM with running pinned vz-display")
+	fs.BoolVar(&cfg.bootVMDisposable, "boot-vm-disposable", false, "confirm -boot-vm-dir points to a disposable clone; cycles modify its disk and EFI store")
 	fs.IntVar(&cfg.bootCycles, "boot-cycles", 3, "number of cold boot/shutdown cycles to run (full gate: 100)")
 	fs.DurationVar(&cfg.bootTimeout, "boot-timeout", 2*time.Minute, "timeout waiting for connected display frame per cold-boot cycle")
 	fs.DurationVar(&cfg.shutdownTimeout, "shutdown-timeout", 45*time.Second, "graceful ACPI request-stop timeout before failing cycle and forcing stop")
@@ -90,6 +94,9 @@ func parseFlags(args []string) (config, error) {
 	fs.BoolVar(&cfg.keepDisposable, "keep-disposable", false, "retain disposable clone directories after session cleanup")
 	fs.BoolVar(&cfg.dryRun, "dry-run", false, "emit baseline report and host preflight without running scenarios")
 	if err := fs.Parse(args); err != nil {
+		return cfg, err
+	}
+	if err := cfg.validatePreparedBoot(); err != nil {
 		return cfg, err
 	}
 	return cfg, nil

@@ -361,16 +361,25 @@ func (r *harnessRunner) runCleanInstall(ctx context.Context) {
 }
 
 func (r *harnessRunner) runColdBoot(ctx context.Context) {
-	countSpec := gateSpecByID(winqa.GateColdBootShutdown100x)
-	p95Spec := gateSpecByID(winqa.GateUsableDesktopP95)
-	if r.cfg.sourceDisk == "" {
-		r.report.SetGate(winqa.GateResult{ID: winqa.GateColdBootShutdown100x, Status: winqa.GateBlocked, Detail: "supply -source-disk (offline installed image) to run disposable APFS cold boot cycles"})
+	if r.cfg.sourceDisk == "" && r.cfg.bootVMDir == "" {
+		r.report.SetGate(winqa.GateResult{ID: winqa.GateColdBootShutdown100x, Status: winqa.GateBlocked, Detail: "supply -source-disk or a disposable -boot-vm-dir for cold boot cycles"})
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateUsableDesktopP95, Status: winqa.GateBlocked, Detail: "requires cold-boot samples"})
 		return
 	}
 	binPath, err := r.ensureSignedCove(ctx)
 	if err != nil {
 		r.report.SetGate(winqa.GateResult{ID: winqa.GateColdBootShutdown100x, Status: winqa.GateFail, Detail: err.Error()})
+		return
+	}
+	if r.cfg.bootVMDir != "" {
+		desktop, err := r.preparedBoot()
+		if err != nil {
+			for _, id := range []winqa.GateID{winqa.GateColdBootShutdown100x, winqa.GateUsableDesktopP95} {
+				r.report.SetGate(winqa.GateResult{ID: id, Status: winqa.GateBlocked, Detail: err.Error()})
+			}
+			return
+		}
+		r.runBootCycles(ctx, binPath, r.cfg.bootVMDir, desktop.cycle)
 		return
 	}
 	vmDir := filepath.Join(r.sess.ArtifactDir, "cold-boot-vm")
@@ -387,14 +396,20 @@ func (r *harnessRunner) runColdBoot(ctx context.Context) {
 		}
 	}()
 
+	r.runBootCycles(ctx, binPath, vmDir, r.runSingleBootCycle)
+}
+
+func (r *harnessRunner) runBootCycles(ctx context.Context, binPath, vmDir string, runCycle func(context.Context, string, string, int) (int64, string, []string, error)) {
+	countSpec := gateSpecByID(winqa.GateColdBootShutdown100x)
+	p95Spec := gateSpecByID(winqa.GateUsableDesktopP95)
 	cycles := max(1, r.cfg.bootCycles)
 	passed := 0
 	var bootMS []int64
 	var mintedSecrets []string
 	for c := 1; c <= cycles; c++ {
-		durMS, detail, secrets, err := r.runSingleBootCycle(ctx, binPath, vmDir, c)
+		durMS, detail, secrets, err := runCycle(ctx, binPath, vmDir, c)
 		mintedSecrets = append(mintedSecrets, secrets...)
-		_ = r.sess.RecordTiming(winqa.TimingSample{
+		timingErr := r.sess.RecordTiming(winqa.TimingSample{
 			Scenario:   "cold-boot",
 			Phase:      "usable-desktop",
 			Cycle:      c,
@@ -402,6 +417,9 @@ func (r *harnessRunner) runColdBoot(ctx context.Context) {
 			OK:         err == nil,
 			Detail:     detail,
 		})
+		if err == nil {
+			err = timingErr
+		}
 		if err != nil {
 			r.report.SetGate(winqa.EvaluateCountGate(countSpec, passed, c, 100, fmt.Sprintf("cycle %d failed: %v", c, err)))
 			r.report.SetGate(winqa.EvaluateLatencyGateMinSamples(p95Spec, bootMS, 45000, 100, true, "incomplete due to boot/shutdown failure"))
