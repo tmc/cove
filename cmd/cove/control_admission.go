@@ -57,6 +57,7 @@ var controlRules = map[string]controlRule{
 	// HandleStream.
 	"agent-cp-stream":        fixed(surfaceAgent),
 	"agent-exec-stream":      fixed(surfaceAgent),
+	"agent-exec-stream-auto": fixed(surfaceAgent),
 	"agent-user-exec-stream": fixed(surfaceAgent),
 	"agent-exec-attach":      fixed(surfaceAgent),
 
