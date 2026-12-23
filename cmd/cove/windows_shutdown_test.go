@@ -21,6 +21,7 @@ import (
 	"golang.org/x/net/http2"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	agentstate "github.com/tmc/cove/internal/agent"
 	"github.com/tmc/cove/internal/wintransport"
 	pb "github.com/tmc/cove/proto/agentpb"
 	agentpbconnect "github.com/tmc/cove/proto/agentpbconnect"
@@ -454,6 +455,39 @@ func TestCtlRequestStopWaitSocketUnlinkedAfterRequest(t *testing.T) {
 			}
 			if elapsed >= time.Second {
 				t.Fatalf("elapsed = %s, expected immediate stop detection", elapsed)
+			}
+		})
+	}
+}
+
+func TestWindowsShutdownAgent(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		code   connect.Code
+		cancel bool
+		calls  int
+	}{
+		{"starting", connect.CodeDeadlineExceeded, false, 2},
+		{"denied", connect.CodeUnauthenticated, false, 1},
+		{"canceled", connect.CodeUnavailable, true, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			calls := 0
+			want := new(agentstate.AgentClient)
+			a, err := windowsShutdownAgent(ctx, func(ctx context.Context) (*agentstate.AgentClient, error) {
+				calls++
+				if calls > 1 {
+					return want, nil
+				}
+				if tt.cancel {
+					cancel()
+				}
+				return nil, connect.NewError(tt.code, errors.New("ping"))
+			})
+			if calls != tt.calls || (tt.calls == 2 && (a != want || err != nil)) || (tt.calls == 1 && err == nil) {
+				t.Fatalf("calls=%d, agent=%p, err=%v", calls, a, err)
 			}
 		})
 	}

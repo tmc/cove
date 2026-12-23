@@ -38,6 +38,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"connectrpc.com/connect"
 	vz "github.com/tmc/apple/virtualization"
 	agentstate "github.com/tmc/cove/internal/agent"
 	"github.com/tmc/cove/internal/controlserver"
@@ -673,11 +674,29 @@ func (s *ControlServer) handleAgentShutdown(cmd *controlpb.AgentShutdownCommand)
 	return &controlpb.ControlResponse{Success: true, Data: "shutdown initiated", Result: &controlpb.ControlResponse_Message{Message: &controlpb.MessageResponse{Message: "shutdown initiated"}}}
 }
 
+// The desktop can start before the Windows daemon. Retry only the
+// connection, never a shutdown RPC whose reply may have been lost.
+func windowsShutdownAgent(ctx context.Context, get func(context.Context) (*agentstate.AgentClient, error)) (*agentstate.AgentClient, error) {
+	for {
+		a, err := get(ctx)
+		switch connect.CodeOf(err) {
+		case connect.CodeDeadlineExceeded, connect.CodeUnavailable:
+		default:
+			return a, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
 func (s *ControlServer) requestWindowsAgentShutdown(ctx context.Context) error {
 	if s == nil {
 		return fmt.Errorf("control server not configured")
 	}
-	a, err := s.bridge.GetAgentContext(ctx)
+	a, err := windowsShutdownAgent(ctx, s.bridge.GetAgentContext)
 	if err != nil {
 		return err
 	}
