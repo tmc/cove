@@ -240,9 +240,34 @@ The initial endurance trial completed 15 cycles. Cycle 16 delivered an
 interactive desktop in 19.755 seconds but exceeded the 35-second stop
 wait. Windows later reported the prior shutdown as successful. The run
 still failed because the harness could not confirm clean shutdown in time.
-The subsequent trial uses a separate 120-second stop timeout and retains
-the 45-second desktop p95 threshold. Each launch uses the default GOP shim
-EFI reset policy.
+A second trial with a 120-second stop timeout failed on cycle 58. The
+daemon connected after Cove had fallen back to ACPI, and Windows stayed
+up. Cove now retries transient connection errors before sending a single
+shutdown RPC. The CLI allows 20 seconds for acknowledgement before the
+separate shutdown wait. A subsequent attempt timed out polling the local
+display while other workloads ran.
+
+### Isolated cold boots (2026-12-31)
+
+The first post-restart attempt archived a stale EFI store and failed the
+harness check. We left the archive in place and started a new series.
+Session `winqa-20261231T120911Z-a6ae2500` completed 100 consecutive cycles
+on a disposable APFS clone with the default GOP shim EFI reset policy.
+The ad-hoc host build was `da70800a` with public virtualization entitlements.
+The guest agent reported `2fc392e4`. The Mac ran custom SIP.
+
+Every cycle delivered input and a fresh 1920×1080 keyframe over pinned TLS.
+All 100 runner logs confirmed an agent shutdown request, ACPI signal and
+clean stop. The shutdown wait was 120 seconds. The original offline disk’s
+inode, size and modification time were unchanged.
+
+| Measurement | p95 | Maximum |
+|---|---|---|
+| Launch to interactive desktop | 11.754 s | 20.005 s |
+| Shutdown request through offline checks | 21.616 s | 40.545 s |
+
+The retained `timings.jsonl` contains 200 samples and has SHA-256
+`0e218d329aaf8f13536c4c86ff00ce091ffd83015c5fac3b12302a321ac3bafb`.
 
 ## Executable qualification gates
 
@@ -252,9 +277,9 @@ evaluates to `PASS`.
 
 | Gate ID | Min tier | Target | Current status |
 |---|---|---|---|
-| `build_and_vet` | Preview | `go build ./...`, `go vet ./...`, host `codesign` with `cmd/cove/vz.entitlements` | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
-| `unit_and_race_tests` | Preview | `go test ./...` + targeted `-race` suites pass | **PASS** (1/1 on `3787e14f`, 2026-12-21) |
-| `windows_arm64_cross_compile` | Preview | `GOOS=windows GOARCH=arm64 CGO_ENABLED=0` build, vet, and `go test -c` | **PASS** (1/1 on `3787e14f`, 2026-12-21; reproducible GOP shims PASS) |
+| `build_and_vet` | Preview | `go build ./...`, `go vet ./...`, host `codesign` with `cmd/cove/vz.entitlements` | **PASS** (1/1 on `da70800a`, 2026-12-31) |
+| `unit_and_race_tests` | Preview | `go test ./...` + targeted `-race` suites pass | **PASS** (1/1 on `da70800a`, 2026-12-31) |
+| `windows_arm64_cross_compile` | Preview | `GOOS=windows GOARCH=arm64 CGO_ENABLED=0` build, vet, and `go test -c` | **PASS** (1/1 on `da70800a`, 2026-12-31, reproducible GOP shims checked separately) |
 | `native_windows_guest_tests` | Beta | `vz-agent.test.exe`, `cove-screen.test.exe`, `cove-audio.test.exe` pass in guest | **PASS** (3/3 native binaries, see disposable desktop check) |
 | `reconnect_under_5s` | Beta | Viewer and guest transport reconnect `< 5s` | **PASS** (one permitted receiver restart, frames and control by 0.85 s) |
 | `byte_perfect_file_transfer` | Beta | SHA-256 match + interrupted transfer recovery + path confinement | **PASS** (1 MiB, interrupted upload and retry, traversal rejected) |
@@ -262,9 +287,9 @@ evaluates to `PASS`.
 | `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **PASS** (one manual rotation, both agent roles and display, seven host logs checked) |
 | `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (local guest-tools lifecycle passed, prior published Windows package and host release transition still required) |
 | `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (local ad-hoc smoke passed, clean-Mac release test pending) |
-| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (one full installation verified, 10 required) |
-| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **FAIL** (initial trial stopped on cycle 16 at the 35-second shutdown deadline) |
-| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **BLOCKED** (incomplete initial series) |
+| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (four full installations verified, 10 required) |
+| `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **PASS** (100/100 on `da70800a`, 120-second stop wait) |
+| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **PASS** (11.754 s across 100 boots) |
 | `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **BLOCKED** (15-second pilot passed two probes, full 24 hours required) |
 | `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **BLOCKED** (online scan and baseline recorded on build 26100.9445, reboot verification pending) |
 | `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires dedicated host + `-allow-host-sleep`) |
