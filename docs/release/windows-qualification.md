@@ -256,7 +256,9 @@ on a disposable APFS clone with the default GOP shim EFI reset policy.
 The ad-hoc host build was `da70800a` with public virtualization entitlements.
 The guest agent reported `2fc392e4`. The Mac ran custom SIP.
 
-Every cycle delivered input and a fresh 1920×1080 keyframe over pinned TLS.
+Every cycle fetched the input commands and sent a fresh 1920×1080 keyframe
+over pinned TLS. The receiver measures input dequeue. The timing ends
+before any independent readback of the Windows cursor position.
 All 100 runner logs confirmed an agent shutdown request, ACPI signal and
 clean stop. The shutdown wait was 120 seconds. The original offline disk’s
 inode, size and modification time were unchanged.
@@ -268,6 +270,25 @@ inode, size and modification time were unchanged.
 
 The retained `timings.jsonl` contains 200 samples and has SHA-256
 `0e218d329aaf8f13536c4c86ff00ce091ffd83015c5fac3b12302a321ac3bafb`.
+
+### Clean installs and input readback (2026-12-31)
+
+All ten fresh disks reached a pinned 1920×1080 desktop on their first
+launch after WinPE. The first four installs ran on December 23 and the
+remaining six on December 31. All used the same local `2fc392e4+dirty`
+installer and verified Windows 11 Pro media described above.
+
+For each run we checked the WinPE log, `disk_applied` completion and at
+least four live frames. Virtual keyboard input launched `shutdown /s /t 0`
+in the guest. Both the installer and desktop runner exited cleanly.
+Elapsed seconds from starting the installer to desktop were 747, 517,
+685, 1182, 662, 641, 705, 695, 669 and 673 (median 679). A separate local
+test loop performed the desktop checks before reclaiming each disk.
+
+On the provisioned endurance clone we also sent pointer moves through
+the pinned receiver. The interactive Windows agent read back the exact
+requested positions (317, 243) and (1331, 769), then confirmed restoration
+to (960, 540). This check ran separately from the 100-cycle timing series.
 
 ## Executable qualification gates
 
@@ -287,9 +308,9 @@ evaluates to `PASS`.
 | `credential_rotation` | Beta | Stale credentials rejected; rotated credentials accepted; zero log leaks | **PASS** (one manual rotation, both agent roles and display, seven host logs checked) |
 | `release_upgrade_rollback` | Beta | Upgrade from prior release package and rollback cleanly | **BLOCKED** (local guest-tools lifecycle passed, prior published Windows package and host release transition still required) |
 | `no_source_checkout` | Beta | Signed release binary runs outside git checkout with no Go toolchain | **BLOCKED** (local ad-hoc smoke passed, clean-Mac release test pending) |
-| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **BLOCKED** (four full installations verified, 10 required) |
+| `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **PASS** (10/10 through first desktop and keyboard shutdown) |
 | `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **PASS** (100/100 on `da70800a`, 120-second stop wait) |
-| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **PASS** (11.754 s across 100 boots) |
+| `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **PASS** (11.754 s to input dequeue and fresh keyframe across 100 boots) |
 | `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **BLOCKED** (15-second pilot passed two probes, full 24 hours required) |
 | `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **BLOCKED** (online scan and baseline recorded on build 26100.9445, reboot verification pending) |
 | `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires dedicated host + `-allow-host-sleep`) |
