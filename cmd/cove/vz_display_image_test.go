@@ -8,7 +8,9 @@ import (
 	"unsafe"
 
 	"github.com/tmc/apple/appkit"
+	"github.com/tmc/apple/foundation"
 	"github.com/tmc/apple/objc"
+	"github.com/tmc/apple/objectivec"
 )
 
 func TestVZDisplayImage(t *testing.T) {
@@ -35,6 +37,27 @@ func TestVZDisplayImage(t *testing.T) {
 		got := (*color.RGBA)(unsafe.Add(unsafe.Pointer(planes[0]), stride+8))
 		if *got != want {
 			t.Errorf("pixel = %v, want %v", *got, want)
+		}
+	})
+}
+
+func TestPresentVZDisplayImageDrainsPool(t *testing.T) {
+	objc.AutoreleasePool(func() {
+		frames := foundation.GetNSHashTableClass().WeakObjectsHashTable()
+		src := image.NewRGBA(image.Rect(0, 0, 8, 4))
+		for i := range 3 {
+			presented := false
+			presentVZDisplayImage(src, func(frame appkit.INSImage) {
+				presented = true
+				frames.AddObject(frame)
+				// Model a temporary reference held during setImage:.
+				obj := objectivec.Object{ID: frame.GetID()}
+				obj.Retain()
+				obj.Autorelease()
+			})
+			if !presented || frames.AnyObject().GetID() != 0 {
+				t.Fatalf("frame %d: presented = %v, expected image to be released before next frame", i, presented)
+			}
 		}
 	})
 }
