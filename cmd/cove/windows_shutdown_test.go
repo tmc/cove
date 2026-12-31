@@ -492,3 +492,25 @@ func TestWindowsShutdownAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestCtlRequestTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		args string
+		want time.Duration
+	}{
+		{"status", 10 * time.Second},
+		{"request-stop --wait 2m", 20 * time.Second},
+		{"-timeout 10s request-stop", 10 * time.Second},
+		{"-timeout 1m request-stop", time.Minute},
+	} {
+		t.Run(tt.args, func(t *testing.T) {
+			fs, _, timeout, _, _, _, _ := newCtlFlagSet()
+			if err := fs.Parse(strings.Fields(tt.args)); err != nil {
+				t.Fatal(err)
+			}
+			if got := ctlRequestTimeout(fs, *timeout); got != tt.want {
+				t.Fatalf("timeout = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

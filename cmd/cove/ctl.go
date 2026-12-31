@@ -37,7 +37,7 @@ func newCtlFlagSet() (*flag.FlagSet, *string, *time.Duration, *string, *bool, *t
 	fs.SetOutput(os.Stderr)
 	socketPath := fs.String("socket", "", "Control socket path (default: auto-detected from VM dir)")
 	vmFlag := fs.String("vm", "", "VM name; resolves -socket from ~/.vz/vms/<name>/control.sock")
-	timeout := fs.Duration("timeout", 10*time.Second, "Command timeout")
+	timeout := fs.Duration("timeout", 10*time.Second, "Command timeout (default 20s for request-stop)")
 	outputFile := fs.String("o", "", "Output file for screenshot data (default: stdout)")
 	raw := fs.Bool("raw", false, "Output raw JSON response")
 	wait := fs.Duration("wait", 0, "Wait duration for agent commands (retries until agent is ready)")
@@ -1236,7 +1236,7 @@ func ctlCommand(args []string) error {
 	}
 
 	// Send request
-	resp, err := ctlSendRequest(sock, req, *timeout, cmdType)
+	resp, err := ctlSendRequest(sock, req, ctlRequestTimeout(fs, *timeout), cmdType)
 	if err != nil {
 		return err
 	}
@@ -1260,6 +1260,15 @@ func ctlCommand(args []string) error {
 		return ctlWaitForVMStopped(sock, targetVMDir, shutdownWait)
 	}
 	return nil
+}
+
+func ctlRequestTimeout(fs *flag.FlagSet, timeout time.Duration) time.Duration {
+	// Windows can spend 15s connecting to the daemon before acknowledging
+	// the request. The --wait interval starts after that acknowledgement.
+	if fs.Arg(0) == "request-stop" && !flagWasProvided(fs, "timeout") {
+		return 20 * time.Second
+	}
+	return timeout
 }
 
 func ctlEnrichResponseForPrint(sock string, resp *controlpb.ControlResponse, cmdType string) *controlpb.ControlResponse {
