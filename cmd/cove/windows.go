@@ -668,19 +668,13 @@ func runWindowsVMWithConfig(rc vmrun.RunConfig, hc vmrun.HostConfig, bundle *Run
 		return fmt.Errorf("windows VZ launch failed: create virtual machine (preflight: %s); rerun with: %s", preflight.summary(), windowsQEMURerunHint("run", rc, hc))
 	}
 	vm.Retain()
-	vmDelegate := attachWindowsVZStopDelegate(vm, os.Stderr)
-	defer func() {
-		if vmDelegate.ID != 0 {
-			vm.SetDelegate(vz.VZVirtualMachineDelegateObject{})
-			vmDelegate.Release()
-		}
-	}()
-
 	fmt.Println("Starting virtual machine...")
-	if err := startVMWithQueueForRun(vm, vmQueue, bundle, metrics, rc, hc); err != nil {
-		return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("run", rc, hc))
-	}
-	return nil
+	return runWithWindowsVZDelegate(vm, vmQueue, func() error {
+		if err := startVMWithQueueForRun(vm, vmQueue, bundle, metrics, rc, hc); err != nil {
+			return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("run", rc, hc))
+		}
+		return nil
+	})
 }
 
 func installWindowsVM(quotaWarnings io.Writer) error {
@@ -859,9 +853,15 @@ func installWindowsVZVMWithConfigLocked(rc vmrun.RunConfig, hc vmrun.HostConfig,
 	vm.Retain()
 
 	fmt.Println("Starting Windows installer...")
-	if err := startVMWithQueueForRun(vm, vmQueue, nil, nil, rc, hc); err != nil {
+	err = runWithWindowsVZDelegate(vm, vmQueue, func() error {
+		if err := startVMWithQueueForRun(vm, vmQueue, nil, nil, rc, hc); err != nil {
+			return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("install", rc, hc))
+		}
+		return nil
+	})
+	if err != nil {
 		_ = setupState.FailPhase(hc.VMDir, winsetup.PhaseDiskApplied, err)
-		return fmt.Errorf("windows VZ launch failed: %w (preflight: %s); rerun with: %s", err, preflight.summary(), windowsQEMURerunHint("install", rc, hc))
+		return err
 	}
 	if screen != "" {
 		if err := checkWindowsDesktopInstall(windowsMedia, hc.VMDir); err != nil {

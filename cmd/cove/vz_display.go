@@ -2274,7 +2274,7 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		view.NSView.SetWantsLayer(true)
 		view.SetImageScaling(appkit.NSImageScaleAxesIndependently)
 		view.NSView.SetAutoresizingMask(appkit.NSViewWidthSizable | appkit.NSViewHeightSizable)
-		view.SetImage(nsImageFromImage(first))
+		presentVZDisplayImage(first, view.SetImage)
 
 		statusLabel = appkit.NewTextFieldLabelWithString(vzDisplayStateMessage("waiting-for-agent"))
 		fontClass := appkit.GetNSFontClass()
@@ -2354,11 +2354,7 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 				if closed.Load() || ctx.Err() != nil {
 					return
 				}
-				frame := vzDisplayImage(img)
-				if frame.ID != 0 {
-					view.SetImage(frame)
-					frame.Release()
-				}
+				presentVZDisplayImage(img, view.SetImage)
 			})
 		})
 	})
@@ -2411,6 +2407,18 @@ func runWindowsVZDisplayWindow(ctx context.Context, vmDir, name, listenAddr, tok
 		}
 	})
 	return nil
+}
+
+// The event loop drains queued UI work outside its autorelease pool.
+// Drain AppKit's temporary image references after every frame replacement.
+func presentVZDisplayImage(img *image.RGBA, setImage func(appkit.INSImage)) {
+	objc.AutoreleasePool(func() {
+		frame := vzDisplayImage(img)
+		if frame.ID != 0 {
+			defer frame.Release()
+			setImage(frame)
+		}
+	})
 }
 
 // vzDisplayImage copies the snapshot into AppKit-owned storage. Re-encoding
@@ -2488,7 +2496,7 @@ func vzDisplayRefreshLoop(ctx context.Context, server *vzDisplayServer, refresh 
 }
 
 // vzDisplayPlaceholder returns a neutral frame shown until the guest connects.
-func vzDisplayPlaceholder(w, h int) image.Image {
+func vzDisplayPlaceholder(w, h int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(img, img.Bounds(), &image.Uniform{color.RGBA{0x1e, 0x1e, 0x24, 0xff}}, image.Point{}, draw.Src)
 	return img

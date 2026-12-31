@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/tmc/apple/foundation"
 	"github.com/tmc/cove/internal/vmrun"
 )
 
@@ -372,8 +374,8 @@ func TestPrepareWindowsEFIVariableStore(t *testing.T) {
 			wantBackups:    0,
 		},
 		{
-			name: "custom EFI ROM fresh boot without nvram",
-			rc:   vmrun.RunConfig{WindowsEFIRomPath: "/tmp/custom-ovmf.fd"},
+			name:           "custom EFI ROM fresh boot without nvram",
+			rc:             vmrun.RunConfig{WindowsEFIRomPath: "/tmp/custom-ovmf.fd"},
 			wantAction:     windowsEFIStoreFresh,
 			wantNVRAMExist: false,
 			wantBackups:    0,
@@ -541,4 +543,30 @@ func TestCreateWindowsEFIBootLoader(t *testing.T) {
 			t.Fatalf("err = %v, want windows EFI ROM not found", err)
 		}
 	})
+}
+
+func TestWindowsVZStopResult(t *testing.T) {
+	launchErr := errors.New("start failed")
+	for _, tt := range []struct {
+		name             string
+		runErr           error
+		stoppedWithError bool
+	}{
+		{"clean", nil, false},
+		{"launch", launchErr, false},
+		{"unexpected", nil, true},
+		{"both", launchErr, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stop := windowsVZStop{failure: make(chan error, 1)}
+			if tt.stoppedWithError {
+				stop.record(foundation.NSError{})
+				stop.record(foundation.NSError{})
+			}
+			err := stop.result(tt.runErr)
+			if errors.Is(err, launchErr) != (tt.runErr != nil) || (err != nil && strings.Contains(err.Error(), "windows VZ stopped with error")) != tt.stoppedWithError {
+				t.Fatalf("result = %v", err)
+			}
+		})
+	}
 }
