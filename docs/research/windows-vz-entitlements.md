@@ -364,3 +364,16 @@ relay. Installing `viosock` alone would not connect the existing agent
 protocol. Windows VZ agent discovery and the CLI exec/shell/cp routing
 remain unqualified; the QEMU localhost forwarding results do not prove
 the VZ path. No stock-SIP claim follows from these tests.
+
+## Guest restart experiment (2026-12-31)
+
+With the public entitlement, the default `_restartAction` read back as 0.
+On a disposable Windows 11 ARM64 clone running build 26100.9711, a separate
+test build set it to 1. VZ accepted the configuration and started Windows.
+After a guest restart, VZ still reported a running VM but neither pinned
+agent returned for more than two minutes. The experimental process trapped
+on a host stop request. Cove does not set this option.
+
+With the default setting, macOS recorded a SIGBUS in the VZ helper during
+the observed guest restarts. The [qualification record](../release/windows-qualification.md#windows-update-and-restart-recovery-2026-12-31)
+describes the recovery. The crash reports do not establish the cause.

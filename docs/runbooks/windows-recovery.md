@@ -18,6 +18,19 @@ reach the receiver. Check the exact executable from the logged-in desktop.
 /usr/libexec/ApplicationFirewall/socketfilterfw --getappblocked "$(command -v cove)"
 ```
 
+A “permitted” result alone does not establish that incoming connections
+reach the app. If the local status endpoint works but no frames arrive,
+check the listener backlog and macOS firewall log for the receiver PID.
+
+```sh
+netstat -Lan | grep 49191
+/usr/bin/log show --last 2m --style compact --predicate 'process == "socketfilterfw" AND eventMessage CONTAINS[c] "cove"'
+```
+
+Substitute the configured display port. A growing backlog on the
+guest-facing listener and repeated “Enqueuing new inbound flow” entries
+occurred with a newly signed build.
+
 Verify the binary and its path before accepting a prompt. If local policy
 permits, allow that executable in System Settings → Network → Firewall →
 Options. Leave the firewall enabled. Retry the viewer and check that the
@@ -67,11 +80,9 @@ cove up -windows -windows-backend qemu -vm <name>
 
 ## 2. Boot failure, stale EFI NVRAM, and interrupted installs
 
-Symptoms: VM stops immediately after startup or never produces frames or guest
-agent heartbeat; Windows Update overwrote `\EFI\Microsoft\Boot\bootmgfw.efi`
-so an in-guest Windows restart (`shutdown /r`) bypasses the GOP shim.
-
-Normal relaunch behavior:
+An in-guest restart can stop the VZ runner with `VZErrorDomain` code 1.
+Check the guest update history and logs before retrying. This generic
+error cannot distinguish a planned restart from an unexpected failure.
 
 - On standard Apple `VZEFIBootLoader` launches (without `-windows-efi-rom`),
   `cove` automatically resets `efi.nvram` before each launch so Windows-written
@@ -80,18 +91,23 @@ Normal relaunch behavior:
   relaunch. Machine identity (`windows-machine.id`), NIC identity
   (`mac.address`), and Windows BCD/OS state on `windows-disk.img` are
   preserved.
-- If Windows Update overwrites `\EFI\Microsoft\Boot\bootmgfw.efi`, an in-guest
-  Windows restart can still stop the VZ runner; relaunching `cove run`
-  recovers automatically with a fresh `efi.nvram`.
+- Windows Update may replace `\EFI\Microsoft\Boot\bootmgfw.efi`. If
+  the runner exited during an expected update restart, confirm the disk
+  is offline, then relaunch the same VM with its original run options.
+  Check that Windows finishes servicing, the expected build is installed,
+  both agents reconnect with their existing pins and the viewer receives
+  fresh frames. [KB5127648 needed two manual relaunches](../release/windows-qualification.md#windows-update-and-restart-recovery-2026-12-31).
+  Investigate repeated stops instead of blindly restarting.
 
-Recovery steps when the guest ESP or a custom `-windows-efi-rom` store needs
-repair:
+For a custom EFI store or interrupted setup, use these recovery steps.
 
-1. Stop the VM cleanly (or force-stop if hung):
+1. If the VM is running, let Windows complete any active servicing before
+   requesting shutdown. For example, for a VM named `win11`, run
    ```bash
-   cove ctl -vm <name> request-stop
-   cove ctl -vm <name> stop
+   cove ctl -vm win11 request-stop --wait 120s
    ```
+   Check the result and confirm the disk is offline. A force stop risks
+   data loss and should be reserved for an unresponsive guest.
 2. If running a custom `-windows-efi-rom` configuration (which preserves
    `efi.nvram` across same-disk boots) or an older `cove` build, archive the
    stale EFI variable store so `cove` creates a fresh one on next boot:
@@ -101,8 +117,9 @@ repair:
 3. Confirm the guest EFI system partition contains the installed GOP shim
    (`INSTALLED.EFI`) at both `\EFI\BOOT\BOOTAA64.EFI` and
    `\EFI\Microsoft\Boot\bootmgfw.efi` (with the genuine Microsoft boot manager
-   preserved at `\EFI\Microsoft\Boot\bootmgfw-real.efi`) so both cold boots
-   and in-guest Windows restarts boot through the shim.
+   preserved at `\EFI\Microsoft\Boot\bootmgfw-real.efi`) on a fresh install.
+   After an update, record which files changed before considering repairs.
+   The shim layout alone does not guarantee an in-guest restart.
 4. For interrupted unattended installations, inspect `windows-install.log` in
    the VM directory, verify free disk space (`df -h`), and resume or re-run
    against a fresh disposable disk directory.
