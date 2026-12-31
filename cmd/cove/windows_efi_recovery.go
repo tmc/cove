@@ -2,13 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/tmc/apple/dispatch"
 	"github.com/tmc/apple/foundation"
 	pvz "github.com/tmc/apple/private/virtualization"
 	vz "github.com/tmc/apple/virtualization"
@@ -122,24 +123,51 @@ func createWindowsEFIBootLoader(efiStorePath string, rc vmrun.RunConfig) (vz.VZE
 	return bootloader, nil
 }
 
-func attachWindowsVZStopDelegate(vm vz.VZVirtualMachine, w io.Writer) vz.VZVirtualMachineDelegateObject {
-	if w == nil {
-		w = os.Stderr
+// VZ reports some failures through the delegate before entering the
+// stopped state. Polling the final state alone loses the failure.
+type windowsVZStop struct {
+	failure chan error
+}
+
+func (s windowsVZStop) record(err foundation.NSError) {
+	if vmBootTransitionInProgress() {
+		return
 	}
+	var cause error = errors.New("unknown virtualization error")
+	if err.ID != 0 {
+		cause = nsErrorSnapshot{domain: err.Domain(), code: err.Code(), description: err.LocalizedDescription()}
+	}
+	select {
+	case s.failure <- fmt.Errorf("windows VZ stopped with error: %w", cause):
+	default:
+	}
+}
+
+func (s windowsVZStop) result(runErr error) error {
+	select {
+	case err := <-s.failure:
+		return errors.Join(runErr, err)
+	default:
+		return runErr
+	}
+}
+
+func runWithWindowsVZDelegate(vm vz.VZVirtualMachine, queue dispatch.Queue, run func() error) error {
+	stop := windowsVZStop{failure: make(chan error, 1)}
 	delegate := vz.NewVZVirtualMachineDelegate(vz.VZVirtualMachineDelegateConfig{
 		VirtualMachineDidStopWithError: func(_ vz.VZVirtualMachine, err foundation.NSError) {
-			if err.ID == 0 {
-				fmt.Fprintln(w, "windows VZ stopped with error")
-				return
-			}
-			fmt.Fprintf(w, "windows VZ stopped with error (domain=%s code=%d): %s\n",
-				err.Domain(), err.Code(), err.LocalizedDescription())
+			stop.record(err)
 		},
 	})
-	if delegate.ID != 0 {
-		vm.SetDelegate(delegate)
+	if delegate.ID == 0 {
+		return errors.New("create Windows VZ stop delegate")
 	}
-	return delegate
+	defer delegate.Release()
+	queue.Sync(func() { vm.SetDelegate(delegate) })
+	err := run()
+	// Drain callbacks on the VM's serial queue before reading the result.
+	queue.Sync(func() { vm.SetDelegate(vz.VZVirtualMachineDelegateObject{}) })
+	return stop.result(err)
 }
 
 func windowsDiskIdentity(diskPath string) (string, error) {
