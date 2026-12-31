@@ -290,6 +290,40 @@ the pinned receiver. The interactive Windows agent read back the exact
 requested positions (317, 243) and (1331, 769), then confirmed restoration
 to (960, 540). This check ran separately from the 100-cycle timing series.
 
+### Windows Update and restart recovery (2026-12-31)
+
+Windows Update installed KB5127648 on the disposable endurance clone.
+The Windows Update Agent returned result 2, HRESULT 0 and a pending
+restart. Both the requested restart and a subsequent TrustedInstaller
+restart ended the VZ process with `VZErrorDomain` code 1. Each required a
+manual host relaunch. Windows logged successful prior shutdowns at both
+boots. Unattended restart **failed**.
+
+After the second relaunch, Windows reported build 26100.9711 (previously
+26100.9445), KB5127648 installed and no pending reboot. The fallback
+`BOOTAA64.EFI` and `bootmgfw-real.efi` hashes stayed the same.
+`bootmgfw.efi` changed. The signed NetKVM driver remained at
+100.101.104.28500. Both agent certificates matched their pins, the
+daemon binary hash was unchanged, and the 1080p desktop and guest cursor
+readback worked again.
+
+The original host runner logged the two VZ failures but exited zero.
+The integrated runner at `1c786a83` returned 1 on a separate guest
+restart with the same VZ error. A development build of the fix returned
+zero on explicit host stop and ordinary Windows shutdown. The generic
+VZ error does not identify restart intent.
+
+### Viewer memory (2026-12-31)
+
+The original receiver reached a 165.6 GiB physical footprint. Its memory
+map showed about 55 GiB each in CG Image, CoreAnimation and untagged
+allocations. Host runner RSS alone did not capture this growth.
+
+After adding a per-frame AppKit autorelease pool in `85b027ec`, we
+replayed a 1920×1080 JPEG 1,200 times over pinned loopback TLS. The
+receiver measured 135 MiB at each 100-frame sample and peaked at
+168.7 MiB. The 24-hour test requires a separate live guest run.
+
 ## Executable qualification gates
 
 Gate IDs match `internal/winqa/gates.go` and `tools/windows-qa`. A gate with
@@ -311,8 +345,8 @@ evaluates to `PASS`.
 | `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **PASS** (10/10 through first desktop and keyboard shutdown) |
 | `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **PASS** (100/100 on `da70800a`, 120-second stop wait) |
 | `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **PASS** (11.754 s to input dequeue and fresh keyframe across 100 boots) |
-| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **BLOCKED** (15-second pilot passed two probes, full 24 hours required) |
-| `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **BLOCKED** (online scan and baseline recorded on build 26100.9445, reboot verification pending) |
+| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **BLOCKED** (short pilot only, macOS firewall queued guest connections to the rebuilt viewer) |
+| `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **FAIL** (KB5127648 installed, desktop recovered after two manual relaunches) |
 | `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires dedicated host + `-allow-host-sleep`) |
 | `stock_sip_multi_gen` | Production | `>= 2` stock-SIP Apple Silicon generations + notarized Developer ID build | **BLOCKED** (tested host is custom SIP `Mac16,8`, ad-hoc signed; requires `>= 2` stock-SIP Macs, Developer ID notarization, and Windows Authenticode cert) |
 
