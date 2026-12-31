@@ -208,7 +208,7 @@ func (d *preparedDesktop) boot(ctx context.Context, bin, dir string, cycle int) 
 		return ms, "", errors.New("cannot confirm prepared VM runner identity")
 	}
 	stopStart := time.Now()
-	stopCtx, stopCancel := context.WithTimeout(ctx, d.cfg.shutdownTimeout+5*time.Second)
+	stopCtx, stopCancel := context.WithTimeout(ctx, d.cfg.shutdownTimeout+stopRequestBudget)
 	defer stopCancel()
 	// -vm-dir is a global flag. This also resolves relocated control sockets.
 	output, err := exec.CommandContext(stopCtx, bin, "-vm-dir", dir, "ctl", "request-stop", "--wait", d.cfg.shutdownTimeout.String()).CombinedOutput()

@@ -660,6 +660,10 @@ func newCtlActionFunc(binPath, vmDir string) ctlActionFunc {
 	}
 }
 
+// Allow the 20s ctl request-stop RPC plus process startup. The guest
+// shutdown wait starts after the server acknowledges the request.
+const stopRequestBudget = 25 * time.Second
+
 func stopVMGracefully(runCtl ctlActionFunc, killProc func() error, vmDone <-chan error, timeout time.Duration) (bool, error) {
 	return stopVMGracefullyWithGrace(runCtl, killProc, vmDone, timeout, 15*time.Second)
 }
@@ -671,8 +675,7 @@ func stopVMGracefullyWithGrace(runCtl ctlActionFunc, killProc func() error, vmDo
 	if forceGrace <= 0 {
 		forceGrace = 15 * time.Second
 	}
-	reqTimeout := min(timeout, forceGrace)
-	reqCtx, reqCancel := context.WithTimeout(context.Background(), reqTimeout)
+	reqCtx, reqCancel := context.WithTimeout(context.Background(), stopRequestBudget)
 	reqErr := runCtl(reqCtx, "request-stop")
 	reqCancel()
 

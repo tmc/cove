@@ -182,8 +182,11 @@ func TestWaitForConnectedFramePinnedTLS(t *testing.T) {
 func TestStopVMGracefully(t *testing.T) {
 	t.Run("graceful exit succeeds", func(t *testing.T) {
 		vmDone := make(chan error, 1)
-		runCtl := func(_ context.Context, action string) error {
+		runCtl := func(ctx context.Context, action string) error {
 			if action == "request-stop" {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < 20*time.Second {
+					t.Fatalf("request deadline %v does not cover ctl timeout", deadline)
+				}
 				go func() {
 					time.Sleep(10 * time.Millisecond)
 					vmDone <- nil
