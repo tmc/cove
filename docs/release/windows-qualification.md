@@ -322,7 +322,22 @@ allocations. Host runner RSS alone did not capture this growth.
 After adding a per-frame AppKit autorelease pool in `85b027ec`, we
 replayed a 1920×1080 JPEG 1,200 times over pinned loopback TLS. The
 receiver measured 135 MiB at each 100-frame sample and peaked at
-168.7 MiB. The 24-hour test requires a separate live guest run.
+168.7 MiB.
+
+### Interrupted desktop soak (2026-12-31)
+
+Session `winqa-20270101T015514Z-bb9029d6` reached the rebuilt receiver
+at `1c786a83`. Windows reported both requested cursor positions before
+the soak. Seven file round trips passed. Across 23 one-minute samples
+starting about ten minutes into the test, the receiver reported
+1920×1080, advancing frame presentation and zero reconnects. Its memory
+footprint ranged from 126 to 152 MiB across 33 samples.
+
+After 32 minutes 43 seconds of verified activity, the Mac entered idle
+sleep on battery for 584 seconds. The next check exceeded the 15-second
+monitoring limit and failed the run. The guest shut down cleanly.
+This trial cannot establish 24-hour stability. Repeat the full test on
+a powered host with an uninterrupted 24-hour window.
 
 ## Executable qualification gates
 
@@ -345,7 +360,7 @@ evaluates to `PASS`.
 | `clean_install_10x` | Production | `10/10` clean installs from verified Microsoft media | **PASS** (10/10 through first desktop and keyboard shutdown) |
 | `cold_boot_shutdown_100x` | Production | `100/100` cold boot and clean shutdown cycles | **PASS** (100/100 on `da70800a`, 120-second stop wait) |
 | `usable_desktop_p95_45s` | Production | Cold boot `p95 < 45s` to interactive 1080p desktop | **PASS** (11.754 s to input dequeue and fresh keyframe across 100 boots) |
-| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **BLOCKED** (short pilot only, macOS firewall queued guest connections to the rebuilt viewer) |
+| `soak_24h` | Production | `24h` continuous desktop soak without crash, hang, or leak | **FAIL** (host idle sleep interrupted monitoring after 32m43s) |
 | `windows_update_reboot` | Production | EFI shim, drivers, and agent survive Windows Update reboot | **FAIL** (KB5127648 installed, desktop recovered after two manual relaunches) |
 | `host_sleep_wake` | Production | Guest and viewer recover cleanly after macOS host sleep/wake | **BLOCKED** (requires dedicated host + `-allow-host-sleep`) |
 | `stock_sip_multi_gen` | Production | `>= 2` stock-SIP Apple Silicon generations + notarized Developer ID build | **BLOCKED** (tested host is custom SIP `Mac16,8`, ad-hoc signed; requires `>= 2` stock-SIP Macs, Developer ID notarization, and Windows Authenticode cert) |
@@ -436,7 +451,9 @@ Run the 24-hour soak on a running disposable Windows VM with a pinned
 `vz-display` receiver. The probe moves the pointer and writes a small file
 in the guest transfer directory. It samples the VM runner’s memory every
 five minutes. Review the samples in `timings.jsonl` for sustained growth.
-The caller owns shutdown of the VM and receiver.
+Sample the receiver separately, including compressed memory. Runner RSS
+alone cannot reveal a viewer leak. The caller owns shutdown of the VM
+and receiver.
 
 ```bash
 go run ./tools/windows-qa \
